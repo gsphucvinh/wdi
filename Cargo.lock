@@ -174,5 +174,6 @@ name = "windypill-render"
 version = "0.0.1"
 dependencies = [
  "windows",
+ "windows-numerics",
  "windypill-core",
 ]
