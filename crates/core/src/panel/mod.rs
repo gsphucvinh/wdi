@@ -2,6 +2,7 @@
 //! Model của bảng là logic thuần: dựng `Row` từ trạng thái hệ thống, đổi thao tác thành `Action`.
 
 pub mod layout;
+pub mod text_field;
 pub mod widgets;
 
 use std::fmt;
