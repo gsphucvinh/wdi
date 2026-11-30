@@ -1,0 +1,11 @@
+[package]
+name = "windypill"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+windypill-core.workspace = true
+windypill-platform.workspace = true
+windypill-render.workspace = true
+windows.workspace = true

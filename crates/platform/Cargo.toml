@@ -1,0 +1,9 @@
+[package]
+name = "windypill-platform"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+windypill-core.workspace = true
+windows.workspace = true
