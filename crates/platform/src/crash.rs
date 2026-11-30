@@ -9,10 +9,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, SetWindowPos, HWND_BOTTOM, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
     SWP_NOSIZE,
 };
-use windypill_core::taskbar_guard::restore_and_clear;
+use windypill_core::taskbar_guard::{restore_and_clear, TaskbarOps};
 
 use crate::state_store::RegistryStateStore;
-use crate::taskbar::{own_windows_of_class, Win32TaskbarOps};
+use crate::taskbar::{own_windows_of_class, Win32TaskbarOps, Win32TaskbarOpsAsync};
 use crate::tray_host::TrayHost;
 
 /// (auto-hide gốc, cờ đã khôi phục của guard).
@@ -45,12 +45,22 @@ fn retire_own_tray_windows() {
 /// phát `TaskbarCreated`. Chạy tối đa một lần (chung cờ với Drop của guard); trước
 /// `install_crash_restore` thì không làm gì.
 pub fn restore_taskbar_now() {
+    restore_with_ops(&Win32TaskbarOps);
+}
+
+/// Như `restore_taskbar_now`, cho WM_QUERYENDSESSION/WM_ENDSESSION: hiện taskbar bằng
+/// `ShowWindowAsync` để Explorer treo không làm treo việc tắt máy.
+pub fn restore_taskbar_for_session_end() {
+    restore_with_ops(&Win32TaskbarOpsAsync);
+}
+
+fn restore_with_ops<O: TaskbarOps>(ops: &O) {
     let Some((original, restored)) = STATE.get() else { return };
     if restored.swap(true, Ordering::SeqCst) {
         return;
     }
     retire_own_tray_windows();
-    restore_and_clear(&Win32TaskbarOps, &RegistryStateStore, *original);
+    restore_and_clear(ops, &RegistryStateStore, *original);
     TrayHost::broadcast_taskbar_created();
 }
 

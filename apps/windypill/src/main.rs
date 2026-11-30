@@ -27,7 +27,7 @@ use windypill_core::glyphs::{battery_svg, network_svg, volume_svg};
 use windypill_core::taskbar_guard::{restore_persisted, TaskbarGuard};
 use windypill_core::tray_proto::MouseButton;
 use windypill_platform::{
-    decode_appbar_notify, install_crash_restore, restore_taskbar_now, sysstatus, watch_taskbar_shows, AppBar,
+    decode_appbar_notify, install_crash_restore, restore_taskbar_for_session_end, sysstatus, watch_taskbar_shows, AppBar,
     AppBarNotify, AppIcons, ChordHook, RegistryStateStore, TrayEntry, TrayHost, Win32TaskbarOps,
 };
 
@@ -38,6 +38,9 @@ const RESTORE_WAIT_MS: u32 = 5000;
 use windypill_render::{IconImage, Island};
 
 const WM_APPBAR: u32 = WM_APP + 1;
+// WM_APP + 2: dành cho worker (Task 7).
+/// Luồng hook bàn phím post khi ` + Space bắn.
+const WM_APP_HOTKEY: u32 = WM_APP + 3;
 const CLOCK_TIMER: usize = 100;
 const PANIC_TIMER: usize = 101;
 const REBROADCAST_TIMER: usize = 102;
@@ -322,6 +325,8 @@ fn restore_and_exit() -> Result<()> {
 
 fn main() -> Result<()> {
     log::init();
+    // Crate render/platform/core ghi vào cùng spike.log.
+    windypill_core::log::set_sink(log_line);
     if std::env::args().any(|a| a == "--restore") {
         return restore_and_exit();
     }
@@ -359,7 +364,7 @@ fn main() -> Result<()> {
     if watch.is_none() {
         log_line("taskbar_watch_failed");
     }
-    log_line("stage=taskbar_hidden");
+    log_line(&format!("stage=taskbar_hidden hiding={}", guard.is_hiding()));
 
     let result = run(island, (monitor, scale), &guard, [quit, debug_toggle], test_panic);
 
@@ -394,6 +399,10 @@ fn run(
                 push(Ev::AppBar(decode_appbar_notify(wparam.0, lparam.0)));
                 handled
             }
+            WM_APP_HOTKEY => {
+                push(Ev::Hotkey);
+                handled
+            }
             WM_TIMER if wparam.0 == CLOCK_TIMER => {
                 push(Ev::ClockTick);
                 handled
@@ -419,15 +428,16 @@ fn run(
                 None
             }
             // Hết phiên (đăng xuất/tắt máy/Restart Manager): tiến trình có thể bị dừng ngay sau khi
-            // trả lời, vòng lặp chính có thể không chạy nữa — khôi phục đồng bộ ở đây.
+            // trả lời, vòng lặp chính có thể không chạy nữa — khôi phục đồng bộ ở đây
+            // (hiện taskbar bằng ShowWindowAsync: Explorer treo không giữ chân việc tắt máy).
             WM_QUERYENDSESSION => {
-                restore_taskbar_now();
+                restore_taskbar_for_session_end();
                 log_line("query_end_session restored");
                 Some(LRESULT(1))
             }
             WM_ENDSESSION => {
                 if wparam.0 != 0 {
-                    restore_taskbar_now();
+                    restore_taskbar_for_session_end();
                     log_line("end_session restored");
                 } else if restored.load(std::sync::atomic::Ordering::SeqCst) {
                     // Phiên không kết thúc nhưng đã khôi phục ở WM_QUERYENDSESSION: thoát gọn.
@@ -475,9 +485,13 @@ fn run(
     log_line(&format!("ready_ms={}", ms_since_process_creation()));
     unsafe { SetTimer(Some(hwnd), REBROADCAST_TIMER, REBROADCAST_AFTER_MS, None) };
 
-    // 6. Phím tắt ` + Space (hook bàn phím; sống tới hết vòng lặp).
-    let chord = match ChordHook::install(Box::new(|| push(Ev::Hotkey))) {
-        Ok(h) => Some(h),
+    // 6. Phím tắt ` + Space: hook bàn phím trên luồng riêng, post WM_APP_HOTKEY về island
+    //    (sống tới hết vòng lặp; Drop dừng và chờ luồng).
+    let chord = match ChordHook::install(hwnd, WM_APP_HOTKEY) {
+        Ok(h) => {
+            log_line(&format!("hotkey_thread_started tid={}", h.thread_id()));
+            Some(h)
+        }
         Err(e) => {
             log_line(&format!("hotkey_hook_failed {e}"));
             None
@@ -533,6 +547,11 @@ fn run(
                     let _ = DwmFlush();
                 }
             }
+        }
+        // Mất GPU → island đã dựng lại đồ hoạ; đưa lại icon khay từ bản sao HICON của mình.
+        if app.island.take_gfx_rebuilt() {
+            log_line("gfx_rebuilt reload_tray_icons");
+            app.refresh_tray();
         }
     }
 

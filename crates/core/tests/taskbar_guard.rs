@@ -10,6 +10,9 @@ struct Fake {
     auto_stuck: RefCell<bool>,
     /// Giá trị gốc đã lưu khi Dirty; None = sạch.
     stored: RefCell<Option<bool>>,
+    /// Ghi registry thất bại.
+    save_fails: RefCell<bool>,
+    clear_fails: RefCell<bool>,
     log: RefCell<Vec<String>>,
 }
 impl TaskbarOps for &Fake {
@@ -24,8 +27,14 @@ impl TaskbarOps for &Fake {
 }
 impl StateStore for &Fake {
     fn load_dirty(&self) -> Option<bool> { *self.stored.borrow() }
-    fn save_dirty(&self, original: bool) { *self.stored.borrow_mut() = Some(original); self.log.borrow_mut().push(format!("save {original}")); }
-    fn clear_dirty(&self) { *self.stored.borrow_mut() = None; self.log.borrow_mut().push("clear".into()); }
+    fn save_dirty(&self, original: bool) -> Result<(), String> {
+        if *self.save_fails.borrow() { return Err("access denied".into()); }
+        *self.stored.borrow_mut() = Some(original); self.log.borrow_mut().push(format!("save {original}")); Ok(())
+    }
+    fn clear_dirty(&self) -> Result<(), String> {
+        if *self.clear_fails.borrow() { return Err("access denied".into()); }
+        *self.stored.borrow_mut() = None; self.log.borrow_mut().push("clear".into()); Ok(())
+    }
 }
 fn fake() -> Fake { let f = Fake::default(); *f.wins.borrow_mut() = vec![(1, true), (2, true)]; f }
 
@@ -103,6 +112,42 @@ fn fake() -> Fake { let f = Fake::default(); *f.wins.borrow_mut() = vec![(1, tru
     assert!(!*f.auto.borrow());
     assert!(f.wins.borrow().iter().all(|w| w.1));
     assert_eq!(*f.stored.borrow(), None);
+}
+// --- Ghi kho lưu thất bại (Fix-C) ---
+
+#[test] fn persist_failure_keeps_taskbar_visible_and_autohide_untouched() {
+    let f = fake(); *f.save_fails.borrow_mut() = true;
+    let g = TaskbarGuard::hide(&f, &f);
+    assert_eq!(*f.auto_calls.borrow(), 0, "không được bật auto-hide khi chưa lưu được giá trị gốc");
+    assert!(!*f.auto.borrow());
+    assert!(f.wins.borrow().iter().all(|w| w.1), "taskbar phải còn hiện");
+    assert!(!g.is_hiding());
+    assert_eq!(g.persist_error(), Some("access denied"));
+}
+#[test] fn persist_failure_makes_rehide_a_no_op() {
+    let f = fake(); *f.save_fails.borrow_mut() = true;
+    let g = TaskbarGuard::hide(&f, &f);
+    *f.wins.borrow_mut() = vec![(3, true)];
+    g.rehide();
+    assert!(f.wins.borrow()[0].1);
+}
+#[test] fn persist_failure_drop_leaves_autohide_as_it_was() {
+    let f = fake(); *f.auto.borrow_mut() = true; *f.save_fails.borrow_mut() = true;
+    { let _g = TaskbarGuard::hide(&f, &f); }
+    assert!(*f.auto.borrow());
+    assert!(f.wins.borrow().iter().all(|w| w.1));
+}
+#[test] fn persist_success_reports_hiding() {
+    let f = fake(); let g = TaskbarGuard::hide(&f, &f);
+    assert!(g.is_hiding());
+    assert_eq!(g.persist_error(), None);
+}
+#[test] fn clear_failure_still_restores_taskbar() {
+    let f = fake(); let mut g = TaskbarGuard::hide(&f, &f);
+    *f.clear_fails.borrow_mut() = true;
+    g.restore();
+    assert!(f.wins.borrow().iter().all(|w| w.1)); assert!(!*f.auto.borrow());
+    assert_eq!(*f.stored.borrow(), Some(false), "Dirty còn lại: lần sau/--restore làm lại");
 }
 #[test] fn restore_persisted_when_clean_only_shows_taskbars() {
     let f = fake(); *f.auto.borrow_mut() = true;

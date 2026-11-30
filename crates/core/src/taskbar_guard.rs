@@ -15,16 +15,19 @@ pub trait TaskbarOps {
 pub trait StateStore {
     /// Auto-hide gốc nếu Dirty còn đặt (lần chạy trước chưa khôi phục), ngược lại None.
     fn load_dirty(&self) -> Option<bool>;
-    /// Ghi auto-hide gốc và đặt Dirty.
-    fn save_dirty(&self, original_autohide: bool);
-    /// Xoá Dirty.
-    fn clear_dirty(&self);
+    /// Ghi auto-hide gốc và đặt Dirty. `Err` = không ghi được (mô tả lỗi).
+    fn save_dirty(&self, original_autohide: bool) -> Result<(), String>;
+    /// Xoá Dirty. `Err` = không ghi được (mô tả lỗi).
+    fn clear_dirty(&self) -> Result<(), String>;
 }
 
 pub struct TaskbarGuard<O: TaskbarOps, S: StateStore> {
     ops: O,
     store: S,
     original_autohide: bool,
+    /// Đã lưu được auto-hide gốc nên được phép bật auto-hide và ẩn taskbar.
+    hiding: bool,
+    persist_error: Option<String>,
     /// Chung cho Drop, crash hook và WM_ENDSESSION: khôi phục chạy tối đa một lần.
     restored: Arc<AtomicBool>,
 }
@@ -32,18 +35,36 @@ pub struct TaskbarGuard<O: TaskbarOps, S: StateStore> {
 impl<O: TaskbarOps, S: StateStore> TaskbarGuard<O, S> {
     /// Lấy auto-hide gốc (giá trị đã lưu nếu lần trước còn Dirty, không thì trạng thái hiện tại),
     /// lưu bền nó, rồi mới bật auto-hide (để Windows không giữ chỗ ở đáy) và ẩn mọi taskbar.
+    /// Không lưu được thì không đụng tới taskbar: bị kill lúc đó sẽ không có gì để trả lại.
     pub fn hide(ops: O, store: S) -> Self {
         let original_autohide = store.load_dirty().unwrap_or_else(|| ops.autohide());
-        store.save_dirty(original_autohide);
-        ops.set_autohide(true);
-        let guard = Self { ops, store, original_autohide, restored: Arc::new(AtomicBool::new(false)) };
+        let persist_error = store.save_dirty(original_autohide).err();
+        let hiding = persist_error.is_none();
+        match &persist_error {
+            None => ops.set_autohide(true),
+            Some(e) => crate::log::line(&format!(
+                "taskbar_hide_skipped persist_original_autohide_failed: {e} (taskbar left visible, auto-hide unchanged)"
+            )),
+        }
+        let guard =
+            Self { ops, store, original_autohide, hiding, persist_error, restored: Arc::new(AtomicBool::new(false)) };
         guard.rehide();
         guard
     }
 
+    /// Taskbar đang được ẩn (đã lưu được auto-hide gốc và chưa khôi phục).
+    pub fn is_hiding(&self) -> bool {
+        self.hiding && !self.restored.load(Ordering::SeqCst)
+    }
+
+    /// Lỗi khi lưu auto-hide gốc (khi đó không ẩn taskbar).
+    pub fn persist_error(&self) -> Option<&str> {
+        self.persist_error.as_deref()
+    }
+
     /// Ẩn lại (Explorer khởi động lại tạo taskbar mới).
     pub fn rehide(&self) {
-        if self.restored.load(Ordering::SeqCst) {
+        if !self.is_hiding() {
             return;
         }
         for h in self.ops.taskbar_windows() {
@@ -84,7 +105,9 @@ pub fn restore_with<O: TaskbarOps>(ops: &O, original_autohide: bool) {
 pub fn restore_and_clear<O: TaskbarOps, S: StateStore>(ops: &O, store: &S, original_autohide: bool) {
     restore_with(ops, original_autohide);
     if ops.autohide() == original_autohide {
-        store.clear_dirty();
+        if let Err(e) = store.clear_dirty() {
+            crate::log::line(&format!("clear_dirty_failed: {e} (next start or --restore restores again)"));
+        }
     }
 }
 

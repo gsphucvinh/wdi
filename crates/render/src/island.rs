@@ -20,6 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windypill_core::geometry::{hit_test, idle_region, island_window_rect, max_tray_icons, Hit, PillState, Rect};
+use windypill_core::log;
 use windypill_core::spring::{spring_progress, SpringSpec};
 use windypill_core::tray_proto::MouseButton;
 
@@ -55,7 +56,10 @@ struct Anim {
 
 struct Inner {
     hwnd: HWND,
-    gfx: Gfx,
+    /// None sau khi mất thiết bị mà dựng lại chưa được: lần vẽ kế tiếp thử lại.
+    gfx: Option<Gfx>,
+    /// Gfx vừa được dựng lại (bitmap icon khay đã mất): app cần đưa lại icon.
+    gfx_rebuilt: bool,
     scale: f32,
     window: Rect,
     state: PillState,
@@ -91,8 +95,9 @@ impl Inner {
         self.tray.len().min(max_tray_icons(self.scale))
     }
 
-    fn draw(&mut self) -> Result<()> {
-        let n = self.visible_tray();
+    fn draw_once(&mut self) -> Result<()> {
+        let Some(gfx) = self.gfx.as_mut() else { return Ok(()) };
+        let n = self.tray.len().min(max_tray_icons(self.scale));
         let frame = Frame {
             scale: self.scale,
             progress: self.progress,
@@ -103,13 +108,53 @@ impl Inner {
             sys: &self.sys,
             hover: self.hover,
         };
-        self.gfx.draw(&frame)
+        gfx.draw(&frame)
+    }
+
+    /// Bỏ Gfx cũ rồi dựng lại (D3D/D2D/DComp + surface). Gfx cũ phải huỷ trước:
+    /// mỗi HWND chỉ có một DComp target.
+    fn rebuild_gfx(&mut self) -> bool {
+        self.gfx = None;
+        let (w, h) = (self.window.width(), self.window.height());
+        match Gfx::new(self.hwnd).and_then(|mut g| g.resize(w, h).map(|_| g)) {
+            Ok(g) => {
+                self.gfx = Some(g);
+                self.gfx_rebuilt = true;
+                log::line("gfx_rebuilt");
+                true
+            }
+            Err(e) => {
+                log::line(&format!("gfx_rebuild_failed {e}"));
+                false
+            }
+        }
+    }
+
+    /// Lỗi đồ hoạ `e` khi làm `what`: ghi log; mất thiết bị thì dựng lại. Trả về true nếu đã dựng lại.
+    fn recover(&mut self, what: &str, e: &windows::core::Error) -> bool {
+        let lost = self.gfx.as_ref().map_or(true, |g| g.device_lost(e));
+        log::line(&format!("{what}_failed {e} device_lost={lost}"));
+        lost && self.rebuild_gfx()
+    }
+
+    /// Vẽ một khung; lỗi thì ghi log, mất thiết bị thì dựng lại và vẽ lại một lần.
+    fn draw(&mut self) {
+        if self.gfx.is_none() && !self.rebuild_gfx() {
+            return;
+        }
+        if let Err(e) = self.draw_once() {
+            if self.recover("draw", &e) {
+                if let Err(e) = self.draw_once() {
+                    log::line(&format!("draw_failed_after_rebuild {e}"));
+                }
+            }
+        }
     }
 
     /// Vẽ lại nếu không có hiệu ứng (đang có thì khung kế tiếp sẽ vẽ).
     fn redraw(&mut self) {
         if self.anim.is_none() {
-            let _ = self.draw();
+            self.draw();
         }
     }
 
@@ -158,7 +203,13 @@ impl Inner {
                 self.set_region(true);
             }
         }
-        let _ = self.draw();
+        self.draw();
+        if done && self.state == PillState::Idle {
+            // Đã thu về nghỉ: trả bộ nhớ tạm của driver (không timer, chỉ ở cuối hiệu ứng).
+            if let Some(g) = &self.gfx {
+                g.trim();
+            }
+        }
         !done
     }
 
@@ -169,9 +220,17 @@ impl Inner {
         unsafe {
             SetWindowPos(self.hwnd, Some(HWND_TOPMOST), w.left, w.top, w.width(), w.height(), SWP_NOACTIVATE)?;
         }
-        self.gfx.resize(w.width(), w.height())?;
+        if let Some(g) = self.gfx.as_mut() {
+            if let Err(e) = g.resize(w.width(), w.height()) {
+                // Dựng lại đã gồm resize theo cỡ mới; lỗi khác thì báo lên.
+                if !self.recover("resize", &e) {
+                    return Err(e);
+                }
+            }
+        }
         self.set_region(self.state == PillState::Idle && self.anim.is_none());
-        self.draw()
+        self.draw();
+        Ok(())
     }
 
     fn hit(&self, x: i32, y: i32) -> Hit {
@@ -214,7 +273,8 @@ impl Island {
             };
             let inner = Box::into_raw(Box::new(Inner {
                 hwnd,
-                gfx,
+                gfx: Some(gfx),
+                gfx_rebuilt: false,
                 scale,
                 window: r,
                 state: PillState::Idle,
@@ -267,11 +327,31 @@ impl Island {
     pub fn set_tray_icons(&mut self, icons: &[IconImage]) {
         let inner = self.inner();
         // Icon nạp lỗi bị bỏ cùng id của nó, nên ô sau không nhận nhầm click của ô trước.
-        let shown: Vec<&IconImage> = icons.iter().filter(|i| inner.gfx.load_icon(i.key, i.hicon)).collect();
+        // Chưa có Gfx (đang chờ dựng lại sau mất thiết bị) thì giữ cả danh sách; nạp sau khi dựng lại.
+        let mut newly_loaded = false;
+        let shown: Vec<&IconImage> = match inner.gfx.as_mut() {
+            Some(gfx) => icons
+                .iter()
+                .filter(|i| {
+                    let had = gfx.has_icon(i.key);
+                    let ok = gfx.load_icon(i.key, i.hicon);
+                    newly_loaded |= ok && !had;
+                    ok
+                })
+                .collect(),
+            None => icons.iter().collect(),
+        };
         let keys: Vec<u64> = shown.iter().map(|i| i.key).collect();
         let ids: Vec<u64> = shown.iter().map(|i| i.id).collect();
-        inner.gfx.retain_icons(&keys);
-        if keys != inner.tray || ids != inner.tray_ids {
+        if let Some(gfx) = inner.gfx.as_mut() {
+            gfx.retain_icons(&keys);
+        }
+        if keys == inner.tray && ids == inner.tray_ids {
+            // Cùng danh sách nhưng bitmap vừa nạp lại (sau khi dựng lại Gfx): vẽ lại.
+            if newly_loaded {
+                inner.redraw();
+            }
+        } else {
             inner.tray = keys;
             inner.tray_ids = ids;
             // Icon đang hover có thể đã mất.
@@ -303,7 +383,15 @@ impl Island {
     }
 
     pub fn relayout(&mut self, monitor: Rect, scale: f32) {
-        let _ = self.inner().layout(monitor, scale);
+        if let Err(e) = self.inner().layout(monitor, scale) {
+            log::line(&format!("relayout_failed {e}"));
+        }
+    }
+
+    /// Đồ hoạ vừa được dựng lại sau khi mất thiết bị (lần gọi đầu sau đó trả true):
+    /// bitmap icon khay đã mất, app cần gọi lại `set_tray_icons`.
+    pub fn take_gfx_rebuilt(&mut self) -> bool {
+        std::mem::take(&mut self.inner().gfx_rebuilt)
     }
 
     pub fn show(&self, visible: bool) {

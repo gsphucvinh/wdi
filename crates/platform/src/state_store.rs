@@ -33,7 +33,8 @@ fn read_dword(name: PCWSTR) -> Option<u32> {
 }
 
 /// Ghi các giá trị theo thứ tự rồi flush (tắt máy ngay sau đó vẫn còn trên đĩa).
-fn write_dwords(values: &[(PCWSTR, u32)]) {
+/// Dừng ở giá trị đầu tiên ghi lỗi (Dirty không được ghi nếu giá trị gốc chưa ghi được).
+fn write_dwords(values: &[(PCWSTR, u32)]) -> Result<(), String> {
     unsafe {
         let mut key = HKEY::default();
         let r = RegCreateKeyExW(
@@ -48,13 +49,24 @@ fn write_dwords(values: &[(PCWSTR, u32)]) {
             None,
         );
         if r != ERROR_SUCCESS {
-            return;
+            return Err(format!("RegCreateKeyExW HKCU\\Software\\WindyPill error {}", r.0));
         }
+        let mut result = Ok(());
         for &(name, v) in values {
-            let _ = RegSetValueExW(key, name, None, REG_DWORD, Some(&v.to_le_bytes()));
+            let r = RegSetValueExW(key, name, None, REG_DWORD, Some(&v.to_le_bytes()));
+            if r != ERROR_SUCCESS {
+                result = Err(format!("RegSetValueExW {} error {}", name.to_string().unwrap_or_default(), r.0));
+                break;
+            }
         }
-        let _ = RegFlushKey(key);
+        if result.is_ok() {
+            let r = RegFlushKey(key);
+            if r != ERROR_SUCCESS {
+                result = Err(format!("RegFlushKey error {}", r.0));
+            }
+        }
         let _ = RegCloseKey(key);
+        result
     }
 }
 
@@ -66,12 +78,12 @@ impl StateStore for RegistryStateStore {
         read_dword(ORIGINAL).map(|v| v != 0)
     }
 
-    fn save_dirty(&self, original_autohide: bool) {
+    fn save_dirty(&self, original_autohide: bool) -> Result<(), String> {
         // Giá trị gốc trước, Dirty sau: Dirty không bao giờ trỏ tới giá trị gốc chưa ghi.
-        write_dwords(&[(ORIGINAL, original_autohide as u32), (DIRTY, 1)]);
+        write_dwords(&[(ORIGINAL, original_autohide as u32), (DIRTY, 1)])
     }
 
-    fn clear_dirty(&self) {
-        write_dwords(&[(DIRTY, 0)]);
+    fn clear_dirty(&self) -> Result<(), String> {
+        write_dwords(&[(DIRTY, 0)])
     }
 }

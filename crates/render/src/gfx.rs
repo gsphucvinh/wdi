@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 
-use windows::core::{w, Interface, Result, PCWSTR};
+use windows::core::{w, Error, Interface, Result, HRESULT, PCWSTR};
 use windows::Win32::Foundation::{HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_PIXEL_FORMAT, D2D_RECT_F,
@@ -37,7 +37,10 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM};
-use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
+use windows::Win32::Graphics::Dxgi::{
+    IDXGIDevice, IDXGIDevice3, IDXGISurface, DXGI_ERROR_DEVICE_HUNG, DXGI_ERROR_DEVICE_REMOVED,
+    DXGI_ERROR_DEVICE_RESET, DXGI_ERROR_DRIVER_INTERNAL_ERROR,
+};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapDitherTypeNone,
     WICBitmapPaletteTypeMedianCut,
@@ -76,6 +79,66 @@ const DATE_ALPHA: f32 = 0.62;
 const HOVER_ALPHA: f32 = 0.14;
 /// Bán kính hình gốc của shadow chín mảnh: nhỏ hơn bán kính viên thuốc để vừa cả viên thuốc gần idle.
 const SHADOW_SHAPE_RADIUS_DIP: f32 = 12.0;
+
+/// Không có trong windows-rs 0.62 (d2derr.h).
+const D2DERR_RECREATE_TARGET: HRESULT = HRESULT(0x8899_000Cu32 as i32);
+
+/// HRESULT cho biết thiết bị GPU đã mất (driver cập nhật, TDR, đổi GPU, RDP…):
+/// phải bỏ cả D3D/D2D/DComp và dựng lại.
+pub fn is_device_lost(code: HRESULT) -> bool {
+    [
+        D2DERR_RECREATE_TARGET,
+        DXGI_ERROR_DEVICE_REMOVED,
+        DXGI_ERROR_DEVICE_RESET,
+        DXGI_ERROR_DEVICE_HUNG,
+        DXGI_ERROR_DRIVER_INTERNAL_ERROR,
+    ]
+    .contains(&code)
+}
+
+/// Một cặp `BeginDraw`/`EndDraw` trên context: thoát sớm (lỗi, panic) vẫn `EndDraw` và bỏ target,
+/// để lần vẽ sau không gặp D2DERR_WRONG_STATE.
+struct Drawing<'a> {
+    dc: &'a ID2D1DeviceContext5,
+    open: bool,
+}
+
+impl<'a> Drawing<'a> {
+    /// Gọi sau `SetTarget`.
+    fn begin(dc: &'a ID2D1DeviceContext5) -> Self {
+        unsafe { dc.BeginDraw() };
+        Drawing { dc, open: true }
+    }
+
+    fn end(mut self) -> Result<()> {
+        self.open = false;
+        unsafe {
+            let r = self.dc.EndDraw(None, None);
+            self.dc.SetTarget(None::<&ID2D1Image>);
+            r
+        }
+    }
+}
+
+impl Drop for Drawing<'_> {
+    fn drop(&mut self) {
+        if self.open {
+            unsafe {
+                let _ = self.dc.EndDraw(None, None);
+                self.dc.SetTarget(None::<&ID2D1Image>);
+            }
+        }
+    }
+}
+
+/// Brush hằng của mỗi khung, tạo ngoài BeginDraw và giữ theo context.
+struct Brushes {
+    black: ID2D1SolidColorBrush,
+    hair: ID2D1SolidColorBrush,
+    white: ID2D1SolidColorBrush,
+    dim: ID2D1SolidColorBrush,
+    hover: ID2D1SolidColorBrush,
+}
 
 fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a }
@@ -137,7 +200,8 @@ struct Fonts {
 }
 
 pub struct Gfx {
-    _d3d: ID3D11Device,
+    d3d: ID3D11Device,
+    d2d: ID2D1Device,
     dcomp: IDCompositionDevice,
     _target: IDCompositionTarget,
     visual: IDCompositionVisual,
@@ -148,6 +212,7 @@ pub struct Gfx {
     wic: IWICImagingFactory,
     fonts: Option<Fonts>,
     shadow: Option<(f32, Shadow)>,
+    brushes: Option<Brushes>,
     icons: HashMap<u64, ID2D1Bitmap1>,
     svgs: HashMap<String, ID2D1SvgDocument>,
 }
@@ -180,7 +245,8 @@ impl Gfx {
             let font_family = pick_font(&dwrite);
             let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
             Ok(Gfx {
-                _d3d: d3d,
+                d3d,
+                d2d,
                 dcomp,
                 _target: target,
                 visual,
@@ -191,6 +257,7 @@ impl Gfx {
                 wic,
                 fonts: None,
                 shadow: None,
+                brushes: None,
                 icons: HashMap::new(),
                 svgs: HashMap::new(),
             })
@@ -208,6 +275,46 @@ impl Gfx {
             )?;
             self.visual.SetContent(&surface)?;
             self.surface = Some(surface);
+        }
+        Ok(())
+    }
+
+    /// Lỗi `e` có phải do mất thiết bị (mã lỗi, D3D báo removed, hoặc DComp báo thiết bị hỏng).
+    pub fn device_lost(&self, e: &Error) -> bool {
+        is_device_lost(e.code())
+            || unsafe { self.d3d.GetDeviceRemovedReason() }.is_err()
+            || unsafe { self.dcomp.CheckDeviceState() }.map(|ok| !ok.as_bool()).unwrap_or(true)
+    }
+
+    /// Trả bộ nhớ tạm của driver sau hiệu ứng (island nghỉ): D2D bỏ tài nguyên nội bộ đã cache,
+    /// D3D bỏ trạng thái pipeline, DXGI trả bộ đệm tạm.
+    pub fn trim(&self) {
+        unsafe {
+            self.d2d.ClearResources(0);
+            if let Ok(ctx) = self.d3d.GetImmediateContext() {
+                ctx.ClearState();
+            }
+            if let Ok(dxgi) = self.d3d.cast::<IDXGIDevice3>() {
+                dxgi.Trim();
+            }
+        }
+    }
+
+    pub fn has_icon(&self, key: u64) -> bool {
+        self.icons.contains_key(&key)
+    }
+
+    fn brushes(&mut self) -> Result<()> {
+        if self.brushes.is_none() {
+            let dc = &self.dc;
+            let make = |c: D2D1_COLOR_F| unsafe { dc.CreateSolidColorBrush(&c, None) };
+            self.brushes = Some(Brushes {
+                black: make(color(0.0, 0.0, 0.0, 1.0))?,
+                hair: make(color(1.0, 1.0, 1.0, HAIRLINE_ALPHA))?,
+                white: make(color(1.0, 1.0, 1.0, 1.0))?,
+                dim: make(color(1.0, 1.0, 1.0, DATE_ALPHA))?,
+                hover: make(color(1.0, 1.0, 1.0, HOVER_ALPHA))?,
+            });
         }
         Ok(())
     }
@@ -265,7 +372,7 @@ impl Gfx {
             let black = dc.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 1.0), None)?;
 
             dc.SetTarget(&src);
-            dc.BeginDraw();
+            let drawing = Drawing::begin(dc);
             dc.SetTransform(&Matrix3x2::identity());
             dc.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
             dc.FillRoundedRectangle(
@@ -276,7 +383,7 @@ impl Gfx {
                 },
                 &black,
             );
-            dc.EndDraw(None, None)?;
+            drawing.end()?;
 
             let effect = dc.CreateEffect(&CLSID_D2D1Shadow)?;
             effect.SetInput(0, &src, true);
@@ -286,7 +393,7 @@ impl Gfx {
             let image: ID2D1Image = effect.GetOutput()?;
 
             dc.SetTarget(&out);
-            dc.BeginDraw();
+            let drawing = Drawing::begin(dc);
             dc.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
             dc.DrawImage(
                 &image,
@@ -295,8 +402,7 @@ impl Gfx {
                 D2D1_INTERPOLATION_MODE_LINEAR,
                 D2D1_COMPOSITE_MODE_SOURCE_OVER,
             );
-            dc.EndDraw(None, None)?;
-            dc.SetTarget(None::<&ID2D1Image>);
+            drawing.end()?;
             Ok(Shadow { bitmap: out, margin, shape })
         }
     }
@@ -386,11 +492,14 @@ impl Gfx {
             self.shadow = Some((f.scale, s));
         }
         self.fonts(f.scale)?;
+        // Mọi thứ có thể lỗi được tạo trước BeginDraw; giữa BeginDraw và EndDraw không có `?`.
+        self.brushes()?;
         let sys_docs: Vec<Option<ID2D1SvgDocument>> = f.sys.iter().map(|s| self.svg(s)).collect();
 
         let surface = self.surface.as_ref().unwrap();
         let fonts = self.fonts.as_ref().unwrap();
         let shadow = &self.shadow.as_ref().unwrap().1;
+        let brushes = self.brushes.as_ref().unwrap();
         let dc = &self.dc;
         unsafe {
             let mut offset = POINT::default();
@@ -401,7 +510,7 @@ impl Gfx {
                     Some(&Self::bitmap_props(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)),
                 )?;
                 dc.SetTarget(&target);
-                dc.BeginDraw();
+                let drawing = Drawing::begin(dc);
                 let base = matrix(1.0, 1.0, offset.x as f32, offset.y as f32);
                 dc.SetTransform(&base);
                 dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
@@ -416,19 +525,16 @@ impl Gfx {
                     self.draw_shadow(shadow, pill, SHADOW_OFFSET_DIP * f.scale, SHADOW_ALPHA * expand);
                 }
 
-                let black = dc.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 1.0), None)?;
                 let rr = D2D1_ROUNDED_RECT { rect: rf(pill), radiusX: radius, radiusY: radius };
-                dc.FillRoundedRectangle(&rr, &black);
-                let hair = dc.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, HAIRLINE_ALPHA), None)?;
+                dc.FillRoundedRectangle(&rr, &brushes.black);
                 let inset = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F { left: pill.left + 0.5, top: pill.top + 0.5, right: pill.right - 0.5, bottom: pill.bottom - 0.5 },
                     radiusX: radius - 0.5,
                     radiusY: radius - 0.5,
                 };
-                dc.DrawRoundedRectangle(&inset, &hair, 1.0, None);
+                dc.DrawRoundedRectangle(&inset, &brushes.hair, 1.0, None);
 
-                let white = dc.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 1.0), None)?;
-                self.draw_text(f.clock, &fonts.clock, clock_rect(f.scale), &white);
+                self.draw_text(f.clock, &fonts.clock, clock_rect(f.scale), &brushes.white);
 
                 if content > 0.003 {
                     // Nội dung mở rộng: cắt theo viên thuốc, mờ dần theo `content`.
@@ -443,10 +549,9 @@ impl Gfx {
                     };
                     dc.PushLayer(&layer, None);
 
-                    let dim = dc.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, DATE_ALPHA), None)?;
-                    self.draw_text(f.date, &fonts.date, date_rect(f.scale), &dim);
+                    self.draw_text(f.date, &fonts.date, date_rect(f.scale), &brushes.dim);
 
-                    let hover_brush = dc.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, HOVER_ALPHA), None)?;
+                    let hover_brush = &brushes.hover;
                     let hover_pad = dip_to_px(5.0, f.scale) as f32;
                     let draw_hover = |slot: Rect| {
                         let r = D2D1_ROUNDED_RECT {
@@ -459,7 +564,7 @@ impl Gfx {
                             radiusX: hover_pad * 1.6,
                             radiusY: hover_pad * 1.6,
                         };
-                        dc.FillRoundedRectangle(&r, &hover_brush);
+                        dc.FillRoundedRectangle(&r, hover_brush);
                     };
 
                     for (i, key) in f.tray.iter().enumerate() {
@@ -493,14 +598,33 @@ impl Gfx {
                     }
                     dc.PopLayer();
                 }
-                dc.EndDraw(None, None)?;
-                dc.SetTarget(None::<&ID2D1Image>);
-                Ok(())
+                drawing.end()
             })();
             surface.EndDraw()?;
             result?;
             self.dcomp.Commit()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_device_lost;
+    use windows::core::HRESULT;
+
+    #[test]
+    fn device_lost_codes_are_recognised() {
+        for code in [0x8899_000Cu32, 0x887A_0005, 0x887A_0007, 0x887A_0006, 0x887A_0020] {
+            assert!(is_device_lost(HRESULT(code as i32)), "{code:#x}");
+        }
+    }
+
+    #[test]
+    fn ordinary_failures_are_not_device_lost() {
+        // E_INVALIDARG, E_OUTOFMEMORY, D2DERR_WRONG_STATE, E_FAIL.
+        for code in [0x8007_0057u32, 0x8007_000E, 0x8899_0001, 0x8000_4005] {
+            assert!(!is_device_lost(HRESULT(code as i32)), "{code:#x}");
+        }
     }
 }

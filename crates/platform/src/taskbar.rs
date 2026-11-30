@@ -6,7 +6,7 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowThreadProcessId, ShowWindow, EVENT_OBJECT_SHOW, OBJID_WINDOW, SW_HIDE,
+    EnumWindows, GetClassNameW, GetWindowThreadProcessId, ShowWindow, ShowWindowAsync, EVENT_OBJECT_SHOW, OBJID_WINDOW, SW_HIDE,
     SW_SHOWNA, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 use windypill_core::taskbar_guard::TaskbarOps;
@@ -120,6 +120,31 @@ impl Drop for TaskbarShowWatch {
             let _ = UnhookWinEvent(self.hook);
         }
         ON_TASKBAR_SHOWN.with(|f| *f.borrow_mut() = None);
+    }
+}
+
+/// Như `Win32TaskbarOps` nhưng hiện/ẩn bằng `ShowWindowAsync`: dùng khi hết phiên, để Explorer
+/// bị treo không giữ chân việc tắt máy (ShowWindow tới cửa sổ luồng khác chờ luồng đó trả lời).
+pub struct Win32TaskbarOpsAsync;
+
+impl TaskbarOps for Win32TaskbarOpsAsync {
+    fn taskbar_windows(&self) -> Vec<isize> {
+        Win32TaskbarOps.taskbar_windows()
+    }
+
+    fn set_visible(&self, hwnd: isize, visible: bool) {
+        let cmd = if visible { SW_SHOWNA } else { SW_HIDE };
+        unsafe {
+            let _ = ShowWindowAsync(HWND(hwnd as *mut _), cmd);
+        }
+    }
+
+    fn autohide(&self) -> bool {
+        Win32TaskbarOps.autohide()
+    }
+
+    fn set_autohide(&self, on: bool) {
+        Win32TaskbarOps.set_autohide(on)
     }
 }
 
