@@ -86,9 +86,22 @@ impl AppIcons {
         Some(path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase())
     }
 
-    /// Quên chủ của các cửa sổ không còn trong khay.
-    pub fn retain_owners(&mut self, owners: &[isize]) {
+    /// Quên chủ của các cửa sổ không còn trong khay, và bỏ (DestroyIcon) icon exe không còn dùng:
+    /// exe không còn chủ nào trong khay, hoặc cỡ khác `px` (cỡ cũ sau khi đổi DPI).
+    pub fn retain_owners(&mut self, owners: &[isize], px: i32) {
         self.owners.retain(|h, _| owners.contains(h));
+        let live: Vec<&String> = self.owners.values().flatten().collect();
+        self.cache.retain(|(path, size), icon| {
+            let keep = *size == px && live.contains(&path);
+            if !keep {
+                if let Some((_, h)) = icon.take() {
+                    unsafe {
+                        let _ = DestroyIcon(h);
+                    }
+                }
+            }
+            keep
+        });
     }
 }
 

@@ -60,6 +60,8 @@ pub struct Frame<'a> {
     pub date: &'a str,
     /// Khoá của bitmap icon khay đã nạp bằng `Gfx::load_icon`, theo thứ tự hiển thị.
     pub tray: &'a [u64],
+    /// Id icon khay của từng ô trong `tray` (cùng độ dài), để so với `hover`.
+    pub tray_ids: &'a [u64],
     /// Mã SVG (viewBox 0 0 24 24) của icon hệ thống, trái sang phải.
     pub sys: &'a [String],
     pub hover: Option<Hit>,
@@ -462,7 +464,7 @@ impl Gfx {
 
                     for (i, key) in f.tray.iter().enumerate() {
                         let slot = tray_icon_slot(i, f.scale);
-                        if f.hover == Some(Hit::TrayIcon(i)) {
+                        if f.tray_ids.get(i).is_some_and(|&id| f.hover == Some(Hit::TrayIcon(id))) {
                             draw_hover(slot);
                         }
                         if let Some(bmp) = self.icons.get(key) {

@@ -95,15 +95,16 @@ const FHD: Rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
 #[test] fn hit_idle() {
     let (p, _) = pill_at(0.0, 1.0);
     let cx = ((p.left + p.right) / 2.0) as i32;
-    assert_eq!(hit_test(cx, 1, PillState::Idle, 1.0, 0, 0), Hit::Pill);
-    assert_eq!(hit_test(cx, 12, PillState::Idle, 1.0, 0, 0), Hit::Pill);
-    assert_eq!(hit_test(5, 60, PillState::Idle, 1.0, 0, 0), Hit::Transparent);
+    assert_eq!(hit_test(cx, 1, PillState::Idle, 1.0, &[], 0), Hit::Pill);
+    assert_eq!(hit_test(cx, 12, PillState::Idle, 1.0, &[], 0), Hit::Pill);
+    assert_eq!(hit_test(5, 60, PillState::Idle, 1.0, &[], 0), Hit::Transparent);
 }
 #[test] fn hit_expanded_tray_and_system() {
+    // Ô khay trả id ổn định của icon trong ô đó, không phải vị trí.
     let s = tray_icon_slot(2, 1.0);
-    assert_eq!(hit_test(s.left + 2, s.top + 2, PillState::Expanded, 1.0, 3, 0), Hit::TrayIcon(2));
+    assert_eq!(hit_test(s.left + 2, s.top + 2, PillState::Expanded, 1.0, &[70, 71, 72], 0), Hit::TrayIcon(72));
     let s = tray_icon_slot(5, 1.0);
-    assert_eq!(hit_test(s.left + 2, s.top + 2, PillState::Expanded, 1.0, 3, 0), Hit::Pill);
+    assert_eq!(hit_test(s.left + 2, s.top + 2, PillState::Expanded, 1.0, &[70, 71, 72], 0), Hit::Pill);
     let s = sys_icon_slot(1, 3, 1.0);
-    assert_eq!(hit_test(s.left + 1, s.top + 1, PillState::Expanded, 1.0, 0, 3), Hit::System(1));
+    assert_eq!(hit_test(s.left + 1, s.top + 1, PillState::Expanded, 1.0, &[], 3), Hit::System(1));
 }

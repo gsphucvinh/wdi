@@ -15,4 +15,4 @@ pub use state_store::RegistryStateStore;
 pub use hotkey::{register_hotkey, unregister_hotkey, HotkeyError};
 pub use keyhook::ChordHook;
 pub use taskbar::{watch_taskbar_shows, TaskbarShowWatch, Win32TaskbarOps};
-pub use tray_host::{explorer_tray_hwnd, TrayHost};
+pub use tray_host::{explorer_tray_hwnd, TrayEntry, TrayHost};

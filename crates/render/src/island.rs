@@ -37,9 +37,11 @@ const COLLAPSE_SPRING: SpringSpec = SpringSpec { damping_ratio: 0.92, duration_s
 pub type HitCallback = Box<dyn FnMut(Hit, MouseButton, i16, i16)>;
 pub type MessageHook = Box<dyn FnMut(u32, WPARAM, LPARAM) -> Option<LRESULT>>;
 
-/// Một icon khay: `key` ổn định cho cùng một hình, `hicon` chỉ cần sống trong lúc gọi `set_tray_icons`.
+/// Một icon khay: `id` ổn định của icon (click trả về id này), `key` ổn định cho cùng một hình,
+/// `hicon` chỉ cần sống trong lúc gọi `set_tray_icons`.
 #[derive(Clone, Copy, Debug)]
 pub struct IconImage {
+    pub id: u64,
     pub key: u64,
     pub hicon: isize,
 }
@@ -59,6 +61,8 @@ struct Inner {
     state: PillState,
     progress: f32,
     anim: Option<Anim>,
+    /// Ô khay theo thứ tự: id icon và khoá bitmap, luôn đi cặp (icon nạp lỗi bỏ cả cặp).
+    tray_ids: Vec<u64>,
     tray: Vec<u64>,
     sys: Vec<String>,
     clock: String,
@@ -95,6 +99,7 @@ impl Inner {
             clock: &self.clock,
             date: &self.date,
             tray: &self.tray[..n],
+            tray_ids: &self.tray_ids[..n],
             sys: &self.sys,
             hover: self.hover,
         };
@@ -170,7 +175,7 @@ impl Inner {
     }
 
     fn hit(&self, x: i32, y: i32) -> Hit {
-        hit_test(x, y, self.state, self.scale, self.visible_tray(), self.sys.len())
+        hit_test(x, y, self.state, self.scale, &self.tray_ids[..self.visible_tray()], self.sys.len())
     }
 }
 
@@ -215,6 +220,7 @@ impl Island {
                 state: PillState::Idle,
                 progress: 0.0,
                 anim: None,
+                tray_ids: Vec::new(),
                 tray: Vec::new(),
                 sys: Vec::new(),
                 clock: String::new(),
@@ -260,10 +266,20 @@ impl Island {
 
     pub fn set_tray_icons(&mut self, icons: &[IconImage]) {
         let inner = self.inner();
-        let keys: Vec<u64> = icons.iter().filter(|i| inner.gfx.load_icon(i.key, i.hicon)).map(|i| i.key).collect();
+        // Icon nạp lỗi bị bỏ cùng id của nó, nên ô sau không nhận nhầm click của ô trước.
+        let shown: Vec<&IconImage> = icons.iter().filter(|i| inner.gfx.load_icon(i.key, i.hicon)).collect();
+        let keys: Vec<u64> = shown.iter().map(|i| i.key).collect();
+        let ids: Vec<u64> = shown.iter().map(|i| i.id).collect();
         inner.gfx.retain_icons(&keys);
-        if keys != inner.tray {
+        if keys != inner.tray || ids != inner.tray_ids {
             inner.tray = keys;
+            inner.tray_ids = ids;
+            // Icon đang hover có thể đã mất.
+            if let Some(Hit::TrayIcon(id)) = inner.hover {
+                if !inner.tray_ids.contains(&id) {
+                    inner.hover = None;
+                }
+            }
             inner.redraw();
         }
     }

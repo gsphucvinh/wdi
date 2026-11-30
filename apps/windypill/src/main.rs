@@ -28,7 +28,7 @@ use windypill_core::taskbar_guard::{restore_persisted, TaskbarGuard};
 use windypill_core::tray_proto::MouseButton;
 use windypill_platform::{
     decode_appbar_notify, install_crash_restore, restore_taskbar_now, sysstatus, watch_taskbar_shows, AppBar,
-    AppBarNotify, AppIcons, ChordHook, RegistryStateStore, TrayHost, Win32TaskbarOps,
+    AppBarNotify, AppIcons, ChordHook, RegistryStateStore, TrayEntry, TrayHost, Win32TaskbarOps,
 };
 
 type Guard = TaskbarGuard<Win32TaskbarOps, RegistryStateStore>;
@@ -123,8 +123,6 @@ struct App {
     chord: Option<ChordHook>,
     app_icons: AppIcons,
     sys_items: Vec<SysItem>,
-    /// Ô khay thứ i trên island → chỉ số trong `tray.state().icons`.
-    tray_index: Vec<usize>,
 }
 
 impl App {
@@ -153,31 +151,29 @@ impl App {
 
     /// Icon khay: icon exe của app (đúng cỡ, nét); app vỏ thì dùng icon khay gốc.
     /// Icon do Explorer giữ (âm lượng, mạng, nguồn…) bỏ qua: island tự vẽ chúng ở hàng trên.
+    /// Island nhận cặp (id ổn định, ảnh) nên click luôn về đúng icon, kể cả khi có ảnh nạp lỗi.
     fn refresh_tray(&mut self) {
         let px = tray_icon_px(self.scale);
-        let icons = &self.tray.state().icons;
-        let owner_of = |i: &windypill_core::tray_proto::TrayIcon| HWND(i.data.owner_hwnd as i32 as isize as *mut _);
-        self.tray_index = (0..icons.len())
-            .filter(|&k| self.app_icons.exe_name(owner_of(&icons[k])).as_deref() != Some("explorer.exe"))
-            .collect();
-        let images: Vec<IconImage> = self
-            .tray_index
-            .iter()
-            .map(|&k| &icons[k])
-            .map(|i| {
-                let owner = HWND(i.data.owner_hwnd as i32 as isize as *mut _);
-                match self.app_icons.for_window(owner, px) {
-                    Some((key, hicon)) => IconImage { key, hicon },
-                    None => IconImage {
-                        key: (1u64 << 63) | ((i.data.owner_hwnd as u64) << 31) ^ ((i.data.uid as u64) << 16) ^ i.data.icon as u64,
-                        hicon: i.data.icon as i32 as isize,
-                    },
-                }
-            })
-            .collect();
-        let owners: Vec<isize> = icons.iter().map(|i| i.data.owner_hwnd as i32 as isize).collect();
-        self.app_icons.retain_owners(&owners);
+        let entries = self.tray.snapshot();
+        let owner_of = |i: &TrayEntry| HWND(i.icon.data.owner_hwnd as i32 as isize as *mut _);
+        let mut images: Vec<IconImage> = Vec::with_capacity(entries.len());
+        for e in entries.iter() {
+            if self.app_icons.exe_name(owner_of(e)).as_deref() == Some("explorer.exe") {
+                continue;
+            }
+            images.push(match self.app_icons.for_window(owner_of(e), px) {
+                Some((key, hicon)) => IconImage { id: e.icon.id, key, hicon },
+                // App vỏ: bản sao HICON của khay; khoá theo (id, generation), không theo giá trị handle.
+                None => IconImage {
+                    id: e.icon.id,
+                    key: (1u64 << 63) | ((e.icon.id & 0x7FFF_FFFF) << 32) | e.icon.generation as u64,
+                    hicon: e.hicon,
+                },
+            });
+        }
         self.island.set_tray_icons(&images);
+        let owners: Vec<isize> = entries.iter().map(|e| e.icon.data.owner_hwnd as i32 as isize).collect();
+        self.app_icons.retain_owners(&owners, px);
     }
 
     /// Đọc trạng thái mạng, âm lượng, pin và vẽ lại icon hệ thống.
@@ -211,22 +207,27 @@ impl App {
     fn handle(&mut self, ev: Ev, guard: &Guard) {
         match ev {
             Ev::TrayChanged => {
-                let n = self.tray.state().icons.len();
+                self.tray.prune_dead();
+                let snap = self.tray.snapshot();
+                let n = snap.len();
                 if n != self.logged_icon_count {
                     self.logged_icon_count = n;
-                    let owners: Vec<String> =
-                        self.tray.state().icons.iter().map(|i| format!("{:#x}", i.data.owner_hwnd)).collect();
+                    let owners: Vec<String> = snap.iter().map(|e| format!("{:#x}", e.icon.data.owner_hwnd)).collect();
                     log_line(&format!("tray_icons={n} [{}]", owners.join(" ")));
                 }
                 self.refresh_tray();
             }
-            Ev::Hit(Hit::TrayIcon(i), button, x, y) => {
-                if let Some(&k) = self.tray_index.get(i) {
-                    self.tray.click(k, button, x, y);
+            Ev::Hit(Hit::TrayIcon(id), button, x, y) => {
+                if self.tray.prune_dead() {
+                    self.refresh_tray();
                 }
+                self.tray.click(id, button, x, y);
             }
             Ev::Hit(Hit::System(i), button, x, y) => self.click_system(i, button, x, y),
             Ev::Expanding => {
+                if self.tray.prune_dead() {
+                    self.refresh_tray();
+                }
                 let t = std::time::Instant::now();
                 self.refresh_system();
                 log_line(&format!("expand system_read_ms={}", t.elapsed().as_millis()));
@@ -462,12 +463,12 @@ fn run(
     log_line("stage=appbar_set");
     // TaskbarCreated do chính mình phát tới island (cùng luồng, đồng bộ) không phải Explorer khởi động lại.
     SUPPRESS_TASKBAR_CREATED.with(|s| s.set(true));
-    let tray = TrayHost::start(Box::new(|_| push(Ev::TrayChanged)));
+    let tray = TrayHost::start(Box::new(|| push(Ev::TrayChanged)));
     SUPPRESS_TASKBAR_CREATED.with(|s| s.set(false));
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), tray_index: Vec::new() };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new() };
     app.refresh_tray();
     app.refresh_system();
     app.update_clock();

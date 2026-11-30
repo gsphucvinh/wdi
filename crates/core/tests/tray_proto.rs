@@ -62,3 +62,89 @@ fn zalo() -> TrayIconData {
     assert_eq!(route_copydata(0), CopyDataRoute::ForwardOnly);
     assert_eq!(route_copydata(3), CopyDataRoute::ForwardOnly);
 }
+
+fn other() -> TrayIconData { let mut d = zalo(); d.owner_hwnd = 0x5678; d.uid = 1; d.icon = 0xBEEF; d }
+
+// I1: mỗi icon có id ổn định, khác nhau, không đổi khi Modify.
+#[test] fn ids_are_stable_and_distinct() {
+    let mut s = TrayState::default();
+    s.apply(TrayMessage::Add, zalo()); s.apply(TrayMessage::Add, other());
+    let (a, b) = (s.icons[0].id, s.icons[1].id);
+    assert_ne!(a, 0); assert_ne!(b, 0); assert_ne!(a, b);
+    let mut m = zalo(); m.flags = NIF_TIP; m.tip = Some("x".into());
+    s.apply(TrayMessage::Modify, m);
+    let mut m = zalo(); m.icon = 0x1111;
+    s.apply(TrayMessage::Modify, m);
+    assert_eq!(s.icons[0].id, a);
+    assert_eq!(s.get(a).map(|i| i.data.owner_hwnd), Some(0x1234));
+    assert_eq!(s.get(b).map(|i| i.data.owner_hwnd), Some(0x5678));
+    assert!(s.get(9999).is_none());
+}
+#[test] fn readd_after_delete_gets_new_id() {
+    let mut s = TrayState::default();
+    s.apply(TrayMessage::Add, zalo()); let a = s.icons[0].id;
+    s.apply(TrayMessage::Delete, zalo()); s.apply(TrayMessage::Add, zalo());
+    assert_ne!(s.icons[0].id, a);
+}
+// I2: NIF_ICON tăng generation (ảnh mới, kể cả cùng giá trị handle); chỉ đổi tip thì không.
+#[test] fn icon_packets_bump_generation() {
+    let mut s = TrayState::default(); s.apply(TrayMessage::Add, zalo());
+    let g0 = s.icons[0].generation;
+    let mut m = zalo(); m.flags = NIF_TIP; m.tip = Some("y".into());
+    s.apply(TrayMessage::Modify, m);
+    assert_eq!(s.icons[0].generation, g0);
+    assert!(s.apply(TrayMessage::Modify, zalo()), "same handle value is still a new image");
+    assert_eq!(s.icons[0].generation, g0 + 1);
+}
+// I2b: icon của cửa sổ đã chết bị bỏ.
+#[test] fn retain_alive_drops_dead_owners() {
+    let mut s = TrayState::default();
+    s.apply(TrayMessage::Add, zalo()); s.apply(TrayMessage::Add, other());
+    let keep = s.icons[1].id;
+    assert!(s.retain_alive(|owner| owner != 0x1234));
+    assert_eq!(s.icons.len(), 1); assert_eq!(s.icons[0].id, keep);
+    assert!(!s.retain_alive(|_| true));
+}
+
+// I2: bản sao HICON thuộc khay; chép khi generation đổi, huỷ khi thay/xoá/bỏ.
+#[test] fn icon_copies_follow_state() {
+    let mut s = TrayState::default();
+    let mut copies: IconCopies<u32> = IconCopies::default();
+    let (mut copied, mut destroyed) = (Vec::new(), Vec::new());
+    s.apply(TrayMessage::Add, zalo()); s.apply(TrayMessage::Add, other());
+    let (a, b) = (s.icons[0].id, s.icons[1].id);
+    copies.sync(&s, |h| { copied.push(h); Some(h + 1) }, |h| destroyed.push(h));
+    assert_eq!(copied, vec![0xABCD, 0xBEEF]); assert!(destroyed.is_empty());
+    assert_eq!(copies.get(a), Some(0xABCE)); assert_eq!(copies.get(b), Some(0xBEF0));
+    // Không đổi gì: không chép lại.
+    copies.sync(&s, |h| { copied.push(h); Some(h + 1) }, |h| destroyed.push(h));
+    assert_eq!(copied.len(), 2);
+    // Ảnh mới: chép bản mới, huỷ bản cũ.
+    let mut m = zalo(); m.icon = 0x2000; s.apply(TrayMessage::Modify, m);
+    copies.sync(&s, |h| { copied.push(h); Some(h + 1) }, |h| destroyed.push(h));
+    assert_eq!(copies.get(a), Some(0x2001)); assert_eq!(destroyed, vec![0xABCE]);
+    // Xoá: huỷ bản sao.
+    s.apply(TrayMessage::Delete, other());
+    copies.sync(&s, |h| Some(h), |h| destroyed.push(h));
+    assert_eq!(copies.get(b), None); assert_eq!(destroyed, vec![0xABCE, 0xBEF0]);
+    // Chép thất bại: không có bản sao, không huỷ gì.
+    let mut m = zalo(); m.icon = 0; s.apply(TrayMessage::Modify, m);
+    copies.sync(&s, |_| None, |h| destroyed.push(h));
+    assert_eq!(copies.get(a), None); assert_eq!(destroyed, vec![0xABCE, 0xBEF0, 0x2001]);
+    // Dọn hết.
+    s.apply(TrayMessage::Add, other()); copies.sync(&s, |h| Some(h), |_| {});
+    copies.clear(|h| destroyed.push(h));
+    assert_eq!(destroyed.last(), Some(&0xBEEF));
+}
+
+// I8: message không tự xử lý chuyển cho Explorer, trừ message quản lý cửa sổ và TaskbarCreated.
+#[test] fn forward_policy() {
+    const TC: u32 = 0xC0F0;
+    for m in [0x0111 /*WM_COMMAND*/, 0x0400 + 436 /*WM_USER+436*/, 0x0400, 0x7FFF, 0x8000, 0xC123] {
+        assert!(forward_to_explorer(m, TC), "{m:#x}");
+    }
+    for m in [TC, 0x004A /*WM_COPYDATA*/, 0x0081, 0x0082, 0x0001, 0x0002, 0x0010, 0x0046, 0x0047, 0x0113,
+              0x001A /*WM_SETTINGCHANGE*/, 0x007E, 0x0011, 0x0016, 0x0219, 0x0218, 0x031A, 0x0000] {
+        assert!(!forward_to_explorer(m, TC), "{m:#x}");
+    }
+}

@@ -211,7 +211,8 @@ pub fn sys_icon_slot(index: usize, count: usize, scale: f32) -> Rect {
 pub enum Hit {
     Transparent,
     Pill,
-    TrayIcon(usize),
+    /// Id ổn định (`tray_proto::TrayIconId`) của icon khay trong ô bị trúng.
+    TrayIcon(u64),
     System(usize),
 }
 
@@ -229,7 +230,8 @@ fn in_rounded(r: RectF, radius: f32, x: i32, y: i32) -> bool {
 }
 
 /// `x, y` là toạ độ cửa sổ. Ô icon được nới ra nửa khoảng cách để dễ bấm.
-pub fn hit_test(x: i32, y: i32, state: PillState, scale: f32, tray_count: usize, sys_count: usize) -> Hit {
+/// `tray_ids`: id icon khay theo thứ tự ô (chỉ những icon đang vẽ); ô thứ i trúng → `Hit::TrayIcon(tray_ids[i])`.
+pub fn hit_test(x: i32, y: i32, state: PillState, scale: f32, tray_ids: &[u64], sys_count: usize) -> Hit {
     match state {
         PillState::Idle => {
             let (r, rad) = idle_region(scale);
@@ -239,9 +241,9 @@ pub fn hit_test(x: i32, y: i32, state: PillState, scale: f32, tray_count: usize,
         PillState::Expanded => {
             let pad = dip_to_px(TRAY_ICON_GAP_DIP / 2.0, scale);
             let grow = |r: Rect| Rect { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad };
-            let tray = tray_count.min(max_tray_icons(scale));
+            let tray = tray_ids.len().min(max_tray_icons(scale));
             if let Some(i) = (0..tray).find(|&i| grow(tray_icon_slot(i, scale)).contains(x, y)) {
-                return Hit::TrayIcon(i);
+                return Hit::TrayIcon(tray_ids[i]);
             }
             if let Some(i) = (0..sys_count).find(|&i| grow(sys_icon_slot(i, sys_count, scale)).contains(x, y)) {
                 return Hit::System(i);
