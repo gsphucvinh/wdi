@@ -27,7 +27,8 @@ impl FieldKind {
 
     fn accepts(self, c: char) -> bool {
         match self {
-            Self::WpaPassword => !c.is_control(),
+            // Mật khẩu WPA là ASCII in được (0x20–0x7E); Windows từ chối ký tự khác.
+            Self::WpaPassword => matches!(c, ' '..='~'),
             Self::Pin => c.is_ascii_digit(),
         }
     }
@@ -149,7 +150,11 @@ impl TextField {
 
     /// Ghi đè `'\0'` rồi làm rỗng.
     pub fn clear(&mut self) {
-        self.buf.iter_mut().for_each(|c| *c = '\0');
+        // Ghi đè cả phần dư sau `len`: `Vec::remove` (Backspace/Delete) dời chữ sang trái nhưng
+        // để lại bản cũ của ô cuối ngoài `len`. capacity == max_len nên `resize` không cấp lại.
+        let cap = self.buf.capacity();
+        self.buf.clear();
+        self.buf.resize(cap, '\0');
         // Không cho trình biên dịch bỏ lượt ghi đè vì "không ai đọc lại".
         std::hint::black_box(&mut self.buf);
         self.buf.clear();
