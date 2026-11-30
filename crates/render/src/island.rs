@@ -86,7 +86,7 @@ pub struct Island {
 fn target_of(s: PillState) -> f32 {
     match s {
         PillState::Idle => 0.0,
-        PillState::Expanded => 1.0,
+        PillState::Expanded | PillState::Panel(_) => 1.0,
     }
 }
 
@@ -234,7 +234,7 @@ impl Inner {
     }
 
     fn hit(&self, x: i32, y: i32) -> Hit {
-        hit_test(x, y, self.state, self.scale, &self.tray_ids[..self.visible_tray()], self.sys.len())
+        hit_test(x, y, self.state, self.scale, &self.tray_ids[..self.visible_tray()], self.sys.len(), None)
     }
 }
 
@@ -461,7 +461,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                         SetTimer(Some(hwnd), HOVER_TIMER, HOVER_MS, None);
                     }
                 }
-                PillState::Expanded => {
+                PillState::Expanded | PillState::Panel(_) => {
                     let hover = matches!(hit, Hit::TrayIcon(_) | Hit::System(_)).then_some(hit);
                     if hover != (*p).hover {
                         (*p).hover = hover;

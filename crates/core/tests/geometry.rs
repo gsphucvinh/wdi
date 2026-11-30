@@ -95,16 +95,85 @@ const FHD: Rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
 #[test] fn hit_idle() {
     let (p, _) = pill_at(0.0, 1.0);
     let cx = ((p.left + p.right) / 2.0) as i32;
-    assert_eq!(hit_test(cx, 1, PillState::Idle, 1.0, &[], 0), Hit::Pill);
-    assert_eq!(hit_test(cx, 12, PillState::Idle, 1.0, &[], 0), Hit::Pill);
-    assert_eq!(hit_test(5, 60, PillState::Idle, 1.0, &[], 0), Hit::Transparent);
+    assert_eq!(hit_test(cx, 1, PillState::Idle, 1.0, &[], 0, None), Hit::Pill);
+    assert_eq!(hit_test(cx, 12, PillState::Idle, 1.0, &[], 0, None), Hit::Pill);
+    assert_eq!(hit_test(5, 60, PillState::Idle, 1.0, &[], 0, None), Hit::Transparent);
 }
 #[test] fn hit_expanded_tray_and_system() {
     // Ô khay trả id ổn định của icon trong ô đó, không phải vị trí.
     let s = tray_icon_slot(2, 1.0);
-    assert_eq!(hit_test(s.left + 2, s.top + 2, PillState::Expanded, 1.0, &[70, 71, 72], 0), Hit::TrayIcon(72));
+    assert_eq!(hit_test(s.left + 2, s.top + 2, PillState::Expanded, 1.0, &[70, 71, 72], 0, None), Hit::TrayIcon(72));
     let s = tray_icon_slot(5, 1.0);
-    assert_eq!(hit_test(s.left + 2, s.top + 2, PillState::Expanded, 1.0, &[70, 71, 72], 0), Hit::Pill);
+    assert_eq!(hit_test(s.left + 2, s.top + 2, PillState::Expanded, 1.0, &[70, 71, 72], 0, None), Hit::Pill);
     let s = sys_icon_slot(1, 3, 1.0);
-    assert_eq!(hit_test(s.left + 1, s.top + 1, PillState::Expanded, 1.0, &[], 3), Hit::System(1));
+    assert_eq!(hit_test(s.left + 1, s.top + 1, PillState::Expanded, 1.0, &[], 3, None), Hit::System(1));
 }
+
+// --- Bảng hệ thống (Task 4) ---
+
+use windypill_core::panel::layout::layout_panel;
+use windypill_core::panel::widgets::Row;
+use windypill_core::panel::{PanelKind, WidgetId};
+
+/// Số chép từ lần chạy `pill_at` trên code trước Task 4 (33f7b99), scale 1.25.
+#[test] fn pill_at_unchanged() {
+    let want = [
+        (0.0, RectF { left: 205.0, top: 4.0, right: 365.0, bottom: 37.0 }, 16.25),
+        (0.5, RectF { left: 126.25, top: 4.0, right: 443.75, bottom: 66.5 }, 21.875),
+        (1.0, RectF { left: 48.0, top: 4.0, right: 523.0, bottom: 97.0 }, 27.5),
+    ];
+    for (p, rect, rad) in want {
+        assert_eq!(pill_at(p, 1.25), (rect, rad), "progress {p}");
+    }
+}
+
+#[test] fn panel_shape_height() {
+    assert_eq!(shape_panel(100.0).h, 26.0 + 6.0 + 100.0 + 10.0);
+    assert_eq!((shape_panel(100.0).w, shape_panel(100.0).radius), (380.0, 22.0));
+}
+
+#[test] fn window_height_grows_for_panel() {
+    assert!(window_height_for(shape_expanded(), shape_panel(300.0), 1.25) > window_height_for(shape_idle(), shape_expanded(), 1.25));
+}
+
+const SLIDER: WidgetId = WidgetId(1);
+const MUTE: WidgetId = WidgetId(2);
+
+/// Bảng âm lượng nhỏ: một thanh trượt, một hàng liên kết.
+fn volume_layout(scale: f32) -> (windypill_core::panel::layout::PanelLayout, Rect) {
+    let rows = vec![
+        Row::Slider { id: SLIDER, icon: (MUTE, String::new()), value: 0.5, label: "50%".into() },
+        Row::Link { id: WidgetId(3), icon: String::new(), title: "Cài đặt âm thanh".into() },
+    ];
+    let width = panel_content_rect(shape_panel(0.0), scale).width();
+    let layout = layout_panel(&rows, width, scale);
+    let content = panel_content_rect(shape_panel(layout.viewport_height as f32 / scale), scale);
+    (layout, content)
+}
+
+fn check_panel_hits(scale: f32) {
+    let (layout, content) = volume_layout(scale);
+    let state = PillState::Panel(PanelKind::Volume);
+    let hit = |x: i32, y: i32| hit_test(x, y, state, scale, &[70, 71], 4, Some((&layout, 0)));
+
+    let s = sys_icon_slot(2, 4, scale);
+    assert_eq!(hit((s.left + s.right) / 2, (s.top + s.bottom) / 2), Hit::System(2), "scale {scale}");
+
+    let r = layout.rect_of(SLIDER).unwrap();
+    let (x, y) = (content.left + (r.left + r.right) / 2, content.top + (r.top + r.bottom) / 2);
+    assert_eq!(hit(x, y), Hit::Panel(SLIDER), "scale {scale}");
+
+    // Ô số bên phải thanh trượt không có hot.
+    let row = layout.rows[0];
+    assert_eq!(hit(content.left + row.right - 2, y), Hit::PanelBody, "scale {scale}");
+    // Hàng icon khay bị ẩn: ô khay đầu tiên là thân bảng, không phải icon.
+    let t = tray_icon_slot(0, scale);
+    assert_eq!(hit(t.left + 2, t.top + 2), Hit::PanelBody, "scale {scale}");
+
+    let (pill, _) = pill_rect(shape_panel(layout.viewport_height as f32 / scale), scale, true);
+    assert_eq!(hit(2, 2), Hit::Transparent, "scale {scale}");
+    assert_eq!(hit((pill.left + pill.right) as i32 / 2, pill.bottom as i32 + 3), Hit::Transparent, "scale {scale}");
+}
+
+#[test] fn panel_hit_routes() { check_panel_hits(1.25); }
+#[test] fn panel_hit_at_150() { check_panel_hits(1.5); }
