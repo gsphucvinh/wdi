@@ -88,3 +88,13 @@ pub fn scale_segments(segs: &[CubicSegment], from: f32, to: f32) -> Vec<CubicSeg
         .map(|s| CubicSegment { begin: s.begin, c0: from + s.c0 * d, c1: s.c1 * d, c2: s.c2 * d, c3: s.c3 * d })
         .collect()
 }
+
+/// Giá trị lò xo đi từ `from` tới `to` sau `t` giây (vẽ từng khung). `true` khi đã hết thời lượng:
+/// khi đó trả về đúng `to` để trạng thái nghỉ thẳng hàng pixel.
+pub fn spring_progress(spec: SpringSpec, from: f32, to: f32, t: f64) -> (f32, bool) {
+    if t >= spec.duration_s {
+        return (to, true);
+    }
+    let x = spring_value(spec, t.max(0.0)) as f32;
+    (from + (to - from) * x, false)
+}

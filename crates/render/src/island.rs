@@ -1,54 +1,73 @@
 //! Cửa sổ island: viên thuốc đen ở mép trên, giãn ra khi rê chuột 300 ms.
 //!
-//! - Nội dung vẽ một lần ở dạng mở rộng; co giãn = animation trên `IDCompositionRectangleClip`
-//!   do compositor chạy (không timer vẽ khung hình).
-//! - Chuột đi xuyên vùng ngoài viên thuốc nhờ `SetWindowRgn` (không dùng `HTTRANSPARENT`).
+//! - Hiệu ứng: spring tính trên CPU, mỗi khung vẽ lại bằng D2D (`tick`, nhịp do vòng lặp chính
+//!   đồng bộ với DWM). Lúc nghỉ không vẽ gì.
+//! - Chuột đi xuyên vùng ngoài viên thuốc nhờ `SetWindowRgn`. Vùng này chỉ để nhận chuột và rộng hơn
+//!   mép vẽ 1 px, nên không cắt vào viền khử răng cưa. Khi mở rộng (và cả lúc đang co giãn)
+//!   bỏ vùng để shadow hiện đủ.
+
+use std::time::Instant;
 
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, HRGN};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, KillTimer, RegisterClassW, SetTimer,
     SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE,
-    SW_HIDE, SW_SHOWNOACTIVATE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY,
-    WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    SW_HIDE, SW_SHOWNOACTIVATE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_RBUTTONUP, WM_TIMER,
+    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windypill_core::geometry::{
-    dip_to_px, hit_test, island_window_rect, pill_clip_at, tray_icon_slot, Hit, PillState, Rect, WINDOW_MARGIN_DIP,
-};
-use windypill_core::spring::{scale_segments, spring_segments, CubicSegment, SpringSpec};
-use windypill_core::tray_proto::{MouseButton, TrayIcon};
+use windypill_core::geometry::{hit_test, idle_region, island_window_rect, max_tray_icons, Hit, PillState, Rect};
+use windypill_core::spring::{spring_progress, SpringSpec};
+use windypill_core::tray_proto::MouseButton;
 
-use crate::gfx::{Gfx, Scene};
+use crate::gfx::{Frame, Gfx};
 
 const CLASS_NAME: PCWSTR = w!("WindyPillIsland");
 /// Nằm trong `Win32_UI_Controls` của windows-rs; khai báo tại chỗ để khỏi bật cả feature đó.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const HOVER_TIMER: usize = 1;
-const ANIM_TIMER: usize = 2;
 const HOVER_MS: u32 = 300;
-/// Spring vượt tối đa ~4,6%: vùng chuột trong lúc giãn đủ rộng để không cắt phần nảy.
-const OVERSHOOT_PROGRESS: f32 = 1.05;
-const CLOCK_FONT_DIP: f32 = 14.0;
+/// Giãn: nảy nhẹ. Co: nhanh hơn, gần như không nảy.
+const EXPAND_SPRING: SpringSpec = SpringSpec { damping_ratio: 0.72, duration_s: 0.50 };
+const COLLAPSE_SPRING: SpringSpec = SpringSpec { damping_ratio: 0.92, duration_s: 0.34 };
 
 pub type HitCallback = Box<dyn FnMut(Hit, MouseButton, i16, i16)>;
 pub type MessageHook = Box<dyn FnMut(u32, WPARAM, LPARAM) -> Option<LRESULT>>;
 
+/// Một icon khay: `key` ổn định cho cùng một hình, `hicon` chỉ cần sống trong lúc gọi `set_tray_icons`.
+#[derive(Clone, Copy, Debug)]
+pub struct IconImage {
+    pub key: u64,
+    pub hicon: isize,
+}
+
+struct Anim {
+    from: f32,
+    to: f32,
+    spec: SpringSpec,
+    start: Instant,
+}
+
 struct Inner {
     hwnd: HWND,
     gfx: Gfx,
-    monitor: Rect,
     scale: f32,
     window: Rect,
     state: PillState,
-    icons: Vec<TrayIcon>,
+    progress: f32,
+    anim: Option<Anim>,
+    tray: Vec<u64>,
+    sys: Vec<String>,
     clock: String,
+    date: String,
+    hover: Option<Hit>,
     tracking: bool,
     hover_pending: bool,
     on_hit: Option<HitCallback>,
+    on_expand: Option<Box<dyn FnMut()>>,
     hook: Option<MessageHook>,
 }
 
@@ -56,7 +75,7 @@ pub struct Island {
     inner: *mut Inner,
 }
 
-fn progress_of(s: PillState) -> f32 {
+fn target_of(s: PillState) -> f32 {
     match s {
         PillState::Idle => 0.0,
         PillState::Expanded => 1.0,
@@ -64,111 +83,81 @@ fn progress_of(s: PillState) -> f32 {
 }
 
 impl Inner {
-    /// Số icon vừa trong viên thuốc mở rộng (chừa lề phải 16 dip).
-    fn visible_icon_count(&self) -> usize {
-        let (pill, _) = pill_clip_at(1.0, self.scale);
-        let limit = pill.right - dip_to_px(WINDOW_MARGIN_DIP, self.scale);
-        let fit = (0..).take_while(|&i| tray_icon_slot(i, self.scale).right <= limit).count();
-        self.icons.len().min(fit)
+    fn visible_tray(&self) -> usize {
+        self.tray.len().min(max_tray_icons(self.scale))
     }
 
-    fn redraw(&self) -> Result<()> {
-        let icons: Vec<(Rect, u32)> = (0..self.visible_icon_count())
-            .map(|i| (tray_icon_slot(i, self.scale), self.icons[i].data.icon))
-            .collect();
-        let scene = Scene {
+    fn draw(&mut self) -> Result<()> {
+        let n = self.visible_tray();
+        let frame = Frame {
+            scale: self.scale,
+            progress: self.progress,
             clock: &self.clock,
-            clock_rect: pill_clip_at(0.0, self.scale).0,
-            icons: &icons,
-            font_px: CLOCK_FONT_DIP * self.scale,
+            date: &self.date,
+            tray: &self.tray[..n],
+            sys: &self.sys,
+            hover: self.hover,
         };
-        self.gfx.draw(&scene)?;
-        self.gfx.commit()
+        self.gfx.draw(&frame)
     }
 
-    fn set_region(&self, progress: f32) {
-        let (r, radius) = pill_clip_at(progress, self.scale);
-        let d = (radius * 2.0).round() as i32;
-        unsafe {
-            let rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, d, d);
-            // Hệ thống giữ vùng sau khi SetWindowRgn thành công.
-            SetWindowRgn(self.hwnd, Some(rgn), false);
+    /// Vẽ lại nếu không có hiệu ứng (đang có thì khung kế tiếp sẽ vẽ).
+    fn redraw(&mut self) {
+        if self.anim.is_none() {
+            let _ = self.draw();
         }
     }
 
-    fn apply_static(&self, progress: f32) -> Result<()> {
-        let (r, rad) = pill_clip_at(progress, self.scale);
-        let c = &self.gfx.clip;
+    fn set_region(&self, idle: bool) {
         unsafe {
-            c.SetLeft2(r.left as f32)?;
-            c.SetTop2(r.top as f32)?;
-            c.SetRight2(r.right as f32)?;
-            c.SetBottom2(r.bottom as f32)?;
-            c.SetTopLeftRadiusX2(rad)?;
-            c.SetTopLeftRadiusY2(rad)?;
-            c.SetTopRightRadiusX2(rad)?;
-            c.SetTopRightRadiusY2(rad)?;
-            c.SetBottomLeftRadiusX2(rad)?;
-            c.SetBottomLeftRadiusY2(rad)?;
-            c.SetBottomRightRadiusX2(rad)?;
-            c.SetBottomRightRadiusY2(rad)?;
+            if idle {
+                let (r, radius) = idle_region(self.scale);
+                let d = radius * 2;
+                let rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, d, d);
+                // Hệ thống giữ vùng sau khi SetWindowRgn thành công.
+                SetWindowRgn(self.hwnd, Some(rgn), true);
+            } else {
+                SetWindowRgn(self.hwnd, None::<HRGN>, true);
+            }
         }
-        Ok(())
-    }
-
-    fn animate(&self, from: f32, to: f32) -> Result<()> {
-        let spec = SpringSpec::default();
-        let base: Vec<CubicSegment> = spring_segments(spec, 8);
-        let (fr, frad) = pill_clip_at(from, self.scale);
-        let (tr, trad) = pill_clip_at(to, self.scale);
-        let end = spec.duration_s + 0.001;
-        let anim = |a: f32, b: f32| self.gfx.animation(&scale_segments(&base, a, b), end, b);
-        let c = &self.gfx.clip;
-        unsafe {
-            c.SetLeft(&anim(fr.left as f32, tr.left as f32)?)?;
-            c.SetTop2(0.0)?;
-            c.SetRight(&anim(fr.right as f32, tr.right as f32)?)?;
-            c.SetBottom(&anim(fr.bottom as f32, tr.bottom as f32)?)?;
-            let radius = anim(frad, trad)?;
-            c.SetTopLeftRadiusX(&radius)?;
-            c.SetTopLeftRadiusY(&radius)?;
-            c.SetTopRightRadiusX(&radius)?;
-            c.SetTopRightRadiusY(&radius)?;
-            c.SetBottomLeftRadiusX(&radius)?;
-            c.SetBottomLeftRadiusY(&radius)?;
-            c.SetBottomRightRadiusX(&radius)?;
-            c.SetBottomRightRadiusY(&radius)?;
-        }
-        self.gfx.commit()
     }
 
     fn set_state(&mut self, s: PillState) {
         if s == self.state {
             return;
         }
-        let (from, to) = (progress_of(self.state), progress_of(s));
         self.state = s;
-        let _ = self.animate(from, to);
+        let spec = if s == PillState::Expanded { EXPAND_SPRING } else { COLLAPSE_SPRING };
+        self.anim = Some(Anim { from: self.progress, to: target_of(s), spec, start: Instant::now() });
+        self.set_region(false);
         if s == PillState::Expanded {
-            self.set_region(OVERSHOOT_PROGRESS);
+            if let Some(mut f) = self.on_expand.take() {
+                f();
+                if self.on_expand.is_none() {
+                    self.on_expand = Some(f);
+                }
+            }
+        } else {
+            self.hover = None;
         }
-        // Khi thu gọn, vùng chuột giữ dạng mở rộng tới hết hiệu ứng rồi mới về idle.
-        let ms = (SpringSpec::default().duration_s * 1000.0) as u32 + 20;
-        unsafe { SetTimer(Some(self.hwnd), ANIM_TIMER, ms, None) };
     }
 
-    fn finish_animation(&self) {
-        unsafe {
-            let _ = KillTimer(Some(self.hwnd), ANIM_TIMER);
+    /// Một khung hiệu ứng. Trả về `true` nếu còn khung kế tiếp.
+    fn tick(&mut self) -> bool {
+        let Some(a) = &self.anim else { return false };
+        let (p, done) = spring_progress(a.spec, a.from, a.to, a.start.elapsed().as_secs_f64());
+        self.progress = p;
+        if done {
+            self.anim = None;
+            if self.state == PillState::Idle {
+                self.set_region(true);
+            }
         }
-        let p = progress_of(self.state);
-        let _ = self.apply_static(p);
-        let _ = self.gfx.commit();
-        self.set_region(p);
+        let _ = self.draw();
+        !done
     }
 
     fn layout(&mut self, monitor: Rect, scale: f32) -> Result<()> {
-        self.monitor = monitor;
         self.scale = scale;
         self.window = island_window_rect(monitor, scale);
         let w = self.window;
@@ -176,9 +165,12 @@ impl Inner {
             SetWindowPos(self.hwnd, Some(HWND_TOPMOST), w.left, w.top, w.width(), w.height(), SWP_NOACTIVATE)?;
         }
         self.gfx.resize(w.width(), w.height())?;
-        self.apply_static(progress_of(self.state))?;
-        self.set_region(progress_of(self.state));
-        self.redraw()
+        self.set_region(self.state == PillState::Idle && self.anim.is_none());
+        self.draw()
+    }
+
+    fn hit(&self, x: i32, y: i32) -> Hit {
+        hit_test(x, y, self.state, self.scale, self.visible_tray(), self.sys.len())
     }
 }
 
@@ -218,15 +210,20 @@ impl Island {
             let inner = Box::into_raw(Box::new(Inner {
                 hwnd,
                 gfx,
-                monitor,
                 scale,
                 window: r,
                 state: PillState::Idle,
-                icons: Vec::new(),
+                progress: 0.0,
+                anim: None,
+                tray: Vec::new(),
+                sys: Vec::new(),
                 clock: String::new(),
+                date: String::new(),
+                hover: None,
                 tracking: false,
                 hover_pending: false,
                 on_hit: None,
+                on_expand: None,
                 hook: None,
             }));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, inner as isize);
@@ -252,17 +249,40 @@ impl Island {
         self.inner().set_state(s);
     }
 
-    pub fn set_tray_icons(&mut self, icons: &[TrayIcon]) {
-        let inner = self.inner();
-        inner.icons = icons.to_vec();
-        let _ = inner.redraw();
+    /// Có hiệu ứng đang chạy: vòng lặp chính gọi `tick` mỗi khung.
+    pub fn animating(&self) -> bool {
+        self.inner().anim.is_some()
     }
 
-    pub fn set_clock(&mut self, text: &str) {
+    pub fn tick(&mut self) -> bool {
+        self.inner().tick()
+    }
+
+    pub fn set_tray_icons(&mut self, icons: &[IconImage]) {
         let inner = self.inner();
-        if inner.clock != text {
-            inner.clock = text.to_owned();
-            let _ = inner.redraw();
+        let keys: Vec<u64> = icons.iter().filter(|i| inner.gfx.load_icon(i.key, i.hicon)).map(|i| i.key).collect();
+        inner.gfx.retain_icons(&keys);
+        if keys != inner.tray {
+            inner.tray = keys;
+            inner.redraw();
+        }
+    }
+
+    /// Icon hệ thống dạng SVG (viewBox 24×24), trái sang phải.
+    pub fn set_system_icons(&mut self, svgs: Vec<String>) {
+        let inner = self.inner();
+        if svgs != inner.sys {
+            inner.sys = svgs;
+            inner.redraw();
+        }
+    }
+
+    pub fn set_clock(&mut self, clock: &str, date: &str) {
+        let inner = self.inner();
+        if inner.clock != clock || inner.date != date {
+            inner.clock = clock.to_owned();
+            inner.date = date.to_owned();
+            inner.redraw();
         }
     }
 
@@ -285,7 +305,12 @@ impl Island {
         self.inner().on_hit = Some(f);
     }
 
-    /// Mọi message island không tự xử lý (AppBar, phím tắt, timer của app, TaskbarCreated…).
+    /// Gọi khi viên thuốc bắt đầu giãn (đọc trạng thái hệ thống trước khi nội dung hiện ra).
+    pub fn on_expand(&mut self, f: Box<dyn FnMut()>) {
+        self.inner().on_expand = Some(f);
+    }
+
+    /// Mọi message island không tự xử lý (AppBar, timer của app, TaskbarCreated…).
     pub fn set_message_hook(&mut self, f: MessageHook) {
         self.inner().hook = Some(f);
     }
@@ -323,11 +348,21 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 };
                 (*p).tracking = TrackMouseEvent(&mut tme).is_ok();
             }
-            if (*p).state == PillState::Idle && !(*p).hover_pending {
-                let (x, y) = lparam_xy(lparam);
-                if hit_test(x, y, PillState::Idle, (*p).scale, 0) == Hit::Pill {
-                    (*p).hover_pending = true;
-                    SetTimer(Some(hwnd), HOVER_TIMER, HOVER_MS, None);
+            let (x, y) = lparam_xy(lparam);
+            let hit = (*p).hit(x, y);
+            match (*p).state {
+                PillState::Idle => {
+                    if !(*p).hover_pending && hit == Hit::Pill {
+                        (*p).hover_pending = true;
+                        SetTimer(Some(hwnd), HOVER_TIMER, HOVER_MS, None);
+                    }
+                }
+                PillState::Expanded => {
+                    let hover = matches!(hit, Hit::TrayIcon(_) | Hit::System(_)).then_some(hit);
+                    if hover != (*p).hover {
+                        (*p).hover = hover;
+                        (*p).redraw();
+                    }
                 }
             }
             return LRESULT(0);
@@ -345,13 +380,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             (*p).set_state(PillState::Expanded);
             return LRESULT(0);
         }
-        WM_TIMER if wparam.0 == ANIM_TIMER => {
-            (*p).finish_animation();
-            return LRESULT(0);
-        }
         WM_LBUTTONUP | WM_RBUTTONUP => {
             let (x, y) = lparam_xy(lparam);
-            let hit = hit_test(x, y, (*p).state, (*p).scale, (*p).visible_icon_count());
+            let hit = (*p).hit(x, y);
             let button = if msg == WM_LBUTTONUP { MouseButton::Left } else { MouseButton::Right };
             let (sx, sy) = ((*p).window.left + x, (*p).window.top + y);
             if let Some(mut f) = (*p).on_hit.take() {

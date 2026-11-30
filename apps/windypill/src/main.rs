@@ -9,7 +9,8 @@ use std::collections::VecDeque;
 use log::log_line;
 use monitor::primary_monitor;
 use windows::core::{w, Result};
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimeAsFileTime};
 use windows::Win32::System::Threading::{
     CreateEventW, CreateMutexW, GetCurrentProcess, GetProcessTimes, ResetEvent, INFINITE,
@@ -20,14 +21,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_QUIT,
     WM_SETTINGCHANGE, WM_TIMER,
 };
-use windypill_core::geometry::{appbar_rect, Hit, Rect};
+use windypill_core::geometry::{appbar_rect, tray_icon_px, Hit, PillState, Rect};
+use windypill_core::glyphs::{battery_svg, network_svg, volume_svg};
 use windypill_core::taskbar_guard::TaskbarGuard;
 use windypill_core::tray_proto::MouseButton;
 use windypill_platform::{
-    decode_appbar_notify, install_crash_restore, watch_taskbar_shows, AppBar, AppBarNotify, ChordHook, TrayHost,
-    Win32TaskbarOps,
+    decode_appbar_notify, install_crash_restore, sysstatus, watch_taskbar_shows, AppBar, AppBarNotify, AppIcons,
+    ChordHook, TrayHost, Win32TaskbarOps,
 };
-use windypill_render::Island;
+use windypill_render::{IconImage, Island};
 
 const WM_APPBAR: u32 = WM_APP + 1;
 const CLOCK_TIMER: usize = 100;
@@ -45,6 +47,7 @@ enum Ev {
     Rebroadcast,
     AppBar(AppBarNotify),
     Hotkey,
+    Expanding,
     DisplayChanged,
     ClockTick,
     TestPanic,
@@ -64,10 +67,27 @@ fn pop() -> Option<Ev> {
     EVENTS.with(|q| q.borrow_mut().pop_front())
 }
 
-fn clock_text_and_ms_to_next_minute() -> (String, u32) {
+/// Giờ "20:37", ngày "Thứ 2, 30/11" và số ms tới phút kế tiếp.
+fn clock_text_and_ms_to_next_minute() -> (String, String, u32) {
     let t = unsafe { GetLocalTime() };
     let ms_into_minute = t.wSecond as u32 * 1000 + t.wMilliseconds as u32;
-    (format!("{:02}:{:02}", t.wHour, t.wMinute), 60_000 - ms_into_minute + 5)
+    let weekday = match t.wDayOfWeek {
+        0 => "Chủ nhật".to_owned(),
+        d => format!("Thứ {}", d + 1),
+    };
+    (
+        format!("{:02}:{:02}", t.wHour, t.wMinute),
+        format!("{weekday}, {}/{}", t.wDay, t.wMonth),
+        60_000 - ms_into_minute + 5,
+    )
+}
+
+/// Icon hệ thống đang hiện, theo thứ tự trái sang phải.
+#[derive(Clone, Copy, Debug)]
+enum SysItem {
+    Network,
+    Volume,
+    Battery,
 }
 
 /// Mili giây từ lúc tiến trình được tạo (gồm cả thời gian nạp exe).
@@ -95,6 +115,10 @@ struct App {
     logged_icon_count: usize,
     reshown_count: u32,
     chord: Option<ChordHook>,
+    app_icons: AppIcons,
+    sys_items: Vec<SysItem>,
+    /// Ô khay thứ i trên island → chỉ số trong `tray.state().icons`.
+    tray_index: Vec<usize>,
 }
 
 impl App {
@@ -116,9 +140,66 @@ impl App {
     }
 
     fn update_clock(&mut self) {
-        let (text, next_ms) = clock_text_and_ms_to_next_minute();
-        self.island.set_clock(&text);
+        let (clock, date, next_ms) = clock_text_and_ms_to_next_minute();
+        self.island.set_clock(&clock, &date);
         unsafe { SetTimer(Some(self.island.hwnd()), CLOCK_TIMER, next_ms, None) };
+    }
+
+    /// Icon khay: icon exe của app (đúng cỡ, nét); app vỏ thì dùng icon khay gốc.
+    /// Icon do Explorer giữ (âm lượng, mạng, nguồn…) bỏ qua: island tự vẽ chúng ở hàng trên.
+    fn refresh_tray(&mut self) {
+        let px = tray_icon_px(self.scale);
+        let icons = &self.tray.state().icons;
+        let owner_of = |i: &windypill_core::tray_proto::TrayIcon| HWND(i.data.owner_hwnd as i32 as isize as *mut _);
+        self.tray_index = (0..icons.len())
+            .filter(|&k| self.app_icons.exe_name(owner_of(&icons[k])).as_deref() != Some("explorer.exe"))
+            .collect();
+        let images: Vec<IconImage> = self
+            .tray_index
+            .iter()
+            .map(|&k| &icons[k])
+            .map(|i| {
+                let owner = HWND(i.data.owner_hwnd as i32 as isize as *mut _);
+                match self.app_icons.for_window(owner, px) {
+                    Some((key, hicon)) => IconImage { key, hicon },
+                    None => IconImage {
+                        key: (1u64 << 63) | ((i.data.owner_hwnd as u64) << 31) ^ ((i.data.uid as u64) << 16) ^ i.data.icon as u64,
+                        hicon: i.data.icon as i32 as isize,
+                    },
+                }
+            })
+            .collect();
+        let owners: Vec<isize> = icons.iter().map(|i| i.data.owner_hwnd as i32 as isize).collect();
+        self.app_icons.retain_owners(&owners);
+        self.island.set_tray_icons(&images);
+    }
+
+    /// Đọc trạng thái mạng, âm lượng, pin và vẽ lại icon hệ thống.
+    fn refresh_system(&mut self) {
+        let mut items = vec![SysItem::Network];
+        let mut svgs = vec![network_svg(sysstatus::network())];
+        if let Some((level, muted)) = sysstatus::volume() {
+            items.push(SysItem::Volume);
+            svgs.push(volume_svg(level, muted));
+        }
+        if let Some((pct, charging)) = sysstatus::battery() {
+            items.push(SysItem::Battery);
+            svgs.push(battery_svg(pct, charging));
+        }
+        self.sys_items = items;
+        self.island.set_system_icons(svgs);
+    }
+
+    fn click_system(&self, i: usize, button: MouseButton, x: i16, y: i16) {
+        let right = button == MouseButton::Right;
+        match self.sys_items.get(i) {
+            Some(SysItem::Network) if right => sysstatus::open_network_settings(),
+            Some(SysItem::Network) => sysstatus::open_network_flyout(),
+            Some(SysItem::Volume) if right => sysstatus::open_sound_settings(),
+            Some(SysItem::Volume) => sysstatus::open_volume_flyout(x, y),
+            Some(SysItem::Battery) => sysstatus::open_battery_settings(),
+            None => {}
+        }
     }
 
     fn handle(&mut self, ev: Ev, guard: &TaskbarGuard<Win32TaskbarOps>) {
@@ -131,9 +212,19 @@ impl App {
                         self.tray.state().icons.iter().map(|i| format!("{:#x}", i.data.owner_hwnd)).collect();
                     log_line(&format!("tray_icons={n} [{}]", owners.join(" ")));
                 }
-                self.island.set_tray_icons(&self.tray.state().icons);
+                self.refresh_tray();
             }
-            Ev::Hit(Hit::TrayIcon(i), button, x, y) => self.tray.click(i, button, x, y),
+            Ev::Hit(Hit::TrayIcon(i), button, x, y) => {
+                if let Some(&k) = self.tray_index.get(i) {
+                    self.tray.click(k, button, x, y);
+                }
+            }
+            Ev::Hit(Hit::System(i), button, x, y) => self.click_system(i, button, x, y),
+            Ev::Expanding => {
+                let t = std::time::Instant::now();
+                self.refresh_system();
+                log_line(&format!("expand system_read_ms={}", t.elapsed().as_millis()));
+            }
             Ev::Hit(..) => {}
             Ev::TaskbarCreated => {
                 log_line("taskbar_created");
@@ -192,6 +283,7 @@ impl App {
                     self.monitor = monitor;
                     self.scale = scale;
                     self.island.relayout(monitor, scale);
+                    self.refresh_tray();
                     self.place_appbar();
                 }
                 guard.rehide();
@@ -215,6 +307,8 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let quit: HANDLE = unsafe { CreateEventW(None, false, false, w!("Local\\WindyPill.Quit"))? };
+    // Cho script kiểm thử mở/thu viên thuốc mà không cần điều khiển chuột của người dùng.
+    let debug_toggle: HANDLE = unsafe { CreateEventW(None, false, false, w!("Local\\WindyPill.DebugToggle"))? };
     unsafe {
         let _ = ResetEvent(quit);
     }
@@ -224,7 +318,8 @@ fn main() -> Result<()> {
     log_line("stage=main");
     let (monitor, scale) = primary_monitor();
     let mut island = Island::create(monitor, scale)?;
-    island.set_clock(&clock_text_and_ms_to_next_minute().0);
+    let (clock, date, _) = clock_text_and_ms_to_next_minute();
+    island.set_clock(&clock, &date);
     island.show(true);
     log_line(&format!("startup_ms={}", ms_since_process_creation()));
 
@@ -237,12 +332,13 @@ fn main() -> Result<()> {
     }
     log_line("stage=taskbar_hidden");
 
-    let result = run(island, (monitor, scale), &guard, quit, test_panic);
+    let result = run(island, (monitor, scale), &guard, [quit, debug_toggle], test_panic);
 
     drop(watch);
     drop(guard);
     unsafe {
         let _ = CloseHandle(quit);
+        let _ = CloseHandle(debug_toggle);
         let _ = CloseHandle(mutex);
     }
     log_line("exit");
@@ -253,13 +349,14 @@ fn run(
     mut island: Island,
     (monitor, scale): (Rect, f32),
     guard: &TaskbarGuard<Win32TaskbarOps>,
-    quit: HANDLE,
+    events: [HANDLE; 2],
     test_panic: bool,
 ) -> Result<()> {
     // 4. Hook của island.
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     let hwnd = island.hwnd();
     island.on_hit(Box::new(|hit, button, x, y| push(Ev::Hit(hit, button, x, y))));
+    island.on_expand(Box::new(|| push(Ev::Expanding)));
     island.set_message_hook(Box::new(move |msg, wparam: WPARAM, lparam: LPARAM| {
         let handled = Some(LRESULT(0));
         match msg {
@@ -323,8 +420,9 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, logged_icon_count: 0, reshown_count: 0, chord: None };
-    app.island.set_tray_icons(&app.tray.state().icons);
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), tray_index: Vec::new() };
+    app.refresh_tray();
+    app.refresh_system();
     app.update_clock();
     log_line(&format!("ready_ms={}", ms_since_process_creation()));
     unsafe { SetTimer(Some(hwnd), REBROADCAST_TIMER, REBROADCAST_AFTER_MS, None) };
@@ -342,13 +440,20 @@ fn run(
         unsafe { SetTimer(Some(app.island.hwnd()), PANIC_TIMER, 3000, None) };
     }
 
-    // 7. Vòng lặp: chờ message hoặc event Quit, không timer định kỳ.
+    // 7. Vòng lặp: chờ message hoặc event Quit, không timer định kỳ. Khi island đang hiệu ứng:
+    //    không chờ, vẽ một khung rồi DwmFlush (đợi tới lần compositor kế tiếp, ~ một nhịp màn hình).
     let mut msg = MSG::default();
+    let (mut anim_start, mut anim_frames) = (None::<std::time::Instant>, 0u32);
     'outer: loop {
-        let wait = unsafe { MsgWaitForMultipleObjectsEx(Some(&[quit]), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        let timeout = if app.island.animating() { 0 } else { INFINITE };
+        let wait = unsafe { MsgWaitForMultipleObjectsEx(Some(&events), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
         if wait == WAIT_OBJECT_0 {
             log_line("quit_event");
             break;
+        }
+        if wait.0 == WAIT_OBJECT_0.0 + 1 {
+            let next = if app.island.state() == PillState::Idle { PillState::Expanded } else { PillState::Idle };
+            app.island.set_state(next);
         }
         unsafe {
             while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
@@ -367,6 +472,19 @@ fn run(
         if handled_any {
             // AppBar/hiện-ẩn có thể khiến Explorer đẩy taskbar của nó lên trên cửa sổ khay của mình.
             app.tray.reassert_topmost();
+        }
+        if app.island.animating() {
+            let start = *anim_start.get_or_insert_with(std::time::Instant::now);
+            anim_frames += 1;
+            if !app.island.tick() {
+                log_line(&format!("anim frames={anim_frames} ms={}", start.elapsed().as_millis()));
+                anim_start = None;
+                anim_frames = 0;
+            } else {
+                unsafe {
+                    let _ = DwmFlush();
+                }
+            }
         }
     }
 

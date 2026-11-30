@@ -1,66 +1,104 @@
-//! Direct3D11 → Direct2D → DirectComposition: một visual, một surface kích thước cả cửa sổ,
-//! một rectangle clip để co giãn viên thuốc bằng animation của compositor.
+//! Direct3D11 → Direct2D → DirectComposition: một visual, một surface cỡ cửa sổ.
+//!
+//! Mỗi lần vẽ là một khung trọn vẹn bằng D2D (khử răng cưa): shadow, viên thuốc, viền mảnh, chữ, icon.
+//! Chỉ vẽ khi có hiệu ứng hoặc nội dung đổi; lúc nghỉ không có khung nào.
+//! Mọi tài nguyên (bitmap icon, tài liệu SVG, shadow) thuộc một `ID2D1DeviceContext5` duy nhất,
+//! và surface DComp được gắn làm target của chính context đó trong mỗi khung.
+
+use std::collections::HashMap;
+use std::mem::ManuallyDrop;
 
 use windows::core::{w, Interface, Result, PCWSTR};
 use windows::Win32::Foundation::{HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+    D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_PIXEL_FORMAT, D2D_RECT_F,
+    D2D_SIZE_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateDevice, ID2D1Bitmap, ID2D1Device, ID2D1DeviceContext, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-    D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1CreateDevice, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1DeviceContext5, ID2D1RenderTarget, ID2D1Image, ID2D1SolidColorBrush,
+    ID2D1SvgDocument, CLSID_D2D1Shadow, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_PROPERTY_TYPE_FLOAT, D2D1_PROPERTY_TYPE_VECTOR4, D2D1_ROUNDED_RECT, D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION,
+    D2D1_SHADOW_PROP_COLOR, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION,
 };
 use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice2, IDCompositionAnimation, IDCompositionDevice, IDCompositionRectangleClip,
-    IDCompositionSurface, IDCompositionTarget, IDCompositionVisual,
+    DCompositionCreateDevice, IDCompositionDevice, IDCompositionSurface, IDCompositionTarget, IDCompositionVisual,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
-    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM};
-use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory, WICBitmapDitherTypeNone,
     WICBitmapPaletteTypeMedianCut,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED};
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::HICON;
-use windows_numerics::Matrix3x2;
-use windypill_core::geometry::Rect;
-use windypill_core::spring::CubicSegment;
+use windows_numerics::{Matrix3x2, Vector2};
+use windypill_core::geometry::{
+    clock_rect, date_rect, dip_to_px, pill_at, sys_icon_slot, tray_icon_slot, Hit, Rect, RectF, SHADOW_BLUR_DIP,
+    SHADOW_OFFSET_DIP,
+};
 
-/// Thứ cần vẽ lên surface (toạ độ cửa sổ, px).
-pub struct Scene<'a> {
+/// Một khung cần vẽ.
+pub struct Frame<'a> {
+    pub scale: f32,
+    /// Hình viên thuốc (0 = idle, 1 = mở rộng, có thể vượt).
+    pub progress: f32,
     pub clock: &'a str,
-    pub clock_rect: Rect,
-    pub icons: &'a [(Rect, u32)],
-    pub font_px: f32,
+    pub date: &'a str,
+    /// Khoá của bitmap icon khay đã nạp bằng `Gfx::load_icon`, theo thứ tự hiển thị.
+    pub tray: &'a [u64],
+    /// Mã SVG (viewBox 0 0 24 24) của icon hệ thống, trái sang phải.
+    pub sys: &'a [String],
+    pub hover: Option<Hit>,
 }
 
-pub struct Gfx {
-    _d3d: ID3D11Device,
-    dcomp: IDCompositionDevice,
-    _target: IDCompositionTarget,
-    visual: IDCompositionVisual,
-    surface: Option<IDCompositionSurface>,
-    pub clip: IDCompositionRectangleClip,
-    dwrite: IDWriteFactory,
-    font_family: PCWSTR,
-    wic: IWICImagingFactory,
-}
+const CLOCK_FONT_DIP: f32 = 13.5;
+const DATE_FONT_DIP: f32 = 12.0;
+/// Viền mảnh quanh viên thuốc: đủ để thấy mép trên nền tối, không thành vòng sáng trên nền sáng.
+const HAIRLINE_ALPHA: f32 = 0.10;
+const SHADOW_ALPHA: f32 = 0.55;
+const DATE_ALPHA: f32 = 0.62;
+const HOVER_ALPHA: f32 = 0.14;
+/// Bán kính hình gốc của shadow chín mảnh: nhỏ hơn bán kính viên thuốc để vừa cả viên thuốc gần idle.
+const SHADOW_SHAPE_RADIUS_DIP: f32 = 12.0;
 
 fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
     D2D1_COLOR_F { r, g, b, a }
 }
 
-fn rectf(r: Rect) -> D2D_RECT_F {
+fn rf(r: RectF) -> D2D_RECT_F {
+    D2D_RECT_F { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
+}
+
+fn ri(r: Rect) -> D2D_RECT_F {
     D2D_RECT_F { left: r.left as f32, top: r.top as f32, right: r.right as f32, bottom: r.bottom as f32 }
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Độ đậm của nội dung mở rộng (ngày, icon) theo hình viên thuốc: chỉ hiện khi gần giãn xong.
+pub fn content_alpha(progress: f32) -> f32 {
+    smoothstep(0.55, 0.95, progress)
+}
+
+fn matrix(sx: f32, sy: f32, dx: f32, dy: f32) -> Matrix3x2 {
+    Matrix3x2 { M11: sx, M12: 0.0, M21: 0.0, M22: sy, M31: dx, M32: dy }
 }
 
 /// Segoe UI Variable chỉ có trên Windows 11; Windows 10 dùng Segoe UI.
@@ -70,15 +108,46 @@ fn pick_font(dwrite: &IDWriteFactory) -> PCWSTR {
         if dwrite.GetSystemFontCollection(&mut fonts, false).is_ok() {
             if let Some(fonts) = fonts {
                 let (mut index, mut exists) = (0u32, Default::default());
-                if fonts.FindFamilyName(w!("Segoe UI Variable Display"), &mut index, &mut exists).is_ok()
+                if fonts.FindFamilyName(w!("Segoe UI Variable Text"), &mut index, &mut exists).is_ok()
                     && exists.as_bool()
                 {
-                    return w!("Segoe UI Variable Display");
+                    return w!("Segoe UI Variable Text");
                 }
             }
         }
     }
     w!("Segoe UI")
+}
+
+/// Shadow của một hình bo góc nhỏ, dựng sẵn, vẽ ra bằng chín mảnh để khớp mọi kích thước viên thuốc.
+struct Shadow {
+    bitmap: ID2D1Bitmap1,
+    /// Lề nhoè quanh hình gốc (px).
+    margin: f32,
+    /// Cạnh của hình gốc (px).
+    shape: f32,
+}
+
+struct Fonts {
+    scale: f32,
+    clock: IDWriteTextFormat,
+    date: IDWriteTextFormat,
+}
+
+pub struct Gfx {
+    _d3d: ID3D11Device,
+    dcomp: IDCompositionDevice,
+    _target: IDCompositionTarget,
+    visual: IDCompositionVisual,
+    surface: Option<IDCompositionSurface>,
+    dc: ID2D1DeviceContext5,
+    dwrite: IDWriteFactory,
+    font_family: PCWSTR,
+    wic: IWICImagingFactory,
+    fonts: Option<Fonts>,
+    shadow: Option<(f32, Shadow)>,
+    icons: HashMap<u64, ID2D1Bitmap1>,
+    svgs: HashMap<String, ID2D1SvgDocument>,
 }
 
 impl Gfx {
@@ -100,17 +169,29 @@ impl Gfx {
             let d3d = d3d.unwrap();
             let dxgi: IDXGIDevice = d3d.cast()?;
             let d2d: ID2D1Device = D2D1CreateDevice(&dxgi, None)?;
-            // DComp tạo từ thiết bị D2D thì BeginDraw mới trả được ID2D1DeviceContext.
-            let dcomp: IDCompositionDevice = DCompositionCreateDevice2(&d2d)?;
+            let dc: ID2D1DeviceContext5 = d2d.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?.cast()?;
+            let dcomp: IDCompositionDevice = DCompositionCreateDevice(&dxgi)?;
             let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
             let visual = dcomp.CreateVisual()?;
-            let clip = dcomp.CreateRectangleClip()?;
-            visual.SetClip(&clip)?;
             target.SetRoot(&visual)?;
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
             let font_family = pick_font(&dwrite);
             let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
-            Ok(Gfx { _d3d: d3d, dcomp, _target: target, visual, surface: None, clip, dwrite, font_family, wic })
+            Ok(Gfx {
+                _d3d: d3d,
+                dcomp,
+                _target: target,
+                visual,
+                surface: None,
+                dc,
+                dwrite,
+                font_family,
+                wic,
+                fonts: None,
+                shadow: None,
+                icons: HashMap::new(),
+                svgs: HashMap::new(),
+            })
         }
     }
 
@@ -129,92 +210,295 @@ impl Gfx {
         Ok(())
     }
 
-    fn text_format(&self, size: f32) -> Result<IDWriteTextFormat> {
+    fn text_format(&self, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT) -> Result<IDWriteTextFormat> {
         unsafe {
             let f = self.dwrite.CreateTextFormat(
                 self.font_family,
                 None,
-                DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                weight,
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
                 size,
                 w!(""),
             )?;
-            f.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            f.SetTextAlignment(align)?;
             f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+            f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
             Ok(f)
         }
     }
 
-    fn icon_bitmap(&self, dc: &ID2D1DeviceContext, hicon: u32) -> Result<ID2D1Bitmap> {
-        unsafe {
-            let wic_bmp = self.wic.CreateBitmapFromHICON(HICON(hicon as i32 as isize as *mut _))?;
-            let conv = self.wic.CreateFormatConverter()?;
-            conv.Initialize(
-                &wic_bmp,
-                &GUID_WICPixelFormat32bppPBGRA,
-                WICBitmapDitherTypeNone,
-                None,
-                0.0,
-                WICBitmapPaletteTypeMedianCut,
-            )?;
-            let props = D2D1_BITMAP_PROPERTIES {
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                dpiX: 96.0,
-                dpiY: 96.0,
-            };
-            let rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget = dc;
-            rt.CreateBitmapFromWicBitmap(&conv, Some(&props))
+    fn fonts(&mut self, scale: f32) -> Result<&Fonts> {
+        if self.fonts.as_ref().map(|f| f.scale) != Some(scale) {
+            let clock = self.text_format(CLOCK_FONT_DIP * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            let date = self.text_format(DATE_FONT_DIP * scale, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
+            self.fonts = Some(Fonts { scale, clock, date });
+        }
+        Ok(self.fonts.as_ref().unwrap())
+    }
+
+    fn bitmap_props(options: windows::Win32::Graphics::Direct2D::D2D1_BITMAP_OPTIONS) -> D2D1_BITMAP_PROPERTIES1 {
+        D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: options,
+            colorContext: ManuallyDrop::new(None),
         }
     }
 
-    /// Vẽ toàn bộ nội dung một lần: nền đen phủ cả surface (clip quyết định hình dạng),
-    /// đồng hồ, hàng icon khay.
-    pub fn draw(&self, scene: &Scene) -> Result<()> {
-        let Some(surface) = &self.surface else { return Ok(()) };
+    /// Dựng shadow chín mảnh cho `scale` (một lần, ngoài khung vẽ).
+    fn build_shadow(&self, scale: f32) -> Result<Shadow> {
+        let sigma = SHADOW_BLUR_DIP * scale;
+        let margin = (sigma * 3.0).ceil();
+        let radius = SHADOW_SHAPE_RADIUS_DIP * scale;
+        let shape = (radius * 2.0).ceil() + 2.0;
+        let full = (shape + 2.0 * margin) as u32;
         unsafe {
-            let mut offset = POINT::default();
-            let dc: ID2D1DeviceContext = surface.BeginDraw(None, &mut offset)?;
-            dc.SetDpi(96.0, 96.0);
-            dc.SetTransform(&Matrix3x2::translation(offset.x as f32, offset.y as f32));
-            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            dc.Clear(Some(&color(0.0, 0.0, 0.0, 1.0)));
-            let white = dc.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 1.0), None)?;
-            let text: Vec<u16> = scene.clock.encode_utf16().collect();
-            let format = self.text_format(scene.font_px)?;
-            dc.DrawText(
-                &text,
-                &format,
-                &rectf(scene.clock_rect),
-                &white,
-                D2D1_DRAW_TEXT_OPTIONS_NONE,
-                DWRITE_MEASURING_MODE_NATURAL,
+            let dc = &self.dc;
+            let target_props = Self::bitmap_props(D2D1_BITMAP_OPTIONS_TARGET);
+            let base: &ID2D1DeviceContext = dc;
+            let src = base.CreateBitmap(D2D_SIZE_U { width: shape as u32, height: shape as u32 }, None, 0, &target_props)?;
+            let out = base.CreateBitmap(D2D_SIZE_U { width: full, height: full }, None, 0, &target_props)?;
+            let black = dc.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 1.0), None)?;
+
+            dc.SetTarget(&src);
+            dc.BeginDraw();
+            dc.SetTransform(&Matrix3x2::identity());
+            dc.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
+            dc.FillRoundedRectangle(
+                &D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F { left: 0.0, top: 0.0, right: shape, bottom: shape },
+                    radiusX: radius,
+                    radiusY: radius,
+                },
+                &black,
             );
-            for &(slot, hicon) in scene.icons {
-                // Icon hỏng (app đã thoát) thì bỏ qua, không làm hỏng cả khung.
-                if let Ok(bmp) = self.icon_bitmap(&dc, hicon) {
-                    let rt: &windows::Win32::Graphics::Direct2D::ID2D1RenderTarget = &dc;
-                    rt.DrawBitmap(&bmp, Some(&rectf(slot)), 1.0, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, None);
+            dc.EndDraw(None, None)?;
+
+            let effect = dc.CreateEffect(&CLSID_D2D1Shadow)?;
+            effect.SetInput(0, &src, true);
+            effect.SetValue(D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &sigma.to_le_bytes())?;
+            let rgba: Vec<u8> = [0.0f32, 0.0, 0.0, 1.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+            effect.SetValue(D2D1_SHADOW_PROP_COLOR.0 as u32, D2D1_PROPERTY_TYPE_VECTOR4, &rgba)?;
+            let image: ID2D1Image = effect.GetOutput()?;
+
+            dc.SetTarget(&out);
+            dc.BeginDraw();
+            dc.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
+            dc.DrawImage(
+                &image,
+                Some(&Vector2 { X: margin, Y: margin }),
+                None,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                D2D1_COMPOSITE_MODE_SOURCE_OVER,
+            );
+            dc.EndDraw(None, None)?;
+            dc.SetTarget(None::<&ID2D1Image>);
+            Ok(Shadow { bitmap: out, margin, shape })
+        }
+    }
+
+    /// Nạp (hoặc dùng lại) bitmap của một icon. `hicon` chỉ cần sống trong lúc gọi.
+    pub fn load_icon(&mut self, key: u64, hicon: isize) -> bool {
+        if self.icons.contains_key(&key) {
+            return true;
+        }
+        let bmp = unsafe {
+            (|| -> Result<ID2D1Bitmap1> {
+                let wic_bmp = self.wic.CreateBitmapFromHICON(HICON(hicon as *mut _))?;
+                let conv = self.wic.CreateFormatConverter()?;
+                conv.Initialize(&wic_bmp, &GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeMedianCut)?;
+                self.dc.CreateBitmapFromWicBitmap(&conv, Some(&Self::bitmap_props(D2D1_BITMAP_OPTIONS_NONE)))
+            })()
+        };
+        match bmp {
+            Ok(b) => {
+                self.icons.insert(key, b);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    /// Bỏ bitmap không còn dùng.
+    pub fn retain_icons(&mut self, keys: &[u64]) {
+        self.icons.retain(|k, _| keys.contains(k));
+    }
+
+    fn svg(&mut self, src: &str) -> Option<ID2D1SvgDocument> {
+        if let Some(doc) = self.svgs.get(src) {
+            return Some(doc.clone());
+        }
+        let doc = unsafe {
+            let stream = SHCreateMemStream(Some(src.as_bytes()))?;
+            self.dc.CreateSvgDocument(&stream, D2D_SIZE_F { width: 24.0, height: 24.0 }).ok()?
+        };
+        // Trạng thái hệ thống ít khi đổi; giữ bộ nhớ đệm nhỏ.
+        if self.svgs.len() > 32 {
+            self.svgs.clear();
+        }
+        self.svgs.insert(src.to_owned(), doc.clone());
+        Some(doc)
+    }
+
+    fn draw_shadow(&self, shadow: &Shadow, pill: RectF, dy: f32, opacity: f32) {
+        let m = shadow.margin;
+        let full = shadow.shape + 2.0 * m;
+        // Toạ độ cắt nguồn: ba cột/hàng, cột giữa rộng 2 px quanh tâm (vùng cạnh thẳng của hình gốc).
+        let (s0, s1, s2, s3) = (0.0, full / 2.0 - 1.0, full / 2.0 + 1.0, full);
+        let out = RectF { left: pill.left - m, top: pill.top - m + dy, right: pill.right + m, bottom: pill.bottom + m + dy };
+        unsafe {
+            if out.width() < full || out.height() < full {
+                self.dc.DrawBitmap(&shadow.bitmap, Some(&rf(out)), opacity, D2D1_INTERPOLATION_MODE_LINEAR, None, None);
+                return;
+            }
+            let dx = [out.left, out.left + s1, out.right - (s3 - s2), out.right];
+            let dyv = [out.top, out.top + s1, out.bottom - (s3 - s2), out.bottom];
+            let sx = [s0, s1, s2, s3];
+            for row in 0..3 {
+                for col in 0..3 {
+                    let dst = D2D_RECT_F { left: dx[col], top: dyv[row], right: dx[col + 1], bottom: dyv[row + 1] };
+                    let src = D2D_RECT_F { left: sx[col], top: sx[row], right: sx[col + 1], bottom: sx[row + 1] };
+                    self.dc.DrawBitmap(&shadow.bitmap, Some(&dst), opacity, D2D1_INTERPOLATION_MODE_LINEAR, Some(&src), None);
                 }
             }
-            // DC của surface DComp do surface quản lý: chỉ gọi surface.EndDraw, không gọi dc.EndDraw.
+        }
+    }
+
+    fn draw_text(&self, text: &str, format: &IDWriteTextFormat, rect: RectF, brush: &ID2D1SolidColorBrush) {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        unsafe {
+            let rt: &ID2D1RenderTarget = &self.dc;
+            rt.DrawText(&wide, format, &rf(rect), brush, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+        }
+    }
+
+    /// Vẽ một khung và commit lên compositor.
+    pub fn draw(&mut self, f: &Frame) -> Result<()> {
+        if self.surface.is_none() {
+            return Ok(());
+        }
+        if self.shadow.as_ref().map(|s| s.0) != Some(f.scale) {
+            let s = self.build_shadow(f.scale)?;
+            self.shadow = Some((f.scale, s));
+        }
+        self.fonts(f.scale)?;
+        let sys_docs: Vec<Option<ID2D1SvgDocument>> = f.sys.iter().map(|s| self.svg(s)).collect();
+
+        let surface = self.surface.as_ref().unwrap();
+        let fonts = self.fonts.as_ref().unwrap();
+        let shadow = &self.shadow.as_ref().unwrap().1;
+        let dc = &self.dc;
+        unsafe {
+            let mut offset = POINT::default();
+            let dxgi: IDXGISurface = surface.BeginDraw(None, &mut offset)?;
+            let result = (|| -> Result<()> {
+                let target = dc.CreateBitmapFromDxgiSurface(
+                    &dxgi,
+                    Some(&Self::bitmap_props(D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)),
+                )?;
+                dc.SetTarget(&target);
+                dc.BeginDraw();
+                let base = matrix(1.0, 1.0, offset.x as f32, offset.y as f32);
+                dc.SetTransform(&base);
+                dc.SetAntialiasMode(D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
+                dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+                dc.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
+
+                let (pill, radius) = pill_at(f.progress, f.scale);
+                let content = content_alpha(f.progress);
+                let expand = smoothstep(0.0, 1.0, f.progress);
+
+                if expand > 0.01 {
+                    self.draw_shadow(shadow, pill, SHADOW_OFFSET_DIP * f.scale, SHADOW_ALPHA * expand);
+                }
+
+                let black = dc.CreateSolidColorBrush(&color(0.0, 0.0, 0.0, 1.0), None)?;
+                let rr = D2D1_ROUNDED_RECT { rect: rf(pill), radiusX: radius, radiusY: radius };
+                dc.FillRoundedRectangle(&rr, &black);
+                let hair = dc.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, HAIRLINE_ALPHA), None)?;
+                let inset = D2D1_ROUNDED_RECT {
+                    rect: D2D_RECT_F { left: pill.left + 0.5, top: pill.top + 0.5, right: pill.right - 0.5, bottom: pill.bottom - 0.5 },
+                    radiusX: radius - 0.5,
+                    radiusY: radius - 0.5,
+                };
+                dc.DrawRoundedRectangle(&inset, &hair, 1.0, None);
+
+                let white = dc.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, 1.0), None)?;
+                self.draw_text(f.clock, &fonts.clock, clock_rect(f.scale), &white);
+
+                if content > 0.003 {
+                    // Nội dung mở rộng: cắt theo viên thuốc, mờ dần theo `content`.
+                    let layer = D2D1_LAYER_PARAMETERS1 {
+                        contentBounds: rf(pill),
+                        geometricMask: ManuallyDrop::new(None),
+                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                        maskTransform: Matrix3x2::identity(),
+                        opacity: content,
+                        opacityBrush: ManuallyDrop::new(None),
+                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                    };
+                    dc.PushLayer(&layer, None);
+
+                    let dim = dc.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, DATE_ALPHA), None)?;
+                    self.draw_text(f.date, &fonts.date, date_rect(f.scale), &dim);
+
+                    let hover_brush = dc.CreateSolidColorBrush(&color(1.0, 1.0, 1.0, HOVER_ALPHA), None)?;
+                    let hover_pad = dip_to_px(5.0, f.scale) as f32;
+                    let draw_hover = |slot: Rect| {
+                        let r = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: slot.left as f32 - hover_pad,
+                                top: slot.top as f32 - hover_pad,
+                                right: slot.right as f32 + hover_pad,
+                                bottom: slot.bottom as f32 + hover_pad,
+                            },
+                            radiusX: hover_pad * 1.6,
+                            radiusY: hover_pad * 1.6,
+                        };
+                        dc.FillRoundedRectangle(&r, &hover_brush);
+                    };
+
+                    for (i, key) in f.tray.iter().enumerate() {
+                        let slot = tray_icon_slot(i, f.scale);
+                        if f.hover == Some(Hit::TrayIcon(i)) {
+                            draw_hover(slot);
+                        }
+                        if let Some(bmp) = self.icons.get(key) {
+                            let size = bmp.GetPixelSize();
+                            // Đúng cỡ thì chép nguyên pixel; khác cỡ thì nội suy chất lượng cao.
+                            let mode = if size.width as i32 == slot.width() && size.height as i32 == slot.height() {
+                                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+                            } else {
+                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
+                            };
+                            dc.DrawBitmap(bmp, Some(&ri(slot)), 1.0, mode, None, None);
+                        }
+                    }
+
+                    for (i, doc) in sys_docs.iter().enumerate() {
+                        let slot = sys_icon_slot(i, f.sys.len(), f.scale);
+                        if f.hover == Some(Hit::System(i)) {
+                            draw_hover(slot);
+                        }
+                        if let Some(doc) = doc {
+                            let k = slot.width() as f32 / 24.0;
+                            dc.SetTransform(&(matrix(k, k, slot.left as f32, slot.top as f32) * base));
+                            dc.DrawSvgDocument(doc);
+                            dc.SetTransform(&base);
+                        }
+                    }
+                    dc.PopLayer();
+                }
+                dc.EndDraw(None, None)?;
+                dc.SetTarget(None::<&ID2D1Image>);
+                Ok(())
+            })();
             surface.EndDraw()?;
+            result?;
+            self.dcomp.Commit()?;
         }
         Ok(())
-    }
-
-    pub fn animation(&self, segs: &[CubicSegment], end_offset: f64, end_value: f32) -> Result<IDCompositionAnimation> {
-        unsafe {
-            let a = self.dcomp.CreateAnimation()?;
-            for s in segs {
-                a.AddCubic(s.begin, s.c0, s.c1, s.c2, s.c3)?;
-            }
-            a.End(end_offset, end_value)?;
-            Ok(a)
-        }
-    }
-
-    pub fn commit(&self) -> Result<()> {
-        unsafe { self.dcomp.Commit() }
     }
 }
