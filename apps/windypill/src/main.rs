@@ -17,20 +17,19 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, KillTimer, MsgWaitForMultipleObjectsEx, PeekMessageW, RegisterWindowMessageW, SetTimer, TranslateMessage,
-    MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_QUIT,
+    MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_QUIT,
     WM_SETTINGCHANGE, WM_TIMER,
 };
 use windypill_core::geometry::{appbar_rect, Hit, Rect};
 use windypill_core::taskbar_guard::TaskbarGuard;
 use windypill_core::tray_proto::MouseButton;
 use windypill_platform::{
-    decode_appbar_notify, install_crash_restore, register_hotkey, watch_taskbar_shows, AppBar, AppBarNotify,
-    HotkeyError, TrayHost, Win32TaskbarOps, TOGGLE_HOTKEY,
+    decode_appbar_notify, install_crash_restore, watch_taskbar_shows, AppBar, AppBarNotify, ChordHook, TrayHost,
+    Win32TaskbarOps,
 };
 use windypill_render::Island;
 
 const WM_APPBAR: u32 = WM_APP + 1;
-const HOTKEY_TOGGLE: i32 = 1;
 const CLOCK_TIMER: usize = 100;
 const PANIC_TIMER: usize = 101;
 const REBROADCAST_TIMER: usize = 102;
@@ -95,6 +94,7 @@ struct App {
     fullscreen: bool,
     logged_icon_count: usize,
     reshown_count: u32,
+    chord: Option<ChordHook>,
 }
 
 impl App {
@@ -166,6 +166,10 @@ impl App {
             Ev::AppBar(AppBarNotify::FullScreen(on)) => {
                 self.fullscreen = on;
                 self.island.show(self.user_visible && !on);
+                // Game toàn màn hình hay dùng ` mở console: để phím đi thẳng.
+                if let Some(chord) = &self.chord {
+                    chord.set_enabled(!on);
+                }
             }
             Ev::AppBar(AppBarNotify::Other) => {}
             Ev::Hotkey => {
@@ -259,10 +263,6 @@ fn run(
     island.set_message_hook(Box::new(move |msg, wparam: WPARAM, lparam: LPARAM| {
         let handled = Some(LRESULT(0));
         match msg {
-            WM_HOTKEY if wparam.0 as i32 == HOTKEY_TOGGLE => {
-                push(Ev::Hotkey);
-                handled
-            }
             WM_APPBAR => {
                 push(Ev::AppBar(decode_appbar_notify(wparam.0, lparam.0)));
                 handled
@@ -323,19 +323,21 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, logged_icon_count: 0, reshown_count: 0 };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, logged_icon_count: 0, reshown_count: 0, chord: None };
     app.island.set_tray_icons(&app.tray.state().icons);
     app.update_clock();
     log_line(&format!("ready_ms={}", ms_since_process_creation()));
     unsafe { SetTimer(Some(hwnd), REBROADCAST_TIMER, REBROADCAST_AFTER_MS, None) };
 
-    // 6. Phím tắt.
-    let (mods, vk) = TOGGLE_HOTKEY;
-    match register_hotkey(app.island.hwnd(), HOTKEY_TOGGLE, mods, vk) {
-        Ok(()) => {}
-        Err(HotkeyError::Taken) => log_line("hotkey_taken Ctrl+Alt+Space"),
-        Err(HotkeyError::Other(code)) => log_line(&format!("hotkey_failed {code:#x}")),
-    }
+    // 6. Phím tắt ` + Space (hook bàn phím; sống tới hết vòng lặp).
+    let chord = match ChordHook::install(Box::new(|| push(Ev::Hotkey))) {
+        Ok(h) => Some(h),
+        Err(e) => {
+            log_line(&format!("hotkey_hook_failed {e}"));
+            None
+        }
+    };
+    app.chord = chord;
     if test_panic {
         unsafe { SetTimer(Some(app.island.hwnd()), PANIC_TIMER, 3000, None) };
     }

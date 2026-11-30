@@ -1,13 +1,9 @@
-//! Phím tắt toàn cục.
+//! Phím tắt toàn cục dạng modifier + phím (RegisterHotKey).
 
 use windows::Win32::Foundation::{ERROR_HOTKEY_ALREADY_REGISTERED, HWND};
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, VK_SPACE,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS};
 
-/// Ctrl+Alt+Space: ẩn/hiện island.
-pub const TOGGLE_HOTKEY: (HOT_KEY_MODIFIERS, u32) =
-    (HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0 | MOD_NOREPEAT.0), VK_SPACE.0 as u32);
+// Phím ẩn/hiện island (` + Space) không đăng ký được bằng RegisterHotKey: xem `keyhook`.
 
 #[derive(Debug, PartialEq)]
 pub enum HotkeyError {
