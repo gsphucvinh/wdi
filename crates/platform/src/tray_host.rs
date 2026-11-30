@@ -1,6 +1,7 @@
-//! Cửa sổ `Shell_TrayWnd` riêng của WindyPill: nhận `Shell_NotifyIcon` của mọi app
-//! (WM_COPYDATA) và **luôn** chuyển tiếp nguyên gói sang `Shell_TrayWnd` thật của Explorer,
-//! để Start, Win+A, AppBar… vẫn chạy như cũ.
+//! Cửa sổ `Shell_TrayWnd` riêng của WindyPill: nhận `Shell_NotifyIcon` của mọi app (WM_COPYDATA).
+//! Gói khay (dwData = 1) do WindyPill giữ; mọi gói WM_COPYDATA khác (AppBar, …) chuyển nguyên
+//! sang `Shell_TrayWnd` thật của Explorer để Start, Win+A, AppBar… vẫn chạy như cũ.
+//! Khi đóng, phát `TaskbarCreated` để app đăng ký lại icon với Explorer.
 
 use std::cell::UnsafeCell;
 
@@ -129,6 +130,8 @@ impl Drop for TrayHost {
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
             let _ = DestroyWindow(self.hwnd);
         }
+        // Gói khay không được chuyển cho Explorer trong lúc chạy: yêu cầu mọi app đăng ký lại với Explorer.
+        Self::broadcast_taskbar_created();
     }
 }
 
@@ -157,10 +160,9 @@ fn log_hex(bytes: &[u8]) {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_COPYDATA && lparam.0 != 0 {
         let cds = &*(lparam.0 as *const COPYDATASTRUCT);
-        let forwarded = forward_to_explorer(wparam, lparam);
         return match route_copydata(cds.dwData) {
-            CopyDataRoute::ForwardOnly => forwarded,
-            CopyDataRoute::ParseAndForward => {
+            CopyDataRoute::ForwardOnly => forward_to_explorer(wparam, lparam),
+            CopyDataRoute::ParseOnly => {
                 let bytes: &[u8] = if cds.lpData.is_null() || cds.cbData == 0 {
                     &[]
                 } else {

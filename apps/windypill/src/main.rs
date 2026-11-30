@@ -16,7 +16,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, MsgWaitForMultipleObjectsEx, PeekMessageW, RegisterWindowMessageW, SetTimer, TranslateMessage,
+    DispatchMessageW, KillTimer, MsgWaitForMultipleObjectsEx, PeekMessageW, RegisterWindowMessageW, SetTimer, TranslateMessage,
     MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_QUIT,
     WM_SETTINGCHANGE, WM_TIMER,
 };
@@ -24,8 +24,8 @@ use windypill_core::geometry::{appbar_rect, Hit, Rect};
 use windypill_core::taskbar_guard::TaskbarGuard;
 use windypill_core::tray_proto::MouseButton;
 use windypill_platform::{
-    decode_appbar_notify, install_crash_restore, register_hotkey, AppBar, AppBarNotify, HotkeyError, TrayHost,
-    Win32TaskbarOps, TOGGLE_HOTKEY,
+    decode_appbar_notify, install_crash_restore, register_hotkey, watch_taskbar_shows, AppBar, AppBarNotify,
+    HotkeyError, TrayHost, Win32TaskbarOps, TOGGLE_HOTKEY,
 };
 use windypill_render::Island;
 
@@ -33,6 +33,8 @@ const WM_APPBAR: u32 = WM_APP + 1;
 const HOTKEY_TOGGLE: i32 = 1;
 const CLOCK_TIMER: usize = 100;
 const PANIC_TIMER: usize = 101;
+const REBROADCAST_TIMER: usize = 102;
+const REBROADCAST_AFTER_MS: u32 = 2000;
 
 /// Việc cần làm, xếp hàng từ WndProc/callback rồi xử lý trong vòng lặp chính
 /// (không gọi lồng vào Island/TrayHost từ bên trong WndProc của chúng).
@@ -40,6 +42,8 @@ enum Ev {
     TrayChanged,
     Hit(Hit, MouseButton, i16, i16),
     TaskbarCreated,
+    TaskbarShown,
+    Rebroadcast,
     AppBar(AppBarNotify),
     Hotkey,
     DisplayChanged,
@@ -89,6 +93,8 @@ struct App {
     /// Người dùng bật island (phím tắt); toàn màn hình chỉ ẩn tạm.
     user_visible: bool,
     fullscreen: bool,
+    logged_icon_count: usize,
+    reshown_count: u32,
 }
 
 impl App {
@@ -117,17 +123,41 @@ impl App {
 
     fn handle(&mut self, ev: Ev, guard: &TaskbarGuard<Win32TaskbarOps>) {
         match ev {
-            Ev::TrayChanged => self.island.set_tray_icons(&self.tray.state().icons),
+            Ev::TrayChanged => {
+                let n = self.tray.state().icons.len();
+                if n != self.logged_icon_count {
+                    self.logged_icon_count = n;
+                    let owners: Vec<String> =
+                        self.tray.state().icons.iter().map(|i| format!("{:#x}", i.data.owner_hwnd)).collect();
+                    log_line(&format!("tray_icons={n} [{}]", owners.join(" ")));
+                }
+                self.island.set_tray_icons(&self.tray.state().icons);
+            }
             Ev::Hit(Hit::TrayIcon(i), button, x, y) => self.tray.click(i, button, x, y),
             Ev::Hit(..) => {}
             Ev::TaskbarCreated => {
                 log_line("taskbar_created");
-                guard.rehide();
-                self.tray.reassert_topmost();
                 if self.user_visible {
                     self.register_appbar();
                 }
+                // Sau AppBar: đăng ký AppBar có thể khiến Explorer hiện và đẩy taskbar lên.
+                guard.rehide();
+                self.tray.reassert_topmost();
                 // Explorer mới có thể nằm trên mình: phát lại để app gửi icon về cửa sổ của mình.
+                SUPPRESS_TASKBAR_CREATED.with(|s| s.set(true));
+                TrayHost::broadcast_taskbar_created();
+                SUPPRESS_TASKBAR_CREATED.with(|s| s.set(false));
+            }
+            Ev::TaskbarShown => {
+                self.reshown_count += 1;
+                guard.rehide();
+                self.tray.reassert_topmost();
+            }
+            Ev::Rebroadcast => {
+                // Một lần, khi Explorer đã xong đợt xếp lại do auto-hide/AppBar: app nào đã gửi icon
+                // cho Explorer (lúc taskbar của nó nằm trên khay của mình) sẽ gửi lại cho mình.
+                log_line(&format!("rebroadcast taskbar_reshown_so_far={}", self.reshown_count));
+                self.tray.reassert_topmost();
                 SUPPRESS_TASKBAR_CREATED.with(|s| s.set(true));
                 TrayHost::broadcast_taskbar_created();
                 SUPPRESS_TASKBAR_CREATED.with(|s| s.set(false));
@@ -197,10 +227,15 @@ fn main() -> Result<()> {
     // 3. Ẩn taskbar; panic/crash thì khôi phục.
     let guard = TaskbarGuard::hide(Win32TaskbarOps);
     install_crash_restore(guard.original_autohide());
+    let watch = watch_taskbar_shows(Box::new(|| push(Ev::TaskbarShown)));
+    if watch.is_none() {
+        log_line("taskbar_watch_failed");
+    }
     log_line("stage=taskbar_hidden");
 
     let result = run(island, (monitor, scale), &guard, quit, test_panic);
 
+    drop(watch);
     drop(guard);
     unsafe {
         let _ = CloseHandle(quit);
@@ -217,12 +252,9 @@ fn run(
     quit: HANDLE,
     test_panic: bool,
 ) -> Result<()> {
-    // 4. Khay.
-    let tray = TrayHost::start(Box::new(|_| push(Ev::TrayChanged)))?;
-    log_line("stage=tray_started");
-
-    // 5. Hook của island + AppBar.
+    // 4. Hook của island.
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
+    let hwnd = island.hwnd();
     island.on_hit(Box::new(|hit, button, x, y| push(Ev::Hit(hit, button, x, y))));
     island.set_message_hook(Box::new(move |msg, wparam: WPARAM, lparam: LPARAM| {
         let handled = Some(LRESULT(0));
@@ -243,6 +275,14 @@ fn run(
                 push(Ev::TestPanic);
                 handled
             }
+            WM_TIMER if wparam.0 == REBROADCAST_TIMER => {
+                // Timer một lần.
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), REBROADCAST_TIMER);
+                }
+                push(Ev::Rebroadcast);
+                handled
+            }
             WM_DPICHANGED => {
                 push(Ev::DisplayChanged);
                 handled
@@ -261,12 +301,33 @@ fn run(
         }
     }));
 
-    let mut app = App { island, appbar: None, tray, monitor, scale, user_visible: true, fullscreen: false };
-    app.register_appbar();
+    // 5. AppBar trước, khay sau: ABM_SETPOS làm Explorer đưa Shell_TrayWnd của nó lên trên
+    //    cửa sổ khay của mình; nếu phát TaskbarCreated trước thì app trả lời muộn sẽ gửi icon cho Explorer.
+    let mut appbar = match AppBar::register(island.hwnd(), WM_APPBAR) {
+        Ok(bar) => Some(bar),
+        Err(e) => {
+            log_line(&format!("appbar_register_failed {e}"));
+            None
+        }
+    };
+    if let Some(bar) = &mut appbar {
+        if let Err(e) = bar.set_rect(appbar_rect(monitor, scale)) {
+            log_line(&format!("appbar_set_rect_failed {e}"));
+        }
+    }
     log_line("stage=appbar_set");
+    // TaskbarCreated do chính mình phát tới island (cùng luồng, đồng bộ) không phải Explorer khởi động lại.
+    SUPPRESS_TASKBAR_CREATED.with(|s| s.set(true));
+    let tray = TrayHost::start(Box::new(|_| push(Ev::TrayChanged)));
+    SUPPRESS_TASKBAR_CREATED.with(|s| s.set(false));
+    let tray = tray?;
+    log_line("stage=tray_started");
+
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, logged_icon_count: 0, reshown_count: 0 };
     app.island.set_tray_icons(&app.tray.state().icons);
     app.update_clock();
     log_line(&format!("ready_ms={}", ms_since_process_creation()));
+    unsafe { SetTimer(Some(hwnd), REBROADCAST_TIMER, REBROADCAST_AFTER_MS, None) };
 
     // 6. Phím tắt.
     let (mods, vk) = TOGGLE_HOTKEY;
@@ -296,8 +357,14 @@ fn run(
                 DispatchMessageW(&msg);
             }
         }
+        let mut handled_any = false;
         while let Some(ev) = pop() {
             app.handle(ev, guard);
+            handled_any = true;
+        }
+        if handled_any {
+            // AppBar/hiện-ẩn có thể khiến Explorer đẩy taskbar của nó lên trên cửa sổ khay của mình.
+            app.tray.reassert_topmost();
         }
     }
 

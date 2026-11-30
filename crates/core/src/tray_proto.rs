@@ -241,13 +241,17 @@ pub fn callback_params(version: u32, uid: u32, msg: u32, x: i16, y: i16) -> (usi
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum CopyDataRoute {
-    ParseAndForward,
+    /// Gói khay (dwData = 1): WindyPill giữ, không chuyển cho Explorer. Explorer nhận gói khay sẽ
+    /// xếp lại khay, hiện và đẩy taskbar của nó lên trên cửa sổ khay của WindyPill, làm NIM_ADD
+    /// kế tiếp của app đi lạc sang Explorer. Khi WindyPill thoát, phát TaskbarCreated để app
+    /// đăng ký lại với Explorer.
+    ParseOnly,
+    /// Mọi gói khác (AppBar, …) chuyển nguyên cho Explorer.
     ForwardOnly,
 }
 
-/// Mọi gói đều chuyển tiếp sang Explorer; chỉ gói khay (dwData = 1) được parse thêm.
 pub fn route_copydata(dw_data: usize) -> CopyDataRoute {
-    if dw_data == SH_TRAY_DATA { CopyDataRoute::ParseAndForward } else { CopyDataRoute::ForwardOnly }
+    if dw_data == SH_TRAY_DATA { CopyDataRoute::ParseOnly } else { CopyDataRoute::ForwardOnly }
 }
 
 /// Dựng gói 964 byte cho test và log.

@@ -3,9 +3,11 @@
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowThreadProcessId, ShowWindow, SW_HIDE, SW_SHOWNA,
+    EnumWindows, GetClassNameW, GetWindowThreadProcessId, ShowWindow, EVENT_OBJECT_SHOW, OBJID_WINDOW, SW_HIDE,
+    SW_SHOWNA, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 use windypill_core::taskbar_guard::TaskbarOps;
 
@@ -49,6 +51,66 @@ pub(crate) fn foreign_windows_of_class(classes: &[&str]) -> Vec<HWND> {
 
 fn appbar_data() -> APPBARDATA {
     APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, ..Default::default() }
+}
+
+const TASKBAR_CLASSES: [&str; 2] = ["Shell_TrayWnd", "Shell_SecondaryTrayWnd"];
+
+thread_local! {
+    static ON_TASKBAR_SHOWN: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Báo khi Explorer tự hiện lại một taskbar (vd. sau khi đổi auto-hide), để ẩn lại ngay.
+/// Hook out-of-context: callback chạy trong vòng lặp message của luồng gọi, không polling.
+pub struct TaskbarShowWatch {
+    hook: HWINEVENTHOOK,
+}
+
+unsafe extern "system" fn on_win_event(
+    _hook: HWINEVENTHOOK,
+    _event: u32,
+    hwnd: HWND,
+    id_object: i32,
+    _id_child: i32,
+    _thread: u32,
+    _time: u32,
+) {
+    if id_object != OBJID_WINDOW.0 || hwnd.is_invalid() {
+        return;
+    }
+    if TASKBAR_CLASSES.contains(&class_name(hwnd).as_str()) {
+        ON_TASKBAR_SHOWN.with(|f| {
+            if let Ok(mut f) = f.try_borrow_mut() {
+                if let Some(f) = f.as_mut() {
+                    f();
+                }
+            }
+        });
+    }
+}
+
+pub fn watch_taskbar_shows(on_shown: Box<dyn FnMut()>) -> Option<TaskbarShowWatch> {
+    ON_TASKBAR_SHOWN.with(|f| *f.borrow_mut() = Some(on_shown));
+    let hook = unsafe {
+        SetWinEventHook(
+            EVENT_OBJECT_SHOW,
+            EVENT_OBJECT_SHOW,
+            None,
+            Some(on_win_event),
+            0,
+            0,
+            WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
+        )
+    };
+    if hook.is_invalid() { None } else { Some(TaskbarShowWatch { hook }) }
+}
+
+impl Drop for TaskbarShowWatch {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnhookWinEvent(self.hook);
+        }
+        ON_TASKBAR_SHOWN.with(|f| *f.borrow_mut() = None);
+    }
 }
 
 impl TaskbarOps for Win32TaskbarOps {

@@ -55,8 +55,10 @@ fn zalo() -> TrayIconData {
     assert_eq!(click_sequence(4, MouseButton::Left), vec![0x0201, 0x0202, 0x0400]);
     assert_eq!(click_sequence(0, MouseButton::Left), vec![0x0201, 0x0202]);
 }
+// Gói khay không chuyển cho Explorer: Explorer xếp lại khay sẽ hiện và đẩy taskbar của nó lên
+// trên cửa sổ khay của WindyPill, khiến NIM_ADD ngay sau đó của app đi lạc sang Explorer.
 #[test] fn routing() {
-    assert_eq!(route_copydata(1), CopyDataRoute::ParseAndForward);
+    assert_eq!(route_copydata(1), CopyDataRoute::ParseOnly);
     assert_eq!(route_copydata(0), CopyDataRoute::ForwardOnly);
     assert_eq!(route_copydata(3), CopyDataRoute::ForwardOnly);
 }
