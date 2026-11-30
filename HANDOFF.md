@@ -1,5 +1,5 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-01 00:16
+Updated: 2026-12-01 00:22
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
@@ -27,6 +27,7 @@ Bảng hệ thống trên island đã có thiết kế và kế hoạch (commit 
 - Có module thông báo hệ thống + trình duyệt (cần identity package ký chứng chỉ tự tạo, admin một lần)
 - Dùng cá nhân; chia sẻ bằng gói cài offline .exe (Inno Setup), không ký số
 - Khởi động: hiện island trước, rồi mới ẩn taskbar và đặt AppBar (bật auto-hide tốn ~750 ms)
+- Chạy kế hoạch bảng hệ thống kiểu subagent-driven: mỗi task một agent làm + một agent soát, cuối cùng soát cả nhánh
 - Khi build gặp chỗ thiết kế không trả lời mà câu trả lời đổi thứ được build: dừng và hỏi Bill
 
 ## Roadmap
@@ -45,10 +46,9 @@ Bảng hệ thống trên island đã có thiết kế và kế hoạch (commit 
 2. Nhờ Bill thử Shift+` (~), gõ ` riêng, và ` khi EVKey bật Telex
 3. Làm kiểm tra 7–15 của Task 11 Giai đoạn 0 (hỏi Bill trước bước tác động máy thật), điền báo cáo, quyết định Cổng A Win10 theo ngân sách mới, commit
 4. Soát toàn bộ code Giai đoạn 0 bằng một phiên/agent mới (Review Focus của kế hoạch Giai đoạn 0 + các dòng `Ruling:`), sửa lỗi Critical/Important trước khi sửa lớn `island.rs`
-5. Chạy kế hoạch bảng hệ thống từ Task 2, theo cách Bill chọn (xem Open)
+5. Chạy kế hoạch bảng hệ thống từ Task 2 bằng skill superpowers:subagent-driven-development
 
 ## Open
-- Cách chạy kế hoạch bảng hệ thống: subagent-driven (mỗi task một agent + reviewer, kỹ nhất) hay native (một phiên làm hết, một reviewer cuối) — Bill chưa chọn; chặn mục 2.
 - Khay vẫn thiếu app không đăng ký lại khi nhận TaskbarCreated (NVDisplay.Container, PowerToys.Awake, browser_assistant); đề xuất đọc toolbar khay của Explorer lúc khởi động — chờ Bill duyệt.
 - Icon exe làm mất trạng thái của icon khay (ví dụ OneDrive đang đồng bộ) và ẩn "Safely remove hardware" của Explorer — cần Bill xác nhận chấp nhận.
 
@@ -66,7 +66,7 @@ Bảng hệ thống trên island đã có thiết kế và kế hoạch (commit 
 ## Pointers
 - `docs/superpowers/specs/2026-12-01-system-panels-design.md` — thiết kế bảng hệ thống + định hướng dashboard module (mục "Giai đoạn sau")
 - `docs/superpowers/plans/2026-12-01-system-panels.md` — kế hoạch 15 task bảng hệ thống (Global Constraints, Review Focus)
-- `WDI — Overall Plan.md` (gốc repo, chưa commit) — kế hoạch tổng; bản gốc là Claude Doc https://claude.ai/artifact/LMBUP8b41M1w2DgpveyoiJ (mục ngân sách RAM 30 MB đã được thay)
+- `WDI — Overall Plan.md` (gốc repo, chưa commit) — kế hoạch tổng; bản gốc là Claude Doc https://claude.ai/artifact/LMBUP8b41M1w2DgpveyoiJ (đã sửa ngân sách RAM theo mốc explorer.exe ở cả hai bản)
 - `.superpowers/sdd/2026-11-30-phase0-spike/progress.md` — sổ tiến độ Giai đoạn 0: mọi `Ruling:`, số đo (git-ignored)
 - `docs/superpowers/plans/2026-11-30-phase0-spike.md` — kế hoạch Giai đoạn 0 (Task 11, Review Focus)
 - `docs/spike/phase0-results.md` — khung báo cáo Cổng A, chưa điền
