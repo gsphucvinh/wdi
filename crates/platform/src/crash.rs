@@ -1,33 +1,69 @@
-//! Khôi phục taskbar khi WindyPill panic hoặc gặp ngoại lệ SEH không bắt.
+//! Khôi phục taskbar khi WindyPill panic, gặp ngoại lệ SEH không bắt, hoặc phiên Windows kết thúc
+//! (WM_QUERYENDSESSION / WM_ENDSESSION). Dùng chung cờ "đã khôi phục" với `TaskbarGuard`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use windows::Win32::System::Diagnostics::Debug::{SetUnhandledExceptionFilter, EXCEPTION_POINTERS};
-use windypill_core::taskbar_guard::restore_with;
+use windows::Win32::UI::WindowsAndMessaging::{
+    DestroyWindow, SetWindowPos, HWND_BOTTOM, SWP_ASYNCWINDOWPOS, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE,
+};
+use windypill_core::taskbar_guard::restore_and_clear;
 
-use crate::taskbar::Win32TaskbarOps;
+use crate::state_store::RegistryStateStore;
+use crate::taskbar::{own_windows_of_class, Win32TaskbarOps};
+use crate::tray_host::TrayHost;
 
-static ORIGINAL_AUTOHIDE: AtomicBool = AtomicBool::new(false);
-static RESTORED: AtomicBool = AtomicBool::new(false);
+/// (auto-hide gốc, cờ đã khôi phục của guard).
+static STATE: OnceLock<(bool, Arc<AtomicBool>)> = OnceLock::new();
 
 const EXCEPTION_CONTINUE_SEARCH: i32 = 0;
 
-fn restore_once() {
-    if !RESTORED.swap(true, Ordering::SeqCst) {
-        restore_with(&Win32TaskbarOps, ORIGINAL_AUTOHIDE.load(Ordering::SeqCst));
+/// Bỏ `Shell_TrayWnd` của chính mình để `FindWindow` trả về khay của Explorer
+/// trước khi phát `TaskbarCreated` (app sẽ đăng ký lại icon với Explorer).
+fn retire_own_tray_windows() {
+    for hwnd in own_windows_of_class(&["Shell_TrayWnd"]) {
+        unsafe {
+            if DestroyWindow(hwnd).is_err() {
+                // Cửa sổ của luồng khác (không huỷ được): ẩn và đẩy xuống đáy, bất đồng bộ để không treo.
+                let _ = SetWindowPos(
+                    hwnd,
+                    Some(HWND_BOTTOM),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_HIDEWINDOW | SWP_ASYNCWINDOWPOS,
+                );
+            }
+        }
     }
 }
 
+/// Khôi phục ngay, đồng bộ: hiện taskbar, trả auto-hide gốc, xoá Dirty, bỏ khay của mình,
+/// phát `TaskbarCreated`. Chạy tối đa một lần (chung cờ với Drop của guard); trước
+/// `install_crash_restore` thì không làm gì.
+pub fn restore_taskbar_now() {
+    let Some((original, restored)) = STATE.get() else { return };
+    if restored.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    retire_own_tray_windows();
+    restore_and_clear(&Win32TaskbarOps, &RegistryStateStore, *original);
+    TrayHost::broadcast_taskbar_created();
+}
+
 unsafe extern "system" fn on_unhandled(_info: *const EXCEPTION_POINTERS) -> i32 {
-    restore_once();
+    restore_taskbar_now();
     EXCEPTION_CONTINUE_SEARCH
 }
 
-pub fn install_crash_restore(original_autohide: bool) {
-    ORIGINAL_AUTOHIDE.store(original_autohide, Ordering::SeqCst);
+pub fn install_crash_restore(original_autohide: bool, restored: Arc<AtomicBool>) {
+    let _ = STATE.set((original_autohide, restored));
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        restore_once();
+        restore_taskbar_now();
         previous(info);
     }));
     unsafe {

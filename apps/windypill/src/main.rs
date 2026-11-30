@@ -13,22 +13,28 @@ use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimeAsFileTime};
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, GetCurrentProcess, GetProcessTimes, ResetEvent, INFINITE,
+    CreateEventW, CreateMutexW, GetCurrentProcess, GetProcessTimes, OpenEventW, OpenMutexW, ResetEvent, SetEvent,
+    WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE, SYNCHRONIZATION_SYNCHRONIZE,
 };
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, KillTimer, MsgWaitForMultipleObjectsEx, PeekMessageW, RegisterWindowMessageW, SetTimer, TranslateMessage,
-    MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_QUIT,
-    WM_SETTINGCHANGE, WM_TIMER,
+    DispatchMessageW, KillTimer, MsgWaitForMultipleObjectsEx, PeekMessageW, PostQuitMessage, RegisterWindowMessageW,
+    SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_APP, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_ENDSESSION, WM_QUERYENDSESSION, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER,
 };
 use windypill_core::geometry::{appbar_rect, tray_icon_px, Hit, PillState, Rect};
 use windypill_core::glyphs::{battery_svg, network_svg, volume_svg};
-use windypill_core::taskbar_guard::TaskbarGuard;
+use windypill_core::taskbar_guard::{restore_persisted, TaskbarGuard};
 use windypill_core::tray_proto::MouseButton;
 use windypill_platform::{
-    decode_appbar_notify, install_crash_restore, sysstatus, watch_taskbar_shows, AppBar, AppBarNotify, AppIcons,
-    ChordHook, TrayHost, Win32TaskbarOps,
+    decode_appbar_notify, install_crash_restore, restore_taskbar_now, sysstatus, watch_taskbar_shows, AppBar,
+    AppBarNotify, AppIcons, ChordHook, RegistryStateStore, TrayHost, Win32TaskbarOps,
 };
+
+type Guard = TaskbarGuard<Win32TaskbarOps, RegistryStateStore>;
+
+/// Chờ phiên bản đang chạy thoát sau khi báo Quit (nó tự khôi phục trước).
+const RESTORE_WAIT_MS: u32 = 5000;
 use windypill_render::{IconImage, Island};
 
 const WM_APPBAR: u32 = WM_APP + 1;
@@ -202,7 +208,7 @@ impl App {
         }
     }
 
-    fn handle(&mut self, ev: Ev, guard: &TaskbarGuard<Win32TaskbarOps>) {
+    fn handle(&mut self, ev: Ev, guard: &Guard) {
         match ev {
             Ev::TrayChanged => {
                 let n = self.tray.state().icons.len();
@@ -294,8 +300,30 @@ impl App {
     }
 }
 
+/// `windypill.exe --restore`: trả taskbar theo giá trị đã lưu rồi thoát, không mở island.
+/// Phiên bản đang chạy (nếu có) được báo Quit trước để nó không ẩn lại taskbar.
+fn restore_and_exit() -> Result<()> {
+    unsafe {
+        if let Ok(running) = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Local\\WindyPill.Spike")) {
+            if let Ok(quit) = OpenEventW(EVENT_MODIFY_STATE, false, w!("Local\\WindyPill.Quit")) {
+                let _ = SetEvent(quit);
+                let _ = CloseHandle(quit);
+            }
+            let _ = WaitForSingleObject(running, RESTORE_WAIT_MS);
+            let _ = CloseHandle(running);
+        }
+    }
+    let original = restore_persisted(&Win32TaskbarOps, &RegistryStateStore);
+    TrayHost::broadcast_taskbar_created();
+    log_line(&format!("restore_command original_autohide={original:?}"));
+    Ok(())
+}
+
 fn main() -> Result<()> {
     log::init();
+    if std::env::args().any(|a| a == "--restore") {
+        return restore_and_exit();
+    }
     let test_panic = std::env::args().any(|a| a == "--test-panic");
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -323,9 +351,9 @@ fn main() -> Result<()> {
     island.show(true);
     log_line(&format!("startup_ms={}", ms_since_process_creation()));
 
-    // 3. Ẩn taskbar; panic/crash thì khôi phục.
-    let guard = TaskbarGuard::hide(Win32TaskbarOps);
-    install_crash_restore(guard.original_autohide());
+    // 3. Ẩn taskbar (auto-hide gốc lưu vào registry trước); panic/crash/hết phiên thì khôi phục.
+    let guard = TaskbarGuard::hide(Win32TaskbarOps, RegistryStateStore);
+    install_crash_restore(guard.original_autohide(), guard.restored_flag());
     let watch = watch_taskbar_shows(Box::new(|| push(Ev::TaskbarShown)));
     if watch.is_none() {
         log_line("taskbar_watch_failed");
@@ -348,13 +376,14 @@ fn main() -> Result<()> {
 fn run(
     mut island: Island,
     (monitor, scale): (Rect, f32),
-    guard: &TaskbarGuard<Win32TaskbarOps>,
+    guard: &Guard,
     events: [HANDLE; 2],
     test_panic: bool,
 ) -> Result<()> {
     // 4. Hook của island.
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     let hwnd = island.hwnd();
+    let restored = guard.restored_flag();
     island.on_hit(Box::new(|hit, button, x, y| push(Ev::Hit(hit, button, x, y))));
     island.on_expand(Box::new(|| push(Ev::Expanding)));
     island.set_message_hook(Box::new(move |msg, wparam: WPARAM, lparam: LPARAM| {
@@ -387,6 +416,24 @@ fn run(
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
                 push(Ev::DisplayChanged);
                 None
+            }
+            // Hết phiên (đăng xuất/tắt máy/Restart Manager): tiến trình có thể bị dừng ngay sau khi
+            // trả lời, vòng lặp chính có thể không chạy nữa — khôi phục đồng bộ ở đây.
+            WM_QUERYENDSESSION => {
+                restore_taskbar_now();
+                log_line("query_end_session restored");
+                Some(LRESULT(1))
+            }
+            WM_ENDSESSION => {
+                if wparam.0 != 0 {
+                    restore_taskbar_now();
+                    log_line("end_session restored");
+                } else if restored.load(std::sync::atomic::Ordering::SeqCst) {
+                    // Phiên không kết thúc nhưng đã khôi phục ở WM_QUERYENDSESSION: thoát gọn.
+                    log_line("end_session cancelled quit");
+                    unsafe { PostQuitMessage(0) };
+                }
+                handled
             }
             m if m == taskbar_created => {
                 if !SUPPRESS_TASKBAR_CREATED.with(|s| s.get()) {
