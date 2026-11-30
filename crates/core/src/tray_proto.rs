@@ -146,6 +146,10 @@ impl TrayState {
 
     /// Trả `true` nếu danh sách icon đổi.
     pub fn apply(&mut self, msg: TrayMessage, data: TrayIconData) -> bool {
+        // Gói không có chủ (hWnd = 0, không GUID) không nhận dạng được icon nào.
+        if data.owner_hwnd == 0 && data.guid.is_none() {
+            return false;
+        }
         match msg {
             TrayMessage::Add | TrayMessage::Modify => match self.find(&data) {
                 Some(i) => {
@@ -172,7 +176,9 @@ impl TrayState {
                     }
                     *cur != before
                 }
-                None if msg == TrayMessage::Add => {
+                // NIM_MODIFY cho icon chưa biết mà có icon: app đã đăng ký với Explorer
+                // trước khi WindyPill chạy, sau TaskbarCreated chỉ gửi Modify → coi như Add.
+                None if msg == TrayMessage::Add || data.flags & NIF_ICON != 0 => {
                     self.icons.push(TrayIcon { data });
                     true
                 }

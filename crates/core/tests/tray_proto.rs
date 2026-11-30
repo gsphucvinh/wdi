@@ -22,6 +22,23 @@ fn zalo() -> TrayIconData {
     assert!(s.apply(TrayMessage::Modify, m));
     assert_eq!(s.icons[0].data.icon, 0xABCD); assert_eq!(s.icons[0].data.tip.as_deref(), Some("Zalo (3)"));
 }
+// App đã đăng ký với Explorer trước khi WindyPill chạy: sau TaskbarCreated chỉ gửi NIM_MODIFY.
+#[test] fn modify_unknown_with_icon_is_added() {
+    let mut s = TrayState::default();
+    assert!(s.apply(TrayMessage::Modify, zalo()));
+    assert_eq!(s.icons.len(), 1);
+}
+#[test] fn modify_unknown_without_icon_is_ignored() {
+    let mut s = TrayState::default(); let mut m = zalo(); m.flags = NIF_TIP;
+    assert!(!s.apply(TrayMessage::Modify, m));
+    assert!(s.icons.is_empty());
+}
+#[test] fn ownerless_packet_is_ignored() {
+    let mut s = TrayState::default(); let mut m = zalo(); m.owner_hwnd = 0; m.uid = 0; m.icon = 0;
+    assert!(!s.apply(TrayMessage::Modify, m.clone()));
+    assert!(!s.apply(TrayMessage::Add, m));
+    assert!(s.icons.is_empty());
+}
 #[test] fn delete_removes() { let mut s = TrayState::default(); s.apply(TrayMessage::Add, zalo()); s.apply(TrayMessage::Delete, zalo()); assert!(s.icons.is_empty()); }
 #[test] fn duplicate_add_is_modify() { let mut s = TrayState::default(); s.apply(TrayMessage::Add, zalo()); s.apply(TrayMessage::Add, zalo()); assert_eq!(s.icons.len(), 1); }
 #[test] fn guid_identity_wins_over_hwnd() {
