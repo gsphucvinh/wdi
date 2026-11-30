@@ -1,5 +1,6 @@
 //! Bố cục bảng: hàng xếp dọc từ trên xuống, toạ độ px tính từ gốc vùng nội dung bảng, chưa trừ cuộn.
-//! Hàng chiếm bề ngang trừ lề hai bên; vùng nhận chuột (`Hot`) nằm trong hàng.
+//! Hàng chiếm trọn bề ngang vùng nội dung (lề hai bên đã trừ ở `geometry::panel_content_rect`);
+//! vùng nhận chuột (`Hot`) nằm trong hàng.
 
 use super::widgets::{Button, Row};
 use super::WidgetId;
@@ -15,19 +16,21 @@ pub const SEPARATOR_DIP: f32 = 9.0;
 pub const PANEL_SIDE_PAD_DIP: f32 = 10.0;
 
 /// Nút gạt của `Header`, sát phải.
-const TOGGLE_DIP: f32 = 44.0;
+pub const TOGGLE_DIP: f32 = 44.0;
 /// Nút tắt tiếng bên trái `Slider`.
-const SLIDER_ICON_DIP: f32 = 36.0;
+pub const SLIDER_ICON_DIP: f32 = 36.0;
 /// Ô số bên phải `Slider`.
-const SLIDER_LABEL_DIP: f32 = 44.0;
+pub const SLIDER_LABEL_DIP: f32 = 44.0;
+/// Rãnh thanh trượt thụt vào so với vùng nhận chuột, mỗi bên (đủ cho nửa núm và một khoảng hở).
+pub const SLIDER_TRACK_INSET_DIP: f32 = 10.0;
 /// Nút cuối hàng `Item` và nút gửi của `Input`.
-const BUTTON_DIP: f32 = 64.0;
+pub const BUTTON_DIP: f32 = 64.0;
 /// Nút cuối hàng `Item` thụt vào so với mép trên/dưới/phải của hàng.
-const BUTTON_INSET_DIP: f32 = 6.0;
+pub const BUTTON_INSET_DIP: f32 = 6.0;
 /// Nút mắt (hiện/che) nằm trong mép phải ô nhập.
-const REVEAL_DIP: f32 = 36.0;
+pub const REVEAL_DIP: f32 = 36.0;
 /// Khoảng giữa ô nhập và nút gửi.
-const INPUT_GAP_DIP: f32 = 8.0;
+pub const INPUT_GAP_DIP: f32 = 8.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hot {
@@ -104,14 +107,15 @@ fn row_hots(row: &Row, r: Rect, scale: f32, hots: &mut Vec<Hot>) {
     }
 }
 
+/// `width_px`: bề rộng vùng nội dung (đã trừ lề `PANEL_SIDE_PAD_DIP`, xem `panel_content_rect`);
+/// hàng chiếm `0..width_px`, không thụt thêm.
 /// Chiều cao mỗi hàng làm tròn riêng từ DIP; khung nhìn cao tối đa `PANEL_MAX_DIP`, dài hơn thì cuộn.
 pub fn layout_panel(rows: &[Row], width_px: i32, scale: f32) -> PanelLayout {
-    let pad = dip_to_px(PANEL_SIDE_PAD_DIP, scale);
     let mut rects = Vec::with_capacity(rows.len());
     let mut hots = Vec::new();
     let mut top = 0;
     for row in rows {
-        let r = Rect { left: pad, top, right: width_px - pad, bottom: top + dip_to_px(row_dip(row), scale) };
+        let r = Rect { left: 0, top, right: width_px, bottom: top + dip_to_px(row_dip(row), scale) };
         row_hots(row, r, scale, &mut hots);
         rects.push(r);
         top = r.bottom;
@@ -150,6 +154,14 @@ pub fn slider_value_at(track: Rect, x: i32) -> f32 {
         return 0.0;
     }
     ((x - track.left) as f32 / track.width() as f32).clamp(0.0, 1.0)
+}
+
+/// Rãnh vẽ của thanh trượt trong vùng nhận chuột `hot` (`rect_of` của id thanh trượt): thụt mỗi bên
+/// `SLIDER_TRACK_INSET_DIP` để núm ở 0 và 1 không tràn ra ngoài. Bấm/kéo dùng chính rãnh này với
+/// `slider_value_at`, nên điểm bấm trùng chỗ núm được vẽ.
+pub fn slider_track(hot: Rect, scale: f32) -> Rect {
+    let inset = dip_to_px(SLIDER_TRACK_INSET_DIP, scale).min(hot.width() / 2);
+    Rect { left: hot.left + inset, right: hot.right - inset, ..hot }
 }
 
 /// Toạ độ x của núm thanh trượt ứng với `value`.

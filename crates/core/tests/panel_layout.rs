@@ -4,7 +4,8 @@ use windypill_core::panel::widgets::*;
 use windypill_core::panel::*;
 
 const S: f32 = 1.25;
-const W: i32 = 475; // 380 DIP ở 125%
+/// Bề rộng vùng nội dung (px) truyền vào `layout_panel`; lề ngang đã trừ trước (R8).
+const W: i32 = 475;
 
 fn item(id: u32) -> Row {
     Row::Item {
@@ -133,6 +134,31 @@ fn slider_math() {
 }
 
 #[test]
+fn rows_span_full_content_width() {
+    let l = layout_panel(&items(3), W, S);
+    assert!(l.rows.iter().all(|r| r.left == 0 && r.right == W), "{:?}", l.rows);
+}
+
+#[test]
+fn slider_track_inside_hot() {
+    let rows = vec![Row::Slider { id: WidgetId(1), icon: (WidgetId(2), String::new()), value: 0.0, label: "0%".into() }];
+    let l = layout_panel(&rows, W, S);
+    let hot = l.rect_of(WidgetId(1)).unwrap();
+    let track = slider_track(hot, S);
+    let inset = dip_to_px(SLIDER_TRACK_INSET_DIP, S);
+    assert_eq!((track.left, track.right), (hot.left + inset, hot.right - inset));
+    assert_eq!((track.top, track.bottom), (hot.top, hot.bottom));
+    // Núm ở 0 và 1 nằm trong vùng nhận chuột; bấm đúng chỗ núm cho lại giá trị đó.
+    let v = slider_value_at(track, slider_thumb_x(track, 0.25).round() as i32);
+    assert!((v - 0.25).abs() <= 1.0 / track.width() as f32, "{v}");
+    assert!(slider_thumb_x(track, 0.0) - dip_to_px(7.0, S) as f32 >= hot.left as f32);
+    assert!(slider_thumb_x(track, 1.0) + dip_to_px(7.0, S) as f32 <= hot.right as f32);
+    // Rãnh suy biến không đảo chiều.
+    let tiny = slider_track(Rect { left: 0, top: 0, right: 6, bottom: 10 }, S);
+    assert!(tiny.left <= tiny.right);
+}
+
+#[test]
 fn segmented_equal_widths() {
     let rows = vec![Row::Segmented {
         options: vec![
@@ -146,9 +172,9 @@ fn segmented_equal_widths() {
     let r: Vec<Rect> = (1..=3).map(|i| l.rect_of(WidgetId(i)).expect("option hot")).collect();
     let (min, max) = (r.iter().map(|r| r.width()).min().unwrap(), r.iter().map(|r| r.width()).max().unwrap());
     assert!(max - min <= 1, "widths {:?}", r);
-    let pad = dip_to_px(PANEL_SIDE_PAD_DIP, S);
-    assert_eq!(r[0].left, pad);
-    assert_eq!(r[2].right, W - pad);
+    // R8: lề ngang đã trừ ở panel_content_rect; layout_panel không thụt thêm.
+    assert_eq!(r[0].left, 0);
+    assert_eq!(r[2].right, W);
     assert_eq!(r[0].right, r[1].left);
     assert_eq!(r[1].right, r[2].left);
 }

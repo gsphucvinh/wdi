@@ -140,6 +140,7 @@ const SLIDER: WidgetId = WidgetId(1);
 const MUTE: WidgetId = WidgetId(2);
 
 /// Bảng âm lượng nhỏ: một thanh trượt, một hàng liên kết.
+/// R8: `layout_panel` nhận bề rộng vùng nội dung (đã trừ lề ngang) và không thụt thêm.
 fn volume_layout(scale: f32) -> (windypill_core::panel::layout::PanelLayout, Rect) {
     let rows = vec![
         Row::Slider { id: SLIDER, icon: (MUTE, String::new()), value: 0.5, label: "50%".into() },
@@ -149,6 +150,18 @@ fn volume_layout(scale: f32) -> (windypill_core::panel::layout::PanelLayout, Rec
     let layout = layout_panel(&rows, width, scale);
     let content = panel_content_rect(shape_panel(layout.viewport_height as f32 / scale), scale);
     (layout, content)
+}
+
+/// R9: đáy vùng nội dung = đỉnh + viewport_height (vẽ và hit-test cùng một số), ở mọi scale.
+#[test] fn panel_content_matches_viewport() {
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+        let (layout, content) = volume_layout(scale);
+        assert_eq!(content.height(), layout.viewport_height, "scale {scale}");
+        assert_eq!(content.width(), layout.rows[0].width(), "scale {scale}");
+        let (pill, _) = pill_rect(shape_panel(layout.viewport_height as f32 / scale), scale, true);
+        let pad = pill.bottom as i32 - content.bottom;
+        assert!((pad - dip_to_px(PANEL_BOTTOM_PAD_DIP, scale)).abs() <= 1, "scale {scale}: pad {pad}");
+    }
 }
 
 fn check_panel_hits(scale: f32) {
@@ -166,9 +179,10 @@ fn check_panel_hits(scale: f32) {
     // Ô số bên phải thanh trượt không có hot.
     let row = layout.rows[0];
     assert_eq!(hit(content.left + row.right - 2, y), Hit::PanelBody, "scale {scale}");
-    // Hàng icon khay bị ẩn: ô khay đầu tiên là thân bảng, không phải icon.
+    // Hàng icon khay bị ẩn: ô khay đầu tiên không trúng icon khay. Từ R8 hàng bảng bắt đầu sát lề
+    // 10 DIP nên điểm này rơi vào nút tắt tiếng của thanh trượt (trước R8 là thân bảng).
     let t = tray_icon_slot(0, scale);
-    assert_eq!(hit(t.left + 2, t.top + 2), Hit::PanelBody, "scale {scale}");
+    assert_eq!(hit(t.left + 2, t.top + 2), Hit::Panel(MUTE), "scale {scale}");
 
     let (pill, _) = pill_rect(shape_panel(layout.viewport_height as f32 / scale), scale, true);
     assert_eq!(hit(2, 2), Hit::Transparent, "scale {scale}");

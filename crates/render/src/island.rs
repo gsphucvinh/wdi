@@ -19,12 +19,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SW_HIDE, SW_SHOWNOACTIVATE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_RBUTTONUP, WM_TIMER,
     WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windypill_core::geometry::{hit_test, idle_region, island_window_rect, max_tray_icons, Hit, PillState, Rect};
+use windypill_core::geometry::{
+    hit_test, idle_region, island_window_rect, lerp_shape, max_tray_icons, shape_expanded, shape_idle, Hit, PillState,
+    Rect,
+};
 use windypill_core::log;
 use windypill_core::spring::{spring_progress, SpringSpec};
 use windypill_core::tray_proto::MouseButton;
 
-use crate::gfx::{Frame, Gfx};
+use crate::gfx::{content_alpha, Frame, Gfx};
 
 const CLASS_NAME: PCWSTR = w!("WindyPillIsland");
 /// Nằm trong `Win32_UI_Controls` của windows-rs; khai báo tại chỗ để khỏi bật cả feature đó.
@@ -98,15 +101,22 @@ impl Inner {
     fn draw_once(&mut self) -> Result<()> {
         let Some(gfx) = self.gfx.as_mut() else { return Ok(()) };
         let n = self.tray.len().min(max_tray_icons(self.scale));
+        // Tạm (R3): hình nội suy idle ↔ mở rộng theo `progress`; Task 6 thay bằng spring giữa hai hình.
+        let content = content_alpha(self.progress);
         let frame = Frame {
             scale: self.scale,
-            progress: self.progress,
+            shape: lerp_shape(shape_idle(), shape_expanded(), self.progress),
+            row1_alpha: content,
+            tray_alpha: content,
             clock: &self.clock,
             date: &self.date,
             tray: &self.tray[..n],
             tray_ids: &self.tray_ids[..n],
             sys: &self.sys,
             hover: self.hover,
+            panel: None,
+            fading: None,
+            active_sys: None,
         };
         gfx.draw(&frame)
     }

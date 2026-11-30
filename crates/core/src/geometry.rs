@@ -207,12 +207,16 @@ fn row1(scale: f32) -> (f32, f32) {
 }
 
 /// Vùng nội dung bảng (px) trong viên thuốc hình `shape`: dưới hàng 1 một khoảng `PANEL_TOP_GAP_DIP`,
-/// trên đáy `PANEL_BOTTOM_PAD_DIP`, lề ngang `PANEL_SIDE_PAD_DIP`. Gốc toạ độ của `PanelLayout`.
+/// lề ngang `PANEL_SIDE_PAD_DIP`. Gốc toạ độ của `PanelLayout`.
+/// Chiều cao là phần nội dung của `shape` (cao trừ hàng 1, khoảng trên, lề dưới) làm tròn riêng, nên với
+/// `shape_panel(layout.viewport_height / scale)` đáy đúng bằng `top + viewport_height`: vùng vẽ và vùng
+/// nhận chuột dùng cùng một số (lề dưới có thể lệch 1 px so với `PANEL_BOTTOM_PAD_DIP` do làm tròn).
 pub fn panel_content_rect(shape: Shape, scale: f32) -> Rect {
     let pill = to_rect(pill_rect(shape, scale, true).0);
     let side = dip_to_px(PANEL_SIDE_PAD_DIP, scale);
     let top = row1(scale).1 as i32 + dip_to_px(PANEL_TOP_GAP_DIP, scale);
-    let bottom = (pill.bottom - dip_to_px(PANEL_BOTTOM_PAD_DIP, scale)).max(top);
+    let content_dip = (shape.h - PILL_IDLE_DIP.1 - PANEL_TOP_GAP_DIP - PANEL_BOTTOM_PAD_DIP).max(0.0);
+    let bottom = top + dip_to_px(content_dip, scale);
     Rect { left: pill.left + side, top, right: pill.right - side, bottom }
 }
 

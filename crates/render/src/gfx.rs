@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1SvgDocument, CLSID_D2D1Shadow, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
     D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
-    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
     D2D1_PROPERTY_TYPE_FLOAT, D2D1_PROPERTY_TYPE_VECTOR4, D2D1_ROUNDED_RECT, D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION,
     D2D1_SHADOW_PROP_COLOR, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
@@ -34,7 +34,8 @@ use windows::Win32::Graphics::DirectWrite::{
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat, DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL,
     DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
     DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_WORD_WRAPPING_NO_WRAP,
+    DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+    DWRITE_WORD_WRAPPING_NO_WRAP,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM};
 use windows::Win32::Graphics::Dxgi::{
@@ -50,15 +51,24 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windows_numerics::{Matrix3x2, Vector2};
 use windypill_core::geometry::{
-    clock_rect, date_rect, dip_to_px, pill_at, sys_icon_slot, tray_icon_slot, Hit, Rect, RectF, SHADOW_BLUR_DIP,
+    clock_rect, date_rect, dip_to_px, panel_content_rect, pill_rect, shape_expanded, shape_idle, shape_panel,
+    sys_icon_slot, tray_icon_slot, Hit, Rect, RectF, Shape, PILL_EXPANDED_DIP, PILL_IDLE_DIP, SHADOW_BLUR_DIP,
     SHADOW_OFFSET_DIP,
 };
+
+use crate::panel_draw::{icon_sources, push_layer, Painter};
+pub use crate::panel_draw::PanelFrame;
 
 /// Một khung cần vẽ.
 pub struct Frame<'a> {
     pub scale: f32,
-    /// Hình viên thuốc (0 = idle, 1 = mở rộng, có thể vượt).
-    pub progress: f32,
+    /// Hình viên thuốc (DIP). Mép làm tròn tới px nguyên (nét) khi hình đúng bằng một hình đứng yên:
+    /// `shape_idle()`, `shape_expanded()`, hoặc `shape_panel(panel.layout.viewport_height / scale)`.
+    pub shape: Shape,
+    /// Độ đậm hàng 1 mở rộng (ngày, icon hệ thống) 0..=1. Đồng hồ luôn hiện.
+    pub row1_alpha: f32,
+    /// Độ đậm hàng icon khay 0..=1 (0 khi đang mở bảng).
+    pub tray_alpha: f32,
     pub clock: &'a str,
     pub date: &'a str,
     /// Khoá của bitmap icon khay đã nạp bằng `Gfx::load_icon`, theo thứ tự hiển thị.
@@ -68,10 +78,30 @@ pub struct Frame<'a> {
     /// Mã SVG (viewBox 0 0 24 24) của icon hệ thống, trái sang phải.
     pub sys: &'a [String],
     pub hover: Option<Hit>,
+    /// Bảng đang mở: vẽ trong `panel_content_rect(shape)`, cắt theo `layout.viewport_height`, dịch `-scroll`.
+    pub panel: Option<PanelFrame<'a>>,
+    /// Nội dung bảng cũ đang mờ đi (đổi bảng), vẽ dưới `panel` trong cùng vùng.
+    pub fading: Option<PanelFrame<'a>>,
+    /// Icon hệ thống của bảng đang mở: tô nền sáng như hover.
+    pub active_sys: Option<usize>,
 }
 
 const CLOCK_FONT_DIP: f32 = 13.5;
 const DATE_FONT_DIP: f32 = 12.0;
+/// Chữ của bảng: thường, phụ (phụ đề, chú thích), giá trị lớn.
+const PANEL_FONT_DIP: f32 = 13.0;
+const PANEL_SMALL_FONT_DIP: f32 = 12.0;
+const PANEL_BIG_FONT_DIP: f32 = 28.0;
+/// Màu nhấn `#0A84FF`, đỏ lỗi `#FF453A`.
+const ACCENT: (f32, f32, f32) = (10.0 / 255.0, 132.0 / 255.0, 1.0);
+const ERROR_RED: (f32, f32, f32) = (1.0, 69.0 / 255.0, 58.0 / 255.0);
+/// Rãnh thanh trượt / nút gạt tắt / hover của nút; nền nút đang nhấn; nền ô nhập; vạch ngăn.
+const TRACK_ALPHA: f32 = 0.22;
+const PRESSED_ALPHA: f32 = 0.30;
+const FIELD_ALPHA: f32 = 0.10;
+const SEPARATOR_ALPHA: f32 = 0.14;
+/// Số tài liệu SVG giữ lại (icon hệ thống + icon các hàng bảng); quá thì bỏ cái lâu không dùng nhất.
+const SVG_CACHE_MAX: usize = 64;
 /// Viền mảnh quanh viên thuốc: đủ để thấy mép trên nền tối, không thành vòng sáng trên nền sáng.
 const HAIRLINE_ALPHA: f32 = 0.10;
 const SHADOW_ALPHA: f32 = 0.55;
@@ -132,12 +162,55 @@ impl Drop for Drawing<'_> {
 }
 
 /// Brush hằng của mỗi khung, tạo ngoài BeginDraw và giữ theo context.
-struct Brushes {
-    black: ID2D1SolidColorBrush,
-    hair: ID2D1SolidColorBrush,
-    white: ID2D1SolidColorBrush,
-    dim: ID2D1SolidColorBrush,
-    hover: ID2D1SolidColorBrush,
+pub(crate) struct Brushes {
+    pub(crate) black: ID2D1SolidColorBrush,
+    pub(crate) hair: ID2D1SolidColorBrush,
+    pub(crate) white: ID2D1SolidColorBrush,
+    /// Chữ phụ trắng 62%.
+    pub(crate) dim: ID2D1SolidColorBrush,
+    /// Trắng 14%.
+    pub(crate) hover: ID2D1SolidColorBrush,
+    pub(crate) accent: ID2D1SolidColorBrush,
+    pub(crate) error: ID2D1SolidColorBrush,
+    /// Trắng 22%.
+    pub(crate) track: ID2D1SolidColorBrush,
+    /// Trắng 30%.
+    pub(crate) pressed: ID2D1SolidColorBrush,
+    /// Trắng 10%.
+    pub(crate) field: ID2D1SolidColorBrush,
+    pub(crate) sep: ID2D1SolidColorBrush,
+}
+
+/// Bộ nhớ đệm theo nội dung chuỗi, giữ tối đa `max` mục; đầy thì bỏ mục lâu không dùng nhất.
+struct LruCache<V> {
+    map: HashMap<String, (V, u64)>,
+    clock: u64,
+    max: usize,
+}
+
+impl<V: Clone> LruCache<V> {
+    fn new(max: usize) -> Self {
+        LruCache { map: HashMap::new(), clock: 0, max }
+    }
+
+    fn get(&mut self, key: &str) -> Option<V> {
+        self.clock += 1;
+        let now = self.clock;
+        self.map.get_mut(key).map(|e| {
+            e.1 = now;
+            e.0.clone()
+        })
+    }
+
+    fn insert(&mut self, key: &str, value: V) {
+        if !self.map.contains_key(key) && self.map.len() >= self.max {
+            if let Some(old) = self.map.iter().min_by_key(|(_, e)| e.1).map(|(k, _)| k.clone()) {
+                self.map.remove(&old);
+            }
+        }
+        self.clock += 1;
+        self.map.insert(key.to_owned(), (value, self.clock));
+    }
 }
 
 fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
@@ -193,10 +266,20 @@ struct Shadow {
     shape: f32,
 }
 
-struct Fonts {
+pub(crate) struct Fonts {
     scale: f32,
     clock: IDWriteTextFormat,
     date: IDWriteTextFormat,
+    /// Bảng: 13 DIP thường, căn trái, cắt "…" khi dài.
+    pub(crate) body: IDWriteTextFormat,
+    /// 13 DIP đậm vừa (tiêu đề bảng).
+    pub(crate) body_bold: IDWriteTextFormat,
+    /// 13 DIP căn giữa (nút, nhóm nút chọn, số của thanh trượt).
+    pub(crate) center: IDWriteTextFormat,
+    /// 12 DIP (phụ đề, chú thích).
+    pub(crate) small: IDWriteTextFormat,
+    /// 28 DIP đậm vừa (giá trị lớn).
+    pub(crate) big: IDWriteTextFormat,
 }
 
 pub struct Gfx {
@@ -214,7 +297,7 @@ pub struct Gfx {
     shadow: Option<(f32, Shadow)>,
     brushes: Option<Brushes>,
     icons: HashMap<u64, ID2D1Bitmap1>,
-    svgs: HashMap<String, ID2D1SvgDocument>,
+    svgs: LruCache<ID2D1SvgDocument>,
 }
 
 impl Gfx {
@@ -259,7 +342,7 @@ impl Gfx {
                 shadow: None,
                 brushes: None,
                 icons: HashMap::new(),
-                svgs: HashMap::new(),
+                svgs: LruCache::new(SVG_CACHE_MAX),
             })
         }
     }
@@ -314,6 +397,12 @@ impl Gfx {
                 white: make(color(1.0, 1.0, 1.0, 1.0))?,
                 dim: make(color(1.0, 1.0, 1.0, DATE_ALPHA))?,
                 hover: make(color(1.0, 1.0, 1.0, HOVER_ALPHA))?,
+                accent: make(color(ACCENT.0, ACCENT.1, ACCENT.2, 1.0))?,
+                error: make(color(ERROR_RED.0, ERROR_RED.1, ERROR_RED.2, 1.0))?,
+                track: make(color(1.0, 1.0, 1.0, TRACK_ALPHA))?,
+                pressed: make(color(1.0, 1.0, 1.0, PRESSED_ALPHA))?,
+                field: make(color(1.0, 1.0, 1.0, FIELD_ALPHA))?,
+                sep: make(color(1.0, 1.0, 1.0, SEPARATOR_ALPHA))?,
             });
         }
         Ok(())
@@ -337,11 +426,27 @@ impl Gfx {
         }
     }
 
+    /// Chữ dài hơn ô thì cắt và thêm "…".
+    fn trimmed(&self, f: IDWriteTextFormat) -> Result<IDWriteTextFormat> {
+        unsafe {
+            let sign = self.dwrite.CreateEllipsisTrimmingSign(&f)?;
+            let opts = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, delimiter: 0, delimiterCount: 0 };
+            f.SetTrimming(&opts, &sign)?;
+        }
+        Ok(f)
+    }
+
     fn fonts(&mut self, scale: f32) -> Result<&Fonts> {
         if self.fonts.as_ref().map(|f| f.scale) != Some(scale) {
             let clock = self.text_format(CLOCK_FONT_DIP * scale, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER)?;
             let date = self.text_format(DATE_FONT_DIP * scale, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_TEXT_ALIGNMENT_LEADING)?;
-            self.fonts = Some(Fonts { scale, clock, date });
+            let (normal, semi, lead) = (DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_LEADING);
+            let body = self.trimmed(self.text_format(PANEL_FONT_DIP * scale, normal, lead)?)?;
+            let body_bold = self.trimmed(self.text_format(PANEL_FONT_DIP * scale, semi, lead)?)?;
+            let center = self.trimmed(self.text_format(PANEL_FONT_DIP * scale, normal, DWRITE_TEXT_ALIGNMENT_CENTER)?)?;
+            let small = self.trimmed(self.text_format(PANEL_SMALL_FONT_DIP * scale, normal, lead)?)?;
+            let big = self.text_format(PANEL_BIG_FONT_DIP * scale, semi, lead)?;
+            self.fonts = Some(Fonts { scale, clock, date, body, body_bold, center, small, big });
         }
         Ok(self.fonts.as_ref().unwrap())
     }
@@ -434,19 +539,16 @@ impl Gfx {
         self.icons.retain(|k, _| keys.contains(k));
     }
 
+    /// Tài liệu SVG của `src`, theo nội dung chuỗi: dùng lại nếu đã parse (không parse lại mỗi khung).
     fn svg(&mut self, src: &str) -> Option<ID2D1SvgDocument> {
         if let Some(doc) = self.svgs.get(src) {
-            return Some(doc.clone());
+            return Some(doc);
         }
         let doc = unsafe {
             let stream = SHCreateMemStream(Some(src.as_bytes()))?;
             self.dc.CreateSvgDocument(&stream, D2D_SIZE_F { width: 24.0, height: 24.0 }).ok()?
         };
-        // Trạng thái hệ thống ít khi đổi; giữ bộ nhớ đệm nhỏ.
-        if self.svgs.len() > 32 {
-            self.svgs.clear();
-        }
-        self.svgs.insert(src.to_owned(), doc.clone());
+        self.svgs.insert(src, doc.clone());
         Some(doc)
     }
 
@@ -495,6 +597,17 @@ impl Gfx {
         // Mọi thứ có thể lỗi được tạo trước BeginDraw; giữa BeginDraw và EndDraw không có `?`.
         self.brushes()?;
         let sys_docs: Vec<Option<ID2D1SvgDocument>> = f.sys.iter().map(|s| self.svg(s)).collect();
+        // Icon SVG của các hàng bảng (cả bảng đang mờ đi), nạp/lấy từ bộ đệm trước BeginDraw.
+        let mut panel_docs: HashMap<&str, ID2D1SvgDocument> = HashMap::new();
+        for p in f.fading.iter().chain(f.panel.iter()) {
+            for src in icon_sources(p.rows) {
+                if !panel_docs.contains_key(src) {
+                    if let Some(doc) = self.svg(src) {
+                        panel_docs.insert(src, doc);
+                    }
+                }
+            }
+        }
 
         let surface = self.surface.as_ref().unwrap();
         let fonts = self.fonts.as_ref().unwrap();
@@ -517,9 +630,13 @@ impl Gfx {
                 dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
                 dc.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
 
-                let (pill, radius) = pill_at(f.progress, f.scale);
-                let content = content_alpha(f.progress);
-                let expand = smoothstep(0.0, 1.0, f.progress);
+                let snap = f.shape == shape_idle()
+                    || f.shape == shape_expanded()
+                    || f.panel.is_some_and(|p| f.shape == shape_panel(p.layout.viewport_height as f32 / f.scale));
+                let (pill, radius) = pill_rect(f.shape, f.scale, snap);
+                // Shadow theo bề ngang: idle → 0, rộng như mở rộng/bảng → đủ (như progress cũ).
+                let widen = (f.shape.w - PILL_IDLE_DIP.0) / (PILL_EXPANDED_DIP.0 - PILL_IDLE_DIP.0);
+                let expand = smoothstep(0.0, 1.0, widen);
 
                 if expand > 0.01 {
                     self.draw_shadow(shadow, pill, SHADOW_OFFSET_DIP * f.scale, SHADOW_ALPHA * expand);
@@ -536,37 +653,43 @@ impl Gfx {
 
                 self.draw_text(f.clock, &fonts.clock, clock_rect(f.scale), &brushes.white);
 
-                if content > 0.003 {
-                    // Nội dung mở rộng: cắt theo viên thuốc, mờ dần theo `content`.
-                    let layer = D2D1_LAYER_PARAMETERS1 {
-                        contentBounds: rf(pill),
-                        geometricMask: ManuallyDrop::new(None),
-                        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                        maskTransform: Matrix3x2::identity(),
-                        opacity: content,
-                        opacityBrush: ManuallyDrop::new(None),
-                        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+                let hover_brush = &brushes.hover;
+                let hover_pad = dip_to_px(5.0, f.scale) as f32;
+                let draw_hover = |slot: Rect| {
+                    let r = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F {
+                            left: slot.left as f32 - hover_pad,
+                            top: slot.top as f32 - hover_pad,
+                            right: slot.right as f32 + hover_pad,
+                            bottom: slot.bottom as f32 + hover_pad,
+                        },
+                        radiusX: hover_pad * 1.6,
+                        radiusY: hover_pad * 1.6,
                     };
-                    dc.PushLayer(&layer, None);
+                    dc.FillRoundedRectangle(&r, hover_brush);
+                };
 
+                if f.row1_alpha > 0.003 {
+                    // Hàng 1 mở rộng (ngày, icon hệ thống): cắt theo viên thuốc, mờ theo `row1_alpha`.
+                    push_layer(dc, rf(pill), f.row1_alpha.min(1.0));
                     self.draw_text(f.date, &fonts.date, date_rect(f.scale), &brushes.dim);
+                    for (i, doc) in sys_docs.iter().enumerate() {
+                        let slot = sys_icon_slot(i, f.sys.len(), f.scale);
+                        if f.hover == Some(Hit::System(i)) || f.active_sys == Some(i) {
+                            draw_hover(slot);
+                        }
+                        if let Some(doc) = doc {
+                            let k = slot.width() as f32 / 24.0;
+                            dc.SetTransform(&(matrix(k, k, slot.left as f32, slot.top as f32) * base));
+                            dc.DrawSvgDocument(doc);
+                            dc.SetTransform(&base);
+                        }
+                    }
+                    dc.PopLayer();
+                }
 
-                    let hover_brush = &brushes.hover;
-                    let hover_pad = dip_to_px(5.0, f.scale) as f32;
-                    let draw_hover = |slot: Rect| {
-                        let r = D2D1_ROUNDED_RECT {
-                            rect: D2D_RECT_F {
-                                left: slot.left as f32 - hover_pad,
-                                top: slot.top as f32 - hover_pad,
-                                right: slot.right as f32 + hover_pad,
-                                bottom: slot.bottom as f32 + hover_pad,
-                            },
-                            radiusX: hover_pad * 1.6,
-                            radiusY: hover_pad * 1.6,
-                        };
-                        dc.FillRoundedRectangle(&r, hover_brush);
-                    };
-
+                if f.tray_alpha > 0.003 {
+                    push_layer(dc, rf(pill), f.tray_alpha.min(1.0));
                     for (i, key) in f.tray.iter().enumerate() {
                         let slot = tray_icon_slot(i, f.scale);
                         if f.tray_ids.get(i).is_some_and(|&id| f.hover == Some(Hit::TrayIcon(id))) {
@@ -583,20 +706,29 @@ impl Gfx {
                             dc.DrawBitmap(bmp, Some(&ri(slot)), 1.0, mode, None, None);
                         }
                     }
-
-                    for (i, doc) in sys_docs.iter().enumerate() {
-                        let slot = sys_icon_slot(i, f.sys.len(), f.scale);
-                        if f.hover == Some(Hit::System(i)) {
-                            draw_hover(slot);
-                        }
-                        if let Some(doc) = doc {
-                            let k = slot.width() as f32 / 24.0;
-                            dc.SetTransform(&(matrix(k, k, slot.left as f32, slot.top as f32) * base));
-                            dc.DrawSvgDocument(doc);
-                            dc.SetTransform(&base);
-                        }
-                    }
                     dc.PopLayer();
+                }
+
+                if f.panel.is_some() || f.fading.is_some() {
+                    // Nội dung bảng: gốc ở góc trên trái `panel_content_rect`, cắt theo khung nhìn của
+                    // bố cục (cùng số với hit-test) và theo hình hiện tại (lúc viên thuốc còn đang giãn).
+                    let content = panel_content_rect(f.shape, f.scale);
+                    let painter = Painter {
+                        dc,
+                        dwrite: &self.dwrite,
+                        brushes,
+                        fonts,
+                        svgs: &panel_docs,
+                        scale: f.scale,
+                    };
+                    for p in f.fading.iter().chain(f.panel.iter()) {
+                        let clip = Rect {
+                            bottom: content.bottom.min(content.top + p.layout.viewport_height),
+                            ..content
+                        };
+                        painter.panel(p, clip, (content.left, content.top), &base);
+                    }
+                    dc.SetTransform(&base);
                 }
                 drawing.end()
             })();
@@ -610,8 +742,29 @@ impl Gfx {
 
 #[cfg(test)]
 mod tests {
-    use super::is_device_lost;
+    use super::{is_device_lost, LruCache};
     use windows::core::HRESULT;
+
+    #[test]
+    fn svg_cache_keeps_recent_and_evicts_least_recently_used() {
+        let mut c = LruCache::new(64);
+        for i in 0..64u32 {
+            c.insert(&format!("svg{i}"), i);
+        }
+        assert_eq!(c.map.len(), 64);
+        // Dùng lại svg0: mục lâu không dùng nhất giờ là svg1.
+        assert_eq!(c.get("svg0"), Some(0));
+        c.insert("svg64", 64);
+        assert_eq!(c.map.len(), 64);
+        assert_eq!(c.get("svg1"), None);
+        assert_eq!(c.get("svg0"), Some(0));
+        assert_eq!(c.get("svg64"), Some(64));
+        // Ghi đè khoá đã có không bỏ mục nào.
+        c.insert("svg2", 99);
+        assert_eq!(c.map.len(), 64);
+        assert_eq!(c.get("svg2"), Some(99));
+        assert_eq!(c.get("svg3"), Some(3));
+    }
 
     #[test]
     fn device_lost_codes_are_recognised() {
