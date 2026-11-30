@@ -1,0 +1,144 @@
+//! Bảng hệ thống (âm lượng, pin, mạng, Bluetooth) mở ra từ island: kiểu chung cho mọi bảng.
+//! Model của bảng là logic thuần: dựng `Row` từ trạng thái hệ thống, đổi thao tác thành `Action`.
+
+pub mod layout;
+pub mod widgets;
+
+use std::fmt;
+
+use widgets::Row;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PanelKind {
+    Volume,
+    Battery,
+    Network,
+    Bluetooth,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WidgetId(pub u32);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditKey {
+    Left,
+    Right,
+    Home,
+    End,
+    Backspace,
+    Delete,
+    Enter,
+    Escape,
+}
+
+/// Thao tác trên widget. `Slide` mang giá trị 0..=1.
+#[derive(Clone, PartialEq)]
+pub enum PanelInput {
+    Click(WidgetId),
+    Slide(WidgetId, f32),
+    SlideEnd(WidgetId),
+    Char(char),
+    Key(EditKey),
+    Paste(String),
+}
+
+/// Ký tự gõ và chữ dán có thể là mật khẩu/PIN: không in ra.
+impl fmt::Debug for PanelInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Click(id) => f.debug_tuple("Click").field(id).finish(),
+            Self::Slide(id, v) => f.debug_tuple("Slide").field(id).field(v).finish(),
+            Self::SlideEnd(id) => f.debug_tuple("SlideEnd").field(id).finish(),
+            Self::Char(_) => f.write_str("Char(<redacted>)"),
+            Self::Key(k) => f.debug_tuple("Key").field(k).finish(),
+            Self::Paste(_) => f.write_str("Paste(<redacted>)"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PowerMode {
+    Saver,
+    Balanced,
+    Performance,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WifiAuth {
+    Open,
+    Wpa2Psk,
+    Wpa3Sae,
+    Enterprise,
+    Other,
+}
+
+#[derive(Clone, PartialEq)]
+pub enum Action {
+    OpenSettings(&'static str),
+    SetVolume(f32),
+    SetMute(bool),
+    SetDefaultOutput(String),
+    SetPowerMode(PowerMode),
+    WifiSetRadio(bool),
+    WifiScan,
+    WifiConnectSaved { profile: String },
+    WifiConnectNew { ssid: Vec<u8>, auth: WifiAuth, password: Option<String> },
+    WifiDisconnect,
+    BtSetRadio(bool),
+    BtConnect(String),
+    BtDisconnect(String),
+    BtStartDiscovery,
+    BtStopDiscovery,
+    BtPair(String),
+    BtPairRespond { accept: bool, pin: Option<String> },
+    Close,
+}
+
+/// `Some("<redacted>")` thay cho mật khẩu/PIN thật.
+fn redacted(secret: &Option<String>) -> Option<&'static str> {
+    secret.as_ref().map(|_| "<redacted>")
+}
+
+/// Log ghi `{:?}` của `Action`: mật khẩu Wi-Fi và PIN Bluetooth không bao giờ được in ra.
+impl fmt::Debug for Action {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::OpenSettings(uri) => f.debug_tuple("OpenSettings").field(uri).finish(),
+            Self::SetVolume(v) => f.debug_tuple("SetVolume").field(v).finish(),
+            Self::SetMute(m) => f.debug_tuple("SetMute").field(m).finish(),
+            Self::SetDefaultOutput(id) => f.debug_tuple("SetDefaultOutput").field(id).finish(),
+            Self::SetPowerMode(m) => f.debug_tuple("SetPowerMode").field(m).finish(),
+            Self::WifiSetRadio(on) => f.debug_tuple("WifiSetRadio").field(on).finish(),
+            Self::WifiScan => f.write_str("WifiScan"),
+            Self::WifiConnectSaved { profile } => f.debug_struct("WifiConnectSaved").field("profile", profile).finish(),
+            Self::WifiConnectNew { ssid, auth, password } => f
+                .debug_struct("WifiConnectNew")
+                .field("ssid", ssid)
+                .field("auth", auth)
+                .field("password", &redacted(password))
+                .finish(),
+            Self::WifiDisconnect => f.write_str("WifiDisconnect"),
+            Self::BtSetRadio(on) => f.debug_tuple("BtSetRadio").field(on).finish(),
+            Self::BtConnect(id) => f.debug_tuple("BtConnect").field(id).finish(),
+            Self::BtDisconnect(id) => f.debug_tuple("BtDisconnect").field(id).finish(),
+            Self::BtStartDiscovery => f.write_str("BtStartDiscovery"),
+            Self::BtStopDiscovery => f.write_str("BtStopDiscovery"),
+            Self::BtPair(id) => f.debug_tuple("BtPair").field(id).finish(),
+            Self::BtPairRespond { accept, pin } => {
+                f.debug_struct("BtPairRespond").field("accept", accept).field("pin", &redacted(pin)).finish()
+            }
+            Self::Close => f.write_str("Close"),
+        }
+    }
+}
+
+/// Một bảng: dựng hàng từ trạng thái, nhận thao tác, trả lệnh cho lớp hệ thống.
+pub trait PanelModel {
+    fn kind(&self) -> PanelKind;
+    fn rows(&self) -> Vec<Row>;
+    fn input(&mut self, i: PanelInput) -> Vec<Action>;
+    /// Ô nhập đang nhận phím (nếu có).
+    fn focused_input(&self) -> Option<WidgetId>;
+    /// Không đóng bảng khi chuột rời đi (đang nhập hoặc đang ghép đôi).
+    fn holds_open(&self) -> bool;
+}
