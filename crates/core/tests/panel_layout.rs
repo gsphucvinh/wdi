@@ -67,6 +67,24 @@ fn item_trailing_button_wins() {
 }
 
 #[test]
+fn disabled_trailing_button_swallows_click() {
+    let rows = vec![Row::Item {
+        id: WidgetId(10),
+        icon: String::new(),
+        title: "Nhà".into(),
+        subtitle: Some("Đang nối…".into()),
+        trailing: Some(Button { id: WidgetId(11), label: "Nối".into(), enabled: false }),
+        selected: false,
+        enabled: true,
+    }];
+    let l = layout_panel(&rows, W, S);
+    let b = l.rect_of(WidgetId(11)).expect("disabled button still has a hot");
+    let hit = l.hit((b.left + b.right) / 2, (b.top + b.bottom) / 2, 0);
+    assert_ne!(hit, Some(WidgetId(10)));
+    assert_eq!(hit, Some(WidgetId(11)));
+}
+
+#[test]
 fn disabled_item_not_hot() {
     let rows = vec![Row::Item {
         id: WidgetId(7),
@@ -90,8 +108,9 @@ fn hit_respects_scroll() {
     assert!(scroll > 0);
     let r = l.rows[9];
     assert_eq!(l.hit(r.left + 2, r.top - scroll + 1, scroll), Some(WidgetId(9)));
-    // Không cuộn thì cùng điểm đó là hàng khác.
-    assert_ne!(l.hit(r.left + 2, r.top - scroll + 1, 0), Some(WidgetId(9)));
+    // Không cuộn thì cùng điểm đó là hàng 7 (y = 405 - 90 + 1 = 316, 316 / 45 = 7).
+    assert_eq!(scroll, 90);
+    assert_eq!(l.hit(r.left + 2, r.top - scroll + 1, 0), Some(WidgetId(7)));
 }
 
 #[test]

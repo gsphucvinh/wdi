@@ -54,10 +54,9 @@ fn row_dip(row: &Row) -> f32 {
     }
 }
 
+/// Nút tắt vẫn có hot để nuốt cú bấm (không lọt xuống hàng bên dưới); model biết nút tắt và bỏ qua.
 fn push_button(hots: &mut Vec<Hot>, b: &Button, rect: Rect) {
-    if b.enabled {
-        hots.push(Hot { id: b.id, rect });
-    }
+    hots.push(Hot { id: b.id, rect });
 }
 
 fn row_hots(row: &Row, r: Rect, scale: f32, hots: &mut Vec<Hot>) {
