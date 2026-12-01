@@ -218,11 +218,6 @@ fn action_debug_redacts_secrets() {
     let s = format!("{:?}", a);
     assert!(!s.contains("hunter2-secret"), "{s}");
     assert!(s.contains("<redacted>"), "{s}");
-    let b = Action::BtPairRespond { accept: true, pin: Some("918273".into()) };
-    let s = format!("{:?}", b);
-    assert!(!s.contains("918273"), "{s}");
-    assert!(s.contains("accept: true"), "{s}");
-    assert!(format!("{:?}", Action::BtPairRespond { accept: false, pin: None }).contains("None"));
     assert_eq!(format!("{:?}", Action::SetVolume(0.5)), "SetVolume(0.5)");
 }
 

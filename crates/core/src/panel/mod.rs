@@ -5,6 +5,7 @@ pub mod battery;
 pub mod bluetooth;
 pub mod customize;
 pub mod layout;
+pub mod notice;
 pub mod text_field;
 pub mod volume;
 pub mod widgets;
@@ -55,7 +56,7 @@ pub enum PanelInput {
     Paste(String),
 }
 
-/// Ký tự gõ và chữ dán có thể là mật khẩu/PIN: không in ra.
+/// Ký tự gõ và chữ dán có thể là mật khẩu: không in ra.
 impl fmt::Debug for PanelInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -130,10 +131,6 @@ pub enum Action {
     BtForget(String),
     /// Đọc lại danh sách đã ghép đôi (sau khi nối / ngắt / quên xong).
     BtRefreshPaired,
-    BtStartDiscovery,
-    BtStopDiscovery,
-    BtPair(String),
-    BtPairRespond { accept: bool, pin: Option<String> },
     /// Xem trước giao diện trên island (chưa lưu).
     PreviewAppearance(Appearance),
     /// Lưu giao diện vào `HKCU\Software\WindyPill` và áp cho island.
@@ -141,12 +138,12 @@ pub enum Action {
     Close,
 }
 
-/// `Some("<redacted>")` thay cho mật khẩu/PIN thật.
+/// `Some("<redacted>")` thay cho mật khẩu thật.
 fn redacted(secret: &Option<String>) -> Option<&'static str> {
     secret.as_ref().map(|_| "<redacted>")
 }
 
-/// Log ghi `{:?}` của `Action`: mật khẩu Wi-Fi và PIN Bluetooth không bao giờ được in ra.
+/// Log ghi `{:?}` của `Action`: mật khẩu Wi-Fi không bao giờ được in ra.
 impl fmt::Debug for Action {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -173,12 +170,6 @@ impl fmt::Debug for Action {
             Self::BtDisconnect(id) => f.debug_tuple("BtDisconnect").field(id).finish(),
             Self::BtForget(id) => f.debug_tuple("BtForget").field(id).finish(),
             Self::BtRefreshPaired => f.write_str("BtRefreshPaired"),
-            Self::BtStartDiscovery => f.write_str("BtStartDiscovery"),
-            Self::BtStopDiscovery => f.write_str("BtStopDiscovery"),
-            Self::BtPair(id) => f.debug_tuple("BtPair").field(id).finish(),
-            Self::BtPairRespond { accept, pin } => {
-                f.debug_struct("BtPairRespond").field("accept", accept).field("pin", &redacted(pin)).finish()
-            }
             Self::PreviewAppearance(a) => f.debug_tuple("PreviewAppearance").field(a).finish(),
             Self::SaveAppearance(a) => f.debug_tuple("SaveAppearance").field(a).finish(),
             Self::Close => f.write_str("Close"),
@@ -193,12 +184,18 @@ pub trait PanelModel {
     fn input(&mut self, i: PanelInput) -> Vec<Action>;
     /// Ô nhập đang nhận phím (nếu có).
     fn focused_input(&self) -> Option<WidgetId>;
-    /// Không đóng bảng khi chuột rời đi (đang nhập hoặc đang ghép đôi).
+    /// Không đóng bảng khi chuột rời đi (đang nhập).
     fn holds_open(&self) -> bool;
-    /// Giữ bảng mở cả khi ô nhập có focus mà island không nhận được phím (Windows từ chối kích hoạt):
-    /// đang ghép đôi Bluetooth, rời chuột không được huỷ lượt ghép (Ruling M7). Mặc định không.
-    fn holds_open_without_focus(&self) -> bool {
-        false
+    /// Gắn mốc `now` (mili giây, đồng hồ đơn điệu của app) cho các hạn vừa đặt (đếm ngược lỗi, timeout nối —
+    /// `notice`). App gọi sau mỗi lần model đổi. Mặc định không có hạn.
+    fn arm(&mut self, _now: u64) {}
+    /// Hạn sớm nhất model cần `tick` (đã gắn mốc). `None` = không cần timer (lúc nghỉ: 0 timer, Ruling C0).
+    fn deadline(&self) -> Option<u64> {
+        None
+    }
+    /// Đã tới (hoặc qua) một hạn: đếm ngược / hết giờ; trả lệnh cho lớp hệ thống.
+    fn tick(&mut self, _now: u64) -> Vec<Action> {
+        Vec::new()
     }
     /// Bảng sắp đóng (mọi đường: bấm lại, đổi bảng, rời chuột, Esc, ẩn…): lệnh dọn dẹp cuối cùng
     /// (vd. Tuỳ chỉnh nhanh trả giao diện đã lưu khi chưa áp dụng). Mặc định không có.

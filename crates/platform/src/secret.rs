@@ -1,4 +1,4 @@
-//! Xoá bí mật (mật khẩu Wi-Fi, PIN) khỏi bộ nhớ sau khi đã đưa cho Windows.
+//! Xoá bí mật (mật khẩu Wi-Fi) khỏi bộ nhớ sau khi đã đưa cho Windows.
 
 /// Ghi đè 0 nội dung `s` (độ dài giữ nguyên) rồi để trình biên dịch không bỏ lượt ghi.
 pub fn wipe(s: &mut String) {

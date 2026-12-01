@@ -1,4 +1,4 @@
-//! Bắt phím cho ô nhập của island (mật khẩu Wi-Fi, PIN) khi bộ gõ tiếng Việt (EVKey, UniKey…) đang bật.
+//! Bắt phím cho ô nhập của island (mật khẩu Wi-Fi) khi bộ gõ tiếng Việt (EVKey, UniKey…) đang bật.
 //!
 //! Bộ gõ chặn phím vật lý trong hook bàn phím cấp thấp rồi gửi lại (SendInput) Backspace + ký tự Unicode
 //! (`VK_PACKET`). Ô mật khẩu chỉ nhận ASCII nên Backspace xoá chữ cũ mà ký tự có dấu bị bỏ: "aa" thành rỗng.

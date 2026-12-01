@@ -1,9 +1,28 @@
 use windypill_core::panel::bluetooth::{
-    kind_from_cod, BluetoothModel, BtDevice, BtKind, PairOutcome, PairPrompt, ADD, BACK, PIN_INPUT, RADIO, SETTINGS,
-    SETTINGS_URI, TAG_FOUND, TAG_OP, TAG_PAIR_RESULT, TAG_RADIO,
+    kind_from_cod, BluetoothModel, BtDevice, BtKind, RADIO, SETTINGS, SETTINGS_URI, TAG_OP, TAG_RADIO,
 };
 use windypill_core::panel::widgets::{Button, Row, Tone};
-use windypill_core::panel::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
+use windypill_core::panel::{Action, PanelInput, PanelKind, PanelModel, WidgetId};
+
+/// Dòng lỗi đỏ đang đếm ngược.
+fn err(text: &str, left: u8) -> Row {
+    Row::Status { text: format!("{text} · {left}"), tone: Tone::Error }
+}
+
+/// Cho đồng hồ chạy qua hết đếm ngược (gắn mốc ở `t0`, tick từng giây tới khi model hết hạn).
+fn run_out(m: &mut BluetoothModel, t0: u64) -> Vec<Action> {
+    m.arm(t0);
+    let mut out = Vec::new();
+    let mut now = t0;
+    while let Some(d) = m.deadline() {
+        assert!(d > now || d == now, "deadline never goes backwards");
+        now = d;
+        out.extend(m.tick(now));
+        m.arm(now);
+        assert!(now - t0 <= 10_000, "countdown must end");
+    }
+    out
+}
 
 fn dev(id: &str, name: &str, kind: BtKind, connected: bool) -> BtDevice {
     BtDevice { id: id.into(), name: name.into(), kind, connected }
@@ -90,10 +109,14 @@ fn rows_paired() {
     assert_eq!(item(&rows, "Galaxy Buds").2, None);
     assert!(action_buttons(&rows).is_empty(), "no strip until a row is clicked");
     let n = rows.len();
-    assert!(matches!(&rows[n - 2], Row::Link { id, title, .. } if *id == ADD && title == "＋ Thêm thiết bị"), "{rows:?}");
+    // Ruling C2: không còn "＋ Thêm thiết bị"; vạch ngăn rồi "Cài đặt Bluetooth".
+    assert_eq!(rows[n - 2], Row::Separator, "{rows:?}");
     assert!(matches!(&rows[n - 1], Row::Link { id, title, .. } if *id == SETTINGS && title == "Cài đặt Bluetooth"));
+    assert_eq!(rows.iter().filter(|r| matches!(r, Row::Link { .. })).count(), 1, "{rows:?}");
+    assert!(!format!("{rows:?}").contains("Thêm thiết bị"));
     assert!(!m.holds_open());
     assert_eq!(m.focused_input(), None);
+    assert_eq!(m.deadline(), None, "idle: no timer");
 }
 
 fn row_id(m: &BluetoothModel, title: &str) -> WidgetId {
@@ -213,16 +236,23 @@ fn forget_device() {
     assert!(action_buttons(&rows).is_empty());
     // Tai nghe đang nối cũng quên được (không hỏi xác nhận).
     assert_eq!(strip_click(&mut m, "WH-1000XM4", "Quên thiết bị"), vec![Action::BtForget("bt#headset".into())]);
-    // Lỗi: dòng đỏ, dải mở lại, thiết bị còn.
+    // Lỗi: dòng đỏ đếm ngược (dải ẩn), thiết bị còn; hết đếm thì dải hiện lại.
     assert_eq!(m.posted(TAG_OP, Box::new(("bt#headset".to_owned(), false))), vec![]);
     let rows = m.rows();
-    assert!(rows.contains(&Row::Status { text: "Không quên được thiết bị".into(), tone: Tone::Error }), "{rows:?}");
-    assert_eq!(strip_under(&rows, "WH-1000XM4"), labels(&[("Ngắt kết nối", true), ("Quên thiết bị", true)]));
-    // Danh sách đọc lại không còn hàng đang mở: dải và lỗi bỏ.
+    assert!(rows.contains(&err("Không quên được thiết bị", 3)), "{rows:?}");
+    assert!(strip_under(&rows, "WH-1000XM4").is_empty(), "{rows:?}");
+    assert_eq!(selected(&rows), vec!["WH-1000XM4".to_owned()]);
+    assert_eq!(run_out(&mut m, 0), vec![]);
+    assert_eq!(strip_under(&m.rows(), "WH-1000XM4"), labels(&[("Ngắt kết nối", true), ("Quên thiết bị", true)]));
+    // Lỗi mới rồi danh sách đọc lại không còn hàng đang mở: dải và lỗi bỏ, không còn hạn.
+    strip_click(&mut m, "WH-1000XM4", "Quên thiết bị");
+    m.op_done("bt#headset", false);
     m.set_paired(vec![dev("bt#buds", "Galaxy Buds", BtKind::Audio, false)]);
     let rows = m.rows();
     assert!(action_buttons(&rows).is_empty() && selected(&rows).is_empty());
     assert!(!status_texts(&rows).iter().any(|t| t.starts_with("Không")));
+    m.arm(0);
+    assert_eq!(m.deadline(), None);
 }
 
 #[test]
@@ -240,19 +270,83 @@ fn busy_ignores_repeat() {
     // Kết quả của id khác không gỡ trạng thái bận.
     assert_eq!(m.posted(TAG_OP, Box::new(("bt#phone".to_owned(), true))), vec![]);
     assert_eq!(press(&mut m, "Ngắt kết nối"), vec![]);
-    // Thất bại: dòng lỗi đỏ ngắn dưới thiết bị, dải của nó mở lại, hết bận.
+    // Thất bại: dòng lỗi đỏ ngắn dưới thiết bị đếm ngược 3 → 2 → 1 rồi mất; dải của nó hiện lại; hết bận.
     m.op_done("bt#buds", false);
     let rows = m.rows();
-    assert!(rows.contains(&Row::Status { text: "Không kết nối được".into(), tone: Tone::Error }), "{rows:?}");
+    assert!(rows.contains(&err("Không kết nối được", 3)), "{rows:?}");
     assert_eq!(selected(&rows), vec!["Galaxy Buds".to_owned()]);
+    assert!(strip_under(&rows, "Galaxy Buds").is_empty(), "error replaces the strip while counting");
+    m.arm(5_000);
+    assert_eq!(m.deadline(), Some(6_000));
+    assert_eq!(m.tick(5_999), vec![], "early tick: nothing");
+    assert!(m.rows().contains(&err("Không kết nối được", 3)));
+    m.tick(6_000);
+    m.arm(6_000);
+    assert!(m.rows().contains(&err("Không kết nối được", 2)));
+    assert_eq!(m.deadline(), Some(7_000));
+    m.tick(7_000);
+    assert!(m.rows().contains(&err("Không kết nối được", 1)));
+    m.tick(8_000);
+    let rows = m.rows();
+    assert!(!status_texts(&rows).iter().any(|t| t.starts_with("Không")), "{rows:?}");
+    assert_eq!(m.deadline(), None, "no timer once the error is gone");
     assert_eq!(strip_under(&rows, "Galaxy Buds"), labels(&[("Kết nối", true), ("Quên thiết bị", true)]));
     assert_eq!(press(&mut m, "Kết nối"), vec![Action::BtConnect("bt#buds".into())]);
-    assert!(!status_texts(&m.rows()).iter().any(|t| t.starts_with("Không")), "new attempt clears the error");
     // Ngắt thất bại.
     m.op_done("bt#buds", true);
     strip_click(&mut m, "Galaxy Buds", "Ngắt kết nối");
     m.op_done("bt#buds", false);
-    assert!(m.rows().contains(&Row::Status { text: "Không ngắt kết nối được".into(), tone: Tone::Error }));
+    assert!(m.rows().contains(&err("Không ngắt kết nối được", 3)));
+}
+
+#[test]
+fn user_action_clears_error_at_once() {
+    let mut m = ready(true);
+    strip_click(&mut m, "Galaxy Buds", "Kết nối");
+    m.op_done("bt#buds", false);
+    m.arm(0);
+    // Bấm chính hàng lỗi: chỉ xoá lỗi (dải hiện lại ngay, hàng vẫn mở), không còn hạn.
+    let b = row_id(&m, "Galaxy Buds");
+    assert_eq!(click(&mut m, b), vec![]);
+    let rows = m.rows();
+    assert!(!status_texts(&rows).iter().any(|t| t.starts_with("Không")), "{rows:?}");
+    assert_eq!(strip_under(&rows, "Galaxy Buds"), labels(&[("Kết nối", true), ("Quên thiết bị", true)]));
+    assert_eq!(m.deadline(), None);
+    // Lỗi khác, rồi bấm hàng khác: lỗi mất, hàng kia mở.
+    press(&mut m, "Kết nối");
+    m.op_done("bt#buds", false);
+    let p = row_id(&m, "Pixel 7");
+    click(&mut m, p);
+    let rows = m.rows();
+    assert!(!status_texts(&rows).iter().any(|t| t.starts_with("Không")), "{rows:?}");
+    assert_eq!(selected(&rows), vec!["Pixel 7".to_owned()]);
+    // Lỗi rồi gạt radio: lỗi mất.
+    strip_click(&mut m, "Galaxy Buds", "Kết nối");
+    m.op_done("bt#buds", false);
+    assert_eq!(click(&mut m, RADIO), vec![Action::BtSetRadio(false)]);
+    assert!(!status_texts(&m.rows()).iter().any(|t| t.starts_with("Không")));
+}
+
+#[test]
+fn radio_off_hides_list() {
+    let mut m = ready(true);
+    let out = m.posted(TAG_RADIO, Box::new(Some(false)));
+    assert_eq!(out, vec![]);
+    let rows = m.rows();
+    assert_eq!(rows[0], Row::Header { title: "Bluetooth".into(), toggle: Some((RADIO, false)) });
+    assert!(!rows.iter().any(|r| matches!(r, Row::Item { .. })));
+    assert_eq!(click(&mut m, RADIO), vec![Action::BtSetRadio(true)]);
+    assert!(m.rows().iter().any(|r| matches!(r, Row::Item { .. })));
+}
+
+#[test]
+fn no_adapter_status() {
+    let mut m = ready(true);
+    m.set_radio(None);
+    let rows = m.rows();
+    assert_eq!(rows[0], Row::Status { text: "Không tìm thấy Bluetooth".into(), tone: Tone::Normal });
+    assert!(!rows.iter().any(|r| matches!(r, Row::Item { .. })));
+    assert!(matches!(rows.last(), Some(Row::Link { id, .. }) if *id == SETTINGS));
 }
 
 #[test]
@@ -261,7 +355,7 @@ fn op_worker_failure_ends_busy() {
     strip_click(&mut m, "Pixel 7", "Quên thiết bị");
     assert_eq!(m.worker_failed(TAG_OP), vec![]);
     let rows = m.rows();
-    assert!(rows.contains(&Row::Status { text: "Không quên được thiết bị".into(), tone: Tone::Error }), "{rows:?}");
+    assert!(rows.contains(&err("Không quên được thiết bị", 3)), "{rows:?}");
     item(&rows, "Pixel 7");
 }
 
@@ -285,159 +379,6 @@ fn no_old_wording() {
 }
 
 #[test]
-fn add_device_flow() {
-    let mut m = ready(true);
-    assert_eq!(click(&mut m, ADD), vec![Action::BtStartDiscovery]);
-    assert!(m.holds_open());
-    assert!(status_texts(&m.rows()).iter().any(|t| t.contains("Đang tìm")));
-
-    m.found(dev("bt#kb", "MX Keys", BtKind::Input, false));
-    m.found(dev("bt#tv", "Sony TV", BtKind::Other, false));
-    m.found(dev("bt#tv", "Sony Bravia", BtKind::Other, false)); // cập nhật tên, không thêm hàng
-    // Thiết bị đã ghép đôi không hiện trong danh sách tìm thấy.
-    m.found(dev("bt#phone", "Pixel 7", BtKind::Phone, false));
-    let rows = m.rows();
-    assert_eq!(rows.iter().filter(|r| matches!(r, Row::Item { .. })).count(), 2, "{rows:?}");
-    let (kb, ..) = item(&rows, "MX Keys");
-    let (tv, ..) = item(&rows, "Sony Bravia");
-    m.lost("bt#tv");
-    assert!(!m.rows().iter().any(|r| matches!(r, Row::Item { title, .. } if title == "Sony Bravia")));
-    // Id của hàng ổn định khi danh sách đổi: hàng đã mất không còn bấm được.
-    assert_eq!(click(&mut m, tv), vec![]);
-
-    assert_eq!(click(&mut m, kb), vec![Action::BtPair("bt#kb".into())]);
-    assert!(m.holds_open());
-    assert!(m.holds_open_without_focus());
-    assert_eq!(click(&mut m, kb), vec![], "pair twice");
-
-    // ProvidePin: ô nhập PIN, Enter gửi PIN rồi ô nhập rỗng.
-    m.prompt("bt#kb", PairPrompt::ProvidePin);
-    assert_eq!(m.focused_input(), Some(PIN_INPUT));
-    assert!(m.rows().iter().any(|r| matches!(r, Row::Input { id, .. } if *id == PIN_INPUT)));
-    for c in "0000".chars() {
-        m.input(PanelInput::Char(c));
-    }
-    let out = m.input(PanelInput::Key(EditKey::Enter));
-    assert_eq!(out, vec![Action::BtPairRespond { accept: true, pin: Some("0000".into()) }]);
-    assert!(!format!("{out:?}").contains("0000"));
-    assert_eq!(m.focused_input(), None);
-    assert!(m.holds_open_without_focus(), "still pairing until result");
-
-    // ConfirmPinMatch: mã trong dòng trạng thái, hai nút.
-    m.prompt("bt#kb", PairPrompt::ConfirmPinMatch("123456".into()));
-    let rows = m.rows();
-    assert!(status_texts(&rows).iter().any(|t| t.contains("123456")), "{rows:?}");
-    let labels: Vec<String> = action_buttons(&rows).into_iter().map(|b| b.label).collect();
-    assert_eq!(labels, vec!["Đồng ý".to_owned(), "Huỷ".to_owned()]);
-    assert!(!format!("{:?}", PairPrompt::ConfirmPinMatch("123456".into())).contains("123456"));
-    let cancel = button(&rows, "Huỷ");
-    assert_eq!(click(&mut m, cancel), vec![Action::BtPairRespond { accept: false, pin: None }]);
-    assert!(!m.holds_open_without_focus());
-    assert!(m.holds_open(), "still on the add screen");
-
-    // Ghép lại, đồng ý, thành công → về danh sách, hết giữ bảng, dừng tìm.
-    assert_eq!(click(&mut m, kb), vec![Action::BtPair("bt#kb".into())]);
-    m.prompt("bt#kb", PairPrompt::ConfirmOnly);
-    let ok = button(&m.rows(), "Đồng ý");
-    assert_eq!(click(&mut m, ok), vec![Action::BtPairRespond { accept: true, pin: None }]);
-    let out = m.posted(TAG_PAIR_RESULT, Box::new(("bt#kb".to_owned(), PairOutcome::Paired)));
-    assert_eq!(out, vec![Action::BtStopDiscovery]);
-    assert!(!m.holds_open());
-    assert!(!m.holds_open_without_focus());
-    let rows = m.rows();
-    assert!(matches!(&rows[0], Row::Header { title, .. } if title == "Bluetooth"));
-    item(&rows, "MX Keys");
-}
-
-#[test]
-fn add_device_back_and_failure() {
-    let mut m = ready(true);
-    click(&mut m, ADD);
-    m.found(dev("bt#kb", "MX Keys", BtKind::Input, false));
-    let (kb, ..) = item(&m.rows(), "MX Keys");
-    click(&mut m, kb);
-    m.pair_result("bt#kb", PairOutcome::Failed("timeout".into()));
-    assert!(m.holds_open(), "failure stays on the add screen");
-    assert!(!m.holds_open_without_focus());
-    assert!(status_texts(&m.rows()).iter().any(|t| t.contains("MX Keys")));
-    // Đang ghép đôi mà bấm Quay lại: huỷ ghép đôi rồi dừng tìm.
-    click(&mut m, kb);
-    m.prompt("bt#kb", PairPrompt::ProvidePin);
-    m.input(PanelInput::Char('1'));
-    assert_eq!(
-        click(&mut m, BACK),
-        vec![Action::BtPairRespond { accept: false, pin: None }, Action::BtStopDiscovery]
-    );
-    assert!(!m.holds_open());
-    assert_eq!(m.focused_input(), None);
-}
-
-#[test]
-fn pairing_hold_survives_refused_focus() {
-    // Ruling M7: holds_open_without_focus() đúng suốt lúc ghép đôi, kể cả khi đang chờ PIN (ô nhập có focus).
-    let mut m = ready(true);
-    click(&mut m, ADD);
-    assert!(!m.holds_open_without_focus(), "searching only");
-    m.found(dev("bt#kb", "MX Keys", BtKind::Input, false));
-    let (kb, ..) = item(&m.rows(), "MX Keys");
-    click(&mut m, kb);
-    m.prompt("bt#kb", PairPrompt::ProvidePin);
-    assert!(m.focused_input().is_some());
-    assert!(m.holds_open() && m.holds_open_without_focus());
-}
-
-#[test]
-fn radio_off_leaves_add_screen() {
-    let mut m = ready(true);
-    click(&mut m, ADD);
-    let out = m.posted(TAG_RADIO, Box::new(Some(false)));
-    assert_eq!(out, vec![Action::BtStopDiscovery]);
-    assert!(!m.holds_open());
-    let rows = m.rows();
-    assert_eq!(rows[0], Row::Header { title: "Bluetooth".into(), toggle: Some((RADIO, false)) });
-    assert!(!rows.iter().any(|r| matches!(r, Row::Item { .. } | Row::Link { id: ADD, .. })));
-    assert_eq!(click(&mut m, RADIO), vec![Action::BtSetRadio(true)]);
-    assert!(m.rows().iter().any(|r| matches!(r, Row::Link { id: ADD, .. })));
-}
-
-#[test]
-fn no_adapter_status() {
-    let mut m = ready(true);
-    m.set_radio(None);
-    let rows = m.rows();
-    assert_eq!(rows[0], Row::Status { text: "Không tìm thấy Bluetooth".into(), tone: Tone::Normal });
-    assert!(!rows.iter().any(|r| matches!(r, Row::Item { .. })));
-    assert!(matches!(rows.last(), Some(Row::Link { id, .. }) if *id == SETTINGS));
-    assert_eq!(click(&mut m, ADD), vec![]);
-}
-
-fn pairing_kb() -> (BluetoothModel, WidgetId) {
-    let mut m = ready(true);
-    click(&mut m, ADD);
-    m.found(dev("bt#kb", "MX Keys", BtKind::Input, false));
-    let (kb, ..) = item(&m.rows(), "MX Keys");
-    assert_eq!(click(&mut m, kb), vec![Action::BtPair("bt#kb".into())]);
-    (m, kb)
-}
-
-#[test]
-fn pair_worker_failure_ends_pairing() {
-    let (mut m, _) = pairing_kb();
-    m.prompt("bt#kb", PairPrompt::ProvidePin);
-    m.input(PanelInput::Char('1'));
-    assert_eq!(m.worker_failed(TAG_PAIR_RESULT), vec![]);
-    assert!(!m.holds_open_without_focus(), "hold ends");
-    assert_eq!(m.focused_input(), None, "PIN field gone");
-    assert!(status_texts(&m.rows()).iter().any(|t| t.contains("MX Keys")), "error status");
-    // PIN đã xoá: ghép lại rồi hỏi PIN, ô nhập rỗng (nút gửi tắt).
-    let (kb, ..) = item(&m.rows(), "MX Keys");
-    click(&mut m, kb);
-    m.prompt("bt#kb", PairPrompt::ProvidePin);
-    let rows = m.rows();
-    assert!(rows.iter().any(|r| matches!(r, Row::Input { display, submit, .. } if display.is_empty() && !submit.enabled)));
-}
-
-#[test]
 fn radio_off_keeps_busy_until_op_done() {
     let mut m = ready(true);
     assert_eq!(strip_click(&mut m, "Galaxy Buds", "Kết nối"), vec![Action::BtConnect("bt#buds".into())]);
@@ -455,37 +396,8 @@ fn radio_off_keeps_busy_until_op_done() {
     click(&mut m, b);
     assert!(strip_under(&m.rows(), "Galaxy Buds").is_empty(), "still busy");
     m.op_done("bt#buds", false);
+    run_out(&mut m, 0);
     assert_eq!(press(&mut m, "Kết nối"), vec![Action::BtConnect("bt#buds".into())]);
-}
-
-#[test]
-fn radio_lost_while_pairing_cancels_and_stops() {
-    let (mut m, _) = pairing_kb();
-    let out = m.posted(TAG_RADIO, Box::new(None::<bool>));
-    assert_eq!(out, vec![Action::BtPairRespond { accept: false, pin: None }, Action::BtStopDiscovery]);
-    assert!(!m.holds_open());
-    assert!(!m.holds_open_without_focus());
-}
-
-#[test]
-fn discovery_failure_shows_status_and_releases_hold() {
-    let mut m = ready(true);
-    assert_eq!(click(&mut m, ADD), vec![Action::BtStartDiscovery]);
-    assert!(m.holds_open());
-    assert_eq!(m.worker_failed(TAG_FOUND), vec![Action::BtStopDiscovery]);
-    assert!(!m.holds_open(), "failed search must not hold the panel");
-    let rows = m.rows();
-    assert!(rows.contains(&Row::Status { text: "Không tìm được thiết bị".into(), tone: Tone::Error }), "{rows:?}");
-    assert!(!status_texts(&rows).iter().any(|t| t.contains("Đang tìm")));
-    // Quay lại rồi thêm lại: tìm lại, giữ bảng.
-    assert_eq!(click(&mut m, BACK), vec![Action::BtStopDiscovery]);
-    assert_eq!(click(&mut m, ADD), vec![Action::BtStartDiscovery]);
-    assert!(m.holds_open());
-    assert!(status_texts(&m.rows()).iter().any(|t| t.contains("Đang tìm")));
-    // Ngoài màn thêm thiết bị: bỏ qua.
-    click(&mut m, BACK);
-    assert_eq!(m.worker_failed(TAG_FOUND), vec![]);
-    assert!(!m.holds_open());
 }
 
 #[test]

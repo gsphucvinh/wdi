@@ -28,27 +28,6 @@ fn wpa_length_rule() {
 }
 
 #[test]
-fn pin_digits_only() {
-    let mut f = TextField::new(FieldKind::Pin);
-    assert!(!f.is_valid());
-    assert_eq!(f.apply(&PanelInput::Char('a')), FieldEvent::Ignored);
-    assert_eq!(f.apply(&PanelInput::Char('1')), FieldEvent::Changed);
-    type_str(&mut f, "234");
-    assert_eq!(f.display(true), "1234");
-    assert!(f.is_valid());
-}
-
-#[test]
-fn pin_max_16_digits() {
-    let mut f = TextField::new(FieldKind::Pin);
-    type_str(&mut f, &"9".repeat(20));
-    assert_eq!(f.display(true).len(), 16);
-    let mut g = TextField::new(FieldKind::Pin);
-    assert_eq!(g.apply(&PanelInput::Paste("12-34 ab56\r\n".into())), FieldEvent::Changed);
-    assert_eq!(g.display(true), "123456");
-}
-
-#[test]
 fn editing() {
     let mut f = TextField::new(FieldKind::WpaPassword);
     type_str(&mut f, "abcd");
@@ -127,7 +106,7 @@ fn take_empties() {
 
 #[test]
 fn clear_empties() {
-    let mut f = TextField::new(FieldKind::Pin);
+    let mut f = TextField::new(FieldKind::WpaPassword);
     type_str(&mut f, "0000");
     f.clear();
     assert_eq!(f.display(true), "");

@@ -1644,7 +1644,7 @@ impl Island {
         self.shared.cbs.borrow_mut().on_focus = Some(f);
     }
 
-    /// Không đóng bảng khi chuột rời (đang nhập, đang ghép đôi). Thôi giữ khi chuột đã ở ngoài: bắt đầu đếm 0,8 s.
+    /// Không đóng bảng khi chuột rời (đang nhập). Thôi giữ khi chuột đã ở ngoài: bắt đầu đếm 0,8 s.
     pub fn set_hold_open(&mut self, hold: bool) {
         self.run(|st| st.set_hold_open(hold));
     }

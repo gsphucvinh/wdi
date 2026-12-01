@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 
 use log::log_line;
 use monitor::{primary_monitor, primary_work_area};
-use panels::{system_opener, trim_working_set, BtPairEv, BtPairEvent, Panels, Reload, SysPanel, VolumeKeep};
+use panels::{now_ms, system_opener, trim_working_set, Panels, Reload, SysPanel, VolumeKeep};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -30,12 +30,12 @@ use windypill_core::context_menu::{MenuCmd, MenuState};
 use windypill_core::geometry::{tray_icon_px, Hit, PillState, Rect};
 use windypill_core::glyphs::{battery_svg, bluetooth_svg, network_svg, volume_svg, BtGlyph, Net};
 use windypill_core::panel::battery::{self, PowerSnapshot};
-use windypill_core::panel::bluetooth::{self as bt, PairOutcome};
+use windypill_core::panel::bluetooth as bt;
 use windypill_platform::radios::{radio_state, RadioKind};
-use windypill_platform::{bluetooth as btsys, WorkerPanicked};
+use windypill_platform::{bluetooth as btsys, net, WorkerPanicked};
 use windypill_core::panel::customize::CustomizeModel;
 use windypill_core::panel::volume::{self, wheel_level};
-use windypill_core::panel::wifi::{self, signal_bars};
+use windypill_core::panel::wifi::{self, signal_bars, WifiUpdate};
 use windypill_platform::wlan::WlanEvent;
 use windypill_core::panel::{Action, PanelInput, PanelKind};
 use windypill_core::taskbar_guard::{restore_persisted, TaskbarGuard};
@@ -61,6 +61,9 @@ const CLOCK_TIMER: usize = 100;
 const PANIC_TIMER: usize = 101;
 const REBROADCAST_TIMER: usize = 102;
 const REBROADCAST_AFTER_MS: u32 = 2000;
+/// Timer một lần tới hạn của bảng đang mở (đếm ngược lỗi, hạn nối Wi-Fi; Ruling C0/C1/C3): chỉ đặt khi model có
+/// hạn, KillTimer khi hết hạn / bảng đóng.
+const PANEL_TIMER: usize = 103;
 
 /// Việc cần làm, xếp hàng từ WndProc/callback rồi xử lý trong vòng lặp chính
 /// (không gọi lồng vào Island/TrayHost từ bên trong WndProc của chúng).
@@ -87,6 +90,8 @@ enum Ev {
     Posted(u32, Box<dyn Any + Send>),
     /// Island tự đóng bảng.
     PanelClosed,
+    /// Timer hạn của bảng tới (`PANEL_TIMER`).
+    PanelTick,
     /// Con lăn ngoài vùng nội dung bảng (trên icon âm lượng: đổi mức).
     Wheel(Hit, i16),
     TestPanic,
@@ -201,11 +206,25 @@ struct App {
     bt_reading: bool,
     /// Trạng thái đổi trong lúc đang đọc (vd. bảng vừa tắt radio): kết quả đang chờ có thể cũ, đọc lại khi nó về.
     bt_dirty: bool,
+    /// Wi-Fi đang nối có Internet không (đọc ở luồng phụ khi island giãn, và từ bảng Wi-Fi): `Some(false)` → icon mạng
+    /// có chấm than (Ruling C5).
+    wifi_internet: Option<bool>,
+    /// Mốc `PANEL_TIMER` đang đặt (ms, `now_ms`); `None` = không có timer.
+    panel_timer: Option<u64>,
 }
 
 /// Tag của việc nền thuộc app (không gắn thế hệ bảng; bảng chỉ dùng 0x08xx–0x0Dxx).
 const TAG_BT_PRESENT: u32 = 0x0E01;
 const TAG_BT_STATE: u32 = 0x0E02;
+const TAG_NET_INTERNET: u32 = 0x0E03;
+
+/// Icon mạng: Wi-Fi đã nối mà Windows báo không có Internet → có chấm than.
+fn net_glyph(net: Net, internet: Option<bool>) -> Net {
+    match (net, internet) {
+        (Net::Wifi(b), Some(false)) => Net::WifiNoInternet(b),
+        (n, _) => n,
+    }
+}
 
 fn bt_glyph((radio, connected): (Option<bool>, bool)) -> BtGlyph {
     match radio {
@@ -276,7 +295,7 @@ impl App {
             svgs.push(bluetooth_svg(bt_glyph(s)));
         }
         items.push(SysItem::Network);
-        svgs.push(network_svg(sysstatus::network()));
+        svgs.push(network_svg(net_glyph(sysstatus::network(), self.wifi_internet)));
         self.volume = audio::master();
         if let Some((level, muted)) = self.volume {
             items.push(SysItem::Volume);
@@ -356,9 +375,46 @@ impl App {
         };
         let Some(i) = self.sys_items.iter().position(|s| matches!(s, SysItem::Network)) else { return };
         if let Some(svg) = self.sys_svgs.get_mut(i) {
-            *svg = network_svg(net);
+            *svg = network_svg(net_glyph(net, self.wifi_internet));
             self.island.set_system_icons(self.sys_svgs.clone());
         }
+    }
+
+    /// Có Internet không (Wi-Fi) đổi: vẽ lại icon mạng (chỉ khi đổi).
+    fn set_wifi_internet(&mut self, v: Option<bool>) {
+        if self.wifi_internet == v {
+            return;
+        }
+        log_line(&format!("wifi_internet {v:?}"));
+        self.wifi_internet = v;
+        if self.panels.wifi_open() {
+            self.refresh_network_icon();
+        } else if let Some(i) = self.sys_items.iter().position(|s| matches!(s, SysItem::Network)) {
+            if let Some(svg) = self.sys_svgs.get_mut(i) {
+                *svg = network_svg(net_glyph(sysstatus::network(), v));
+                self.island.set_system_icons(self.sys_svgs.clone());
+            }
+        }
+    }
+
+    /// Timer một lần tới hạn sớm nhất của bảng đang mở; không còn hạn (lúc nghỉ, bảng đóng) → KillTimer.
+    fn sync_panel_timer(&mut self) {
+        let want = self.panels.deadline();
+        if want == self.panel_timer {
+            return;
+        }
+        let hwnd = self.island.hwnd();
+        match want {
+            Some(at) => {
+                // Mốc đã qua: timer tối thiểu của Windows (~10 ms). Không clamp với cận tính ra.
+                let ms = at.saturating_sub(now_ms()).min(u32::MAX as u64) as u32;
+                unsafe { SetTimer(Some(hwnd), PANEL_TIMER, ms, None) };
+            }
+            None => unsafe {
+                let _ = KillTimer(Some(hwnd), PANEL_TIMER);
+            },
+        }
+        self.panel_timer = want;
     }
 
     /// Con lăn trên icon âm lượng: ±2% mỗi nấc; lăn lên khi đang tắt tiếng thì bật tiếng (như kéo thanh trượt).
@@ -601,6 +657,8 @@ impl App {
                 self.refresh_system();
                 log_line(&format!("expand system_read_ms={}", t.elapsed().as_millis()));
                 self.read_bt_state();
+                // Có Internet không (WinRT, luồng phụ): icon cũ hiện ngay, đổi khi kết quả về.
+                run_in_background(self.island.hwnd().0 as isize, TAG_NET_INTERNET, net::wifi_internet);
             }
             Ev::Hit(..) => {}
             Ev::TaskbarCreated => {
@@ -680,15 +738,22 @@ impl App {
                     self.read_bt_state();
                 }
             }
+            Ev::Posted(TAG_NET_INTERNET, payload) => match payload.downcast::<Option<bool>>() {
+                Ok(v) => self.set_wifi_internet(*v),
+                Err(p) => log_line(&format!("net_internet_failed panicked={}", p.is::<WorkerPanicked>())),
+            },
             Ev::Posted(tag, payload) => {
-                // Bảng Bluetooth đổi radio / kết nối / ngắt kết nối / quên / ghép đôi xong: icon đọc lại (luồng phụ).
+                // Bảng Bluetooth đổi radio / kết nối / ngắt kết nối / quên: icon đọc lại (luồng phụ).
                 let bt_changed = self.panels.is_current(tag)
                     && self.panels.open_kind() == Some(PanelKind::Bluetooth)
-                    && (tag & 0xFFFF == bt::TAG_RADIO
-                        || tag & 0xFFFF == bt::TAG_OP
-                        || payload
-                            .downcast_ref::<BtPairEvent>()
-                            .is_some_and(|e| matches!(e.ev, BtPairEv::Done(PairOutcome::Paired))));
+                    && (tag & 0xFFFF == bt::TAG_RADIO || tag & 0xFFFF == bt::TAG_OP);
+                // Bảng Wi-Fi đọc được có Internet không: icon mạng theo.
+                if tag & 0xFFFF == wifi::TAG_INTERNET && self.panels.is_current(tag) {
+                    if let Some(WifiUpdate::Internet(v)) = payload.downcast_ref::<WifiUpdate>() {
+                        let v = *v;
+                        self.set_wifi_internet(v);
+                    }
+                }
                 // Phím âm lượng (callback theo dõi): icon theo luôn.
                 // Chỉ kết quả của bảng đang mở (mức của loa cũ xếp trước Reload thì bỏ).
                 if tag & 0xFFFF == volume::TAG_MASTER && self.panels.is_current(tag) {
@@ -725,6 +790,11 @@ impl App {
                 }
             }
             Ev::PanelClosed => self.panels.closed(&self.island),
+            Ev::PanelTick => {
+                // Timer một lần đã bị KillTimer trong WndProc; đặt lại (nếu còn hạn) sau mỗi event.
+                self.panel_timer = None;
+                self.panels.tick(&mut self.island);
+            }
             Ev::Wheel(Hit::System(i), delta) => {
                 if matches!(self.sys_items.get(i), Some(SysItem::Volume)) {
                     self.wheel_volume(delta);
@@ -864,6 +934,14 @@ fn run(
                 push(Ev::TestPanic);
                 handled
             }
+            WM_TIMER if wparam.0 == PANEL_TIMER => {
+                // Timer một lần.
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), PANEL_TIMER);
+                }
+                push(Ev::PanelTick);
+                handled
+            }
             WM_TIMER if wparam.0 == REBROADCAST_TIMER => {
                 // Timer một lần.
                 unsafe {
@@ -933,7 +1011,7 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: None, panel_timer: None };
     app.refresh_tray();
     app.refresh_system();
     // Icon Bluetooth hiện khi luồng phụ báo có adapter và đọc xong trạng thái (WinRT chặn, không làm chậm khởi động).
@@ -991,6 +1069,8 @@ fn run(
             handled_any = true;
         }
         if handled_any {
+            // Bảng có thể vừa có / hết hạn (lỗi, đang nối) hoặc vừa đóng.
+            app.sync_panel_timer();
             // AppBar/hiện-ẩn có thể khiến Explorer đẩy taskbar của nó lên trên cửa sổ khay của mình.
             app.tray.reassert_topmost();
         }

@@ -1,5 +1,5 @@
 //! Phiên WLAN của bảng Wi-Fi: mở khi bảng mở, Drop khi bảng đóng (huỷ đăng ký thông báo, đóng handle).
-//! Các hàm WLAN ở đây trả về ngay (việc thật chạy trong dịch vụ WLAN): gọi ở luồng island. Thông báo ACM (quét xong,
+//! Các hàm WLAN ở đây trả về ngay (việc thật chạy trong dịch vụ WLAN): gọi ở luồng island. Thông báo ACM/MSM (quét xong,
 //! nối xong/thất bại, ngắt) đến ở luồng của WLAN → `on_event` (thường chỉ `post_to` về island).
 //! Không ghi SSID, tên profile hay mật khẩu vào log; chỉ mã lỗi.
 
@@ -12,8 +12,9 @@ use windows::Win32::NetworkManagement::WiFi::{
     dot11_BSS_type_infrastructure, wlan_connection_mode_profile, wlan_interface_state_associating,
     wlan_interface_state_authenticating, wlan_interface_state_connected, wlan_interface_state_disconnecting,
     wlan_interface_state_discovering, wlan_intf_opcode_current_connection, wlan_intf_opcode_interface_state,
-    wlan_notification_acm_connection_complete, wlan_notification_acm_connection_start,
-    wlan_notification_acm_disconnected, wlan_notification_acm_scan_complete, wlan_notification_acm_scan_fail,
+    wlan_notification_acm_connection_attempt_fail, wlan_notification_acm_connection_complete,
+    wlan_notification_acm_connection_start, wlan_notification_acm_disconnected, wlan_notification_acm_scan_complete,
+    wlan_notification_acm_scan_fail, wlan_notification_msm_disassociating, wlan_notification_msm_disconnected,
     WlanCloseHandle, WlanConnect, WlanDeleteProfile, WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory,
     WlanGetAvailableNetworkList, WlanGetProfile, WlanOpenHandle, WlanQueryInterface, WlanRegisterNotification,
     WlanScan, WlanSetProfile, DOT11_AUTH_ALGORITHM, DOT11_AUTH_ALGO_80211_OPEN, DOT11_AUTH_ALGO_RSNA,
@@ -21,10 +22,11 @@ use windows::Win32::NetworkManagement::WiFi::{
     DOT11_AUTH_ALGO_WPA3_SAE, DOT11_SSID, L2_NOTIFICATION_DATA, WLAN_AVAILABLE_NETWORK_CONNECTED,
     WLAN_AVAILABLE_NETWORK_HAS_PROFILE, WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_ATTRIBUTES,
     WLAN_CONNECTION_NOTIFICATION_DATA, WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST, WLAN_INTERFACE_STATE,
-    WLAN_INTF_OPCODE, WLAN_NOTIFICATION_ACM, WLAN_NOTIFICATION_SOURCE_ACM, WLAN_NOTIFICATION_SOURCE_NONE,
+    WLAN_INTF_OPCODE, WLAN_MSM_NOTIFICATION_DATA, WLAN_NOTIFICATION_ACM, WLAN_NOTIFICATION_MSM,
+    WLAN_NOTIFICATION_SOURCE_ACM, WLAN_NOTIFICATION_SOURCE_MSM, WLAN_NOTIFICATION_SOURCE_NONE,
 };
 use windypill_core::log;
-use windypill_core::panel::wifi::{profile_name, profile_xml, LinkState, RawNetwork};
+use windypill_core::panel::wifi::{auth_phase, profile_name, profile_xml, LinkState, RawNetwork};
 
 use crate::secret::{wide, wipe, wipe_u16};
 use crate::worker::guard_callback;
@@ -38,6 +40,10 @@ pub enum WlanEvent {
     Started { ssid: Vec<u8> },
     Connected { ssid: Vec<u8> },
     ConnectFailed { ssid: Vec<u8>, reason: u32 },
+    /// Một lần thử hỏng ở pha xác thực (MSM `disassociating`/`disconnected` hoặc ACM `connection_attempt_fail` với
+    /// lý do `auth_phase`), vd. 0x48014 "PSK mismatch suspected" mỗi ~3,5 s khi khoá sai (C4). Lượt nối có thể vẫn
+    /// chạy tiếp.
+    AuthFailed { ssid: Vec<u8>, reason: u32 },
     Disconnected,
 }
 
@@ -49,6 +55,7 @@ impl std::fmt::Debug for WlanEvent {
             Self::Started { .. } => f.write_str("Started"),
             Self::Connected { .. } => f.write_str("Connected"),
             Self::ConnectFailed { reason, .. } => write!(f, "ConnectFailed({reason:#x})"),
+            Self::AuthFailed { reason, .. } => write!(f, "AuthFailed({reason:#x})"),
             Self::Disconnected => f.write_str("Disconnected"),
         }
     }
@@ -110,7 +117,12 @@ unsafe extern "system" fn on_notification(data: *mut L2_NOTIFICATION_DATA, ctx: 
     let _ = guard_callback(|| unsafe { notification(data, ctx) });
 }
 
-// Hằng `wlan_notification_acm_*` của windows-rs viết thường.
+/// Lần thử hỏng ở pha xác thực → `AuthFailed`; lý do khác (vd. ngắt bình thường, mã 0) → không báo.
+fn auth_event(ssid: Vec<u8>, reason: u32) -> Option<WlanEvent> {
+    auth_phase(reason).then_some(WlanEvent::AuthFailed { ssid, reason })
+}
+
+// Hằng `wlan_notification_acm_*` / `msm_*` của windows-rs viết thường.
 #[allow(non_upper_case_globals)]
 unsafe fn notification(data: *mut L2_NOTIFICATION_DATA, ctx: *mut c_void) {
     if data.is_null() || ctx.is_null() {
@@ -118,31 +130,62 @@ unsafe fn notification(data: *mut L2_NOTIFICATION_DATA, ctx: *mut c_void) {
     }
     let d = unsafe { &*data };
     let c = unsafe { &*(ctx as *const Ctx) };
-    if d.NotificationSource != WLAN_NOTIFICATION_SOURCE_ACM || d.InterfaceGuid != c.iface {
+    if d.InterfaceGuid != c.iface {
         return;
     }
+    let ev = if d.NotificationSource == WLAN_NOTIFICATION_SOURCE_ACM {
+        unsafe { acm_event(d) }
+    } else if d.NotificationSource == WLAN_NOTIFICATION_SOURCE_MSM {
+        unsafe { msm_event(d) }
+    } else {
+        None
+    };
+    if let Some(ev) = ev {
+        (c.on_event)(ev);
+    }
+}
+
+#[allow(non_upper_case_globals)]
+unsafe fn acm_event(d: &L2_NOTIFICATION_DATA) -> Option<WlanEvent> {
     let code = WLAN_NOTIFICATION_ACM(d.NotificationCode as i32);
-    let ev = match code {
-        wlan_notification_acm_scan_complete => WlanEvent::ScanDone,
-        wlan_notification_acm_scan_fail => WlanEvent::ScanFailed,
-        wlan_notification_acm_disconnected => WlanEvent::Disconnected,
-        wlan_notification_acm_connection_start | wlan_notification_acm_connection_complete => {
+    match code {
+        wlan_notification_acm_scan_complete => Some(WlanEvent::ScanDone),
+        wlan_notification_acm_scan_fail => Some(WlanEvent::ScanFailed),
+        wlan_notification_acm_disconnected => Some(WlanEvent::Disconnected),
+        wlan_notification_acm_connection_start
+        | wlan_notification_acm_connection_complete
+        | wlan_notification_acm_connection_attempt_fail => {
             let min = std::mem::offset_of!(WLAN_CONNECTION_NOTIFICATION_DATA, strProfileXml);
             if d.pData.is_null() || (d.dwDataSize as usize) < min {
                 log::line(&format!("wlan_connection_data_short code={} size={}", code.0, d.dwDataSize));
-                return;
+                return None;
             }
             let cd = unsafe { &*(d.pData as *const WLAN_CONNECTION_NOTIFICATION_DATA) };
             let ssid = ssid_bytes(&cd.dot11Ssid);
-            if code == wlan_notification_acm_connection_start {
-                WlanEvent::Started { ssid }
-            } else {
-                connection_event(ssid, cd.wlanReasonCode)
+            match code {
+                wlan_notification_acm_connection_start => Some(WlanEvent::Started { ssid }),
+                wlan_notification_acm_connection_complete => Some(connection_event(ssid, cd.wlanReasonCode)),
+                // Từng lần thử (vd. mỗi BSSID): không kết thúc lượt nối, chỉ là gợi ý pha xác thực.
+                _ => auth_event(ssid, cd.wlanReasonCode),
             }
         }
-        _ => return,
-    };
-    (c.on_event)(ev);
+        _ => None,
+    }
+}
+
+/// MSM: chỉ `disassociating` / `disconnected` (dữ liệu là `WLAN_MSM_NOTIFICATION_DATA`; mã MSM khác mang kiểu dữ
+/// liệu khác) mà lý do thuộc pha xác thực.
+#[allow(non_upper_case_globals)]
+unsafe fn msm_event(d: &L2_NOTIFICATION_DATA) -> Option<WlanEvent> {
+    let code = WLAN_NOTIFICATION_MSM(d.NotificationCode as i32);
+    if code != wlan_notification_msm_disassociating && code != wlan_notification_msm_disconnected {
+        return None;
+    }
+    if d.pData.is_null() || (d.dwDataSize as usize) < std::mem::size_of::<WLAN_MSM_NOTIFICATION_DATA>() {
+        return None;
+    }
+    let md = unsafe { &*(d.pData as *const WLAN_MSM_NOTIFICATION_DATA) };
+    auth_event(ssid_bytes(&md.dot11Ssid), md.wlanReasonCode)
 }
 
 /// Trạng thái giao diện (`WlanQueryInterface(interface_state)`) → `LinkState`. Đã nối mà không đọc được SSID:
@@ -185,10 +228,11 @@ impl WlanSession {
         let ctx = Box::into_raw(Box::new(Ctx { iface, on_event }));
         let r = unsafe {
             // bIgnoreDuplicate = false: một kết quả nối giống hệt lần trước (vd. thử lại cùng mạng, cùng mã lỗi) vẫn
-            // phải tới, nếu không bảng kẹt "Đang kết nối…".
+            // phải tới, nếu không bảng kẹt "Đang kết nối…". MSM (C4): lần bắt tay hỏng vì khoá sai tới ngay (~3 s),
+            // còn ACM chỉ kết thúc lượt sau ~18 s. Mã MSM khác (sóng đổi…) bị lọc trong callback, không post.
             WlanRegisterNotification(
                 handle,
-                WLAN_NOTIFICATION_SOURCE_ACM,
+                WLAN_NOTIFICATION_SOURCE_ACM | WLAN_NOTIFICATION_SOURCE_MSM,
                 false,
                 Some(on_notification),
                 Some(ctx as *const c_void),
@@ -444,6 +488,16 @@ mod tests {
         }
         assert_eq!(link_from(wlan_interface_state_connected, Some(b"Nha".to_vec())), LinkState::Connected(b"Nha".to_vec()));
         assert_eq!(link_from(wlan_interface_state_connected, None), LinkState::Busy, "SSID unreadable: no verdict");
+    }
+
+    #[test]
+    fn auth_hint_only_for_security_reasons() {
+        assert!(matches!(auth_event(b"A".to_vec(), 0x48014), Some(WlanEvent::AuthFailed { reason: 0x48014, .. })));
+        assert!(matches!(auth_event(b"A".to_vec(), 0x38006), Some(WlanEvent::AuthFailed { .. })));
+        assert!(auth_event(b"A".to_vec(), 0).is_none());
+        assert!(auth_event(b"A".to_vec(), 0x38001).is_none(), "user cancelled is not an auth failure");
+        assert!(auth_event(b"A".to_vec(), 0x2800B).is_none());
+        assert_eq!(format!("{:?}", WlanEvent::AuthFailed { ssid: b"Nha_Bill".to_vec(), reason: 0x48014 }), "AuthFailed(0x48014)");
     }
 
     #[test]

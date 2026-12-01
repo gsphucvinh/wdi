@@ -1,10 +1,39 @@
 use windypill_core::panel::widgets::{Button, Row, Tone};
 use windypill_core::panel::wifi::{
-    classify_reason, merge_networks, net_id, profile_xml, ConnectOutcome, LinkState, Network, RawNetwork, WifiModel,
-    WifiUpdate, CANCEL, CONNECT, DISCONNECT, FORGET, INPUT, OPEN_SETTINGS, REASON_NETWORK_NOT_AVAILABLE, SETTINGS,
-    SETTINGS_URI, SUBMIT, TAG_RADIO, TAG_UPDATE, TOGGLE,
+    auth_phase, classify_reason, merge_networks, net_id, profile_xml, ConnectOutcome, LinkState, Network, RawNetwork,
+    WifiModel, WifiUpdate, CANCEL, CONNECT, CONNECT_TIMEOUT_MS, DISCONNECT, FORGET, INPUT, OPEN_SETTINGS,
+    REASON_NETWORK_NOT_AVAILABLE, SETTINGS, SETTINGS_URI, SUBMIT, TAG_INTERNET, TAG_RADIO, TAG_UPDATE, TOGGLE,
 };
 use windypill_core::panel::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId, WifiAuth};
+
+/// Dòng lỗi đỏ đang đếm ngược (Ruling C1).
+fn err(text: &str, left: u8) -> (String, Tone) {
+    (format!("{text} · {left}"), Tone::Error)
+}
+
+/// Cho đồng hồ chạy (gắn mốc ở `t0`) tới khi model không còn hạn nào; trả mọi lệnh phát ra.
+fn run_out(m: &mut WifiModel, t0: u64) -> Vec<Action> {
+    m.arm(t0);
+    let mut out = Vec::new();
+    while let Some(d) = m.deadline() {
+        assert!(d >= t0 && d - t0 <= 60_000, "deadline {d}");
+        out.extend(m.tick(d));
+        m.arm(d);
+    }
+    out
+}
+
+fn update(m: &mut WifiModel, u: WifiUpdate) -> Vec<Action> {
+    m.posted(TAG_UPDATE, Box::new(u))
+}
+
+/// Gõ mật khẩu cho mạng mới có khoá C rồi gửi; Windows bắt đầu lượt nối.
+fn submit_c(m: &mut WifiModel) {
+    strip_click(m, 2, CONNECT);
+    type_str(m, "wrongpass");
+    assert_eq!(m.input(PanelInput::Key(EditKey::Enter)).len(), 1);
+    update(m, WifiUpdate::Started(b"C".to_vec()));
+}
 
 fn raw(ssid: &[u8], signal: u8, auth: WifiAuth, connected: bool, profile: Option<&str>) -> RawNetwork {
     RawNetwork { ssid: ssid.to_vec(), signal, auth, connected, profile: profile.map(str::to_owned) }
@@ -166,10 +195,21 @@ fn profile_xml_drops_xml_illegal_controls() {
 #[test]
 fn reason_classes() {
     assert_eq!(classify_reason(0), ConnectOutcome::Connected);
-    assert_eq!(classify_reason(0x48000), ConnectOutcome::WrongPassword);
+    // Ruling C5: chỉ nhóm khoá / 4-way handshake là "sai mật khẩu" (PSK mismatch, hết giờ bắt tay, khoá sai dạng).
     assert_eq!(classify_reason(0x48014), ConnectOutcome::WrongPassword);
-    assert_eq!(classify_reason(0x4FFFF), ConnectOutcome::WrongPassword);
+    assert_eq!(classify_reason(0x48005), ConnectOutcome::WrongPassword);
+    assert_eq!(classify_reason(0x48012), ConnectOutcome::WrongPassword);
+    assert_eq!(classify_reason(0x48000), ConnectOutcome::Failed(0x48000));
+    assert_eq!(classify_reason(0x48011), ConnectOutcome::Failed(0x48011), "MSMSEC cancelled is not a key error");
+    assert_eq!(classify_reason(0x4FFFF), ConnectOutcome::Failed(0x4FFFF));
     assert_eq!(classify_reason(0x47FFF), ConnectOutcome::Failed(0x47FFF));
+    // Pha xác thực: dải MSMSEC khi nối và lỗi bảo mật của MSM; không phải "không thấy mạng" hay "người dùng huỷ".
+    for c in [0x48014, 0x48000, 0x4FFFF, 0x38004, 0x38005, 0x38006, 0x38007] {
+        assert!(auth_phase(c), "{c:#x}");
+    }
+    for c in [0, 0x2800B, 0x38001, 0x38002, 0x47FFF, 0x50000] {
+        assert!(!auth_phase(c), "{c:#x}");
+    }
     assert_eq!(classify_reason(0x50000), ConnectOutcome::Failed(0x50000));
     assert_eq!(classify_reason(0x30005), ConnectOutcome::Failed(0x30005));
     // Mã Windows gửi khi nối tay bằng profile sai mật khẩu (nhật ký WLAN-AutoConfig của Bill, 8002 ReasonCode=163851).
@@ -323,12 +363,18 @@ fn wrong_password_reopens() {
     assert_eq!(m.input(PanelInput::Key(EditKey::Enter)).len(), 1);
     m.connect_result(b"C", ConnectOutcome::WrongPassword);
     let rows = m.rows();
-    assert!(statuses(&rows).contains(&("Sai mật khẩu".into(), Tone::Error)));
+    assert!(statuses(&rows).contains(&err("Sai mật khẩu", 3)), "{rows:?}");
+    // Trong lúc đếm: chỉ dòng lỗi dưới mạng (không ô nhập, không dải).
+    assert!(input_row(&rows).is_none() && strips(&rows).is_empty(), "{rows:?}");
+    assert_eq!(m.focused_input(), None);
+    assert!(!busy(&m));
+    assert_eq!(run_out(&mut m, 0), vec![]);
+    let rows = m.rows();
+    assert!(statuses(&rows).is_empty(), "{rows:?}");
     let (i, display, _) = input_row(&rows).expect("input reopened");
     assert_eq!(i, item_pos(&rows, "C") + 1);
     assert_eq!(display, "");
     assert_eq!(m.focused_input(), Some(INPUT));
-    assert!(!busy(&m));
     // Thử lại được ngay.
     type_str(&mut m, "rightpass");
     assert_eq!(m.input(PanelInput::Key(EditKey::Enter)).len(), 1);
@@ -351,7 +397,9 @@ fn new_network_failure_not_available_reopens_password() {
     );
     let rows = m.rows();
     assert!(!busy(&m));
-    assert!(statuses(&rows).contains(&("Không kết nối được — kiểm tra mật khẩu".into(), Tone::Error)), "{rows:?}");
+    assert!(statuses(&rows).contains(&err("Không kết nối được — kiểm tra mật khẩu", 3)), "{rows:?}");
+    run_out(&mut m, 0);
+    let rows = m.rows();
     let (i, display, _) = input_row(&rows).expect("password box reopened");
     assert_eq!(i, item_pos(&rows, "C") + 1);
     assert_eq!(display, "");
@@ -366,12 +414,16 @@ fn saved_network_failure_offers_forget() {
     m.connect_result(b"B", ConnectOutcome::WrongPassword);
     let rows = m.rows();
     assert!(!busy(&m));
-    assert!(statuses(&rows).contains(&("Sai mật khẩu — bấm Quên để nhập lại".into(), Tone::Error)), "{rows:?}");
+    // Ruling C5: mạng đã lưu (khoá từng dùng được) không bao giờ báo "sai mật khẩu".
+    assert_eq!(statuses(&rows), vec![err("Không kết nối được", 3)], "{rows:?}");
+    assert!(!format!("{rows:?}").contains("mật khẩu"));
     assert!(input_row(&rows).is_none(), "saved network: no password box until it is forgotten");
+    run_out(&mut m, 0);
+    let rows = m.rows();
     assert_eq!(strip(&rows), vec![("Kết nối".into(), CONNECT), ("Quên".into(), FORGET)]);
     m.connect_result(b"B", ConnectOutcome::Failed(0x30005));
     // Không đang nối: kết quả muộn không đổi gì.
-    assert!(statuses(&m.rows()).contains(&("Sai mật khẩu — bấm Quên để nhập lại".into(), Tone::Error)));
+    assert!(statuses(&m.rows()).is_empty());
 }
 
 #[test]
@@ -380,9 +432,10 @@ fn failed_and_connected_results() {
     strip_click(&mut m, 1, CONNECT);
     m.connect_result(b"B", ConnectOutcome::Failed(0x30005));
     let st = statuses(&m.rows());
-    assert_eq!(st, vec![("Không kết nối được".into(), Tone::Error)]);
+    assert_eq!(st, vec![err("Không kết nối được", 3)]);
     assert!(input_row(&m.rows()).is_none(), "saved network failing for other reasons: no password box");
-    click(&mut m, CONNECT);
+    // Thao tác mới xoá lỗi ngay và chạy luôn.
+    assert_eq!(click(&mut m, CONNECT), vec![Action::WifiConnectSaved { profile: "B".into() }]);
     m.connect_result(b"B", ConnectOutcome::Connected);
     assert!(statuses(&m.rows()).is_empty());
     assert!(strips(&m.rows()).is_empty(), "settled: strip closes");
@@ -398,7 +451,7 @@ fn request_failed_clears_busy() {
     strip_click(&mut m, 1, CONNECT);
     m.posted(TAG_UPDATE, Box::new(WifiUpdate::RequestFailed(87)));
     let st = statuses(&m.rows());
-    assert_eq!(st, vec![("Không kết nối được".into(), Tone::Error)]);
+    assert_eq!(st, vec![err("Không kết nối được", 3)]);
     assert_eq!(click(&mut m, CONNECT).len(), 1, "not busy any more");
 }
 
@@ -494,7 +547,7 @@ fn link_state_ends_stuck_attempt() {
     assert!(busy(&m));
     m.posted(TAG_UPDATE, Box::new(WifiUpdate::Link(LinkState::Idle)));
     assert!(!busy(&m));
-    assert_eq!(statuses(&m.rows()), vec![("Không kết nối được".into(), Tone::Error)]);
+    assert_eq!(statuses(&m.rows()), vec![err("Không kết nối được", 3)]);
     // Đã nối đúng mạng đang chờ: coi như nối được.
     click(&mut m, CONNECT);
     m.posted(TAG_UPDATE, Box::new(WifiUpdate::Started(b"B".to_vec())));
@@ -688,8 +741,182 @@ fn action_debug_redacts_password() {
     let s = format!("{a:?}");
     assert!(!s.contains("secret123"), "{s}");
     assert!(s.contains("WifiConnectNew"));
-    let p = format!("{:?}", Action::BtPairRespond { accept: true, pin: Some("1234".into()) });
-    assert!(!p.contains("1234"), "{p}");
+}
+
+#[test]
+fn idle_model_needs_no_timer() {
+    let mut m = model();
+    m.arm(0);
+    assert_eq!(m.deadline(), None);
+    strip_click(&mut m, 2, CONNECT);
+    type_str(&mut m, "abc");
+    m.arm(0);
+    assert_eq!(m.deadline(), None, "typing a password is not a timed state");
+}
+
+/// Ruling C3: lượt nối chưa có kết quả sau 20 s → ngắt (+ xoá profile vừa tạo: `WifiCancel`), lỗi đếm ngược, rồi trả
+/// dải nút.
+#[test]
+fn connect_times_out_after_20s() {
+    assert_eq!(CONNECT_TIMEOUT_MS, 20_000);
+    let mut m = model();
+    strip_click(&mut m, 1, CONNECT);
+    m.arm(1_000);
+    assert_eq!(m.deadline(), Some(21_000));
+    // Thông báo WLAN (không kết luận) không kéo dài hạn.
+    update(&mut m, WifiUpdate::Started(b"B".to_vec()));
+    update(&mut m, WifiUpdate::Link(LinkState::Busy));
+    m.arm(15_000);
+    assert_eq!(m.deadline(), Some(21_000));
+    assert_eq!(m.tick(20_999), vec![]);
+    assert!(busy(&m));
+    assert_eq!(m.tick(21_000), vec![Action::WifiCancel { ssid: b"B".to_vec() }]);
+    assert!(!busy(&m));
+    assert_eq!(statuses(&m.rows()), vec![err("Không kết nối được", 3)]);
+    // Kết quả muộn của lượt đã hết giờ: bỏ (như sau Huỷ).
+    assert!(update(&mut m, WifiUpdate::Connect(b"B".to_vec(), ConnectOutcome::Failed(0x38001))).is_empty());
+    assert_eq!(statuses(&m.rows()), vec![err("Không kết nối được", 3)]);
+    m.arm(21_000);
+    assert_eq!(m.deadline(), Some(22_000), "only the error countdown is left");
+    assert_eq!(run_out(&mut m, 21_000), vec![]);
+    let rows = m.rows();
+    assert_eq!(strip(&rows), vec![("Kết nối".into(), CONNECT), ("Quên".into(), FORGET)]);
+    assert_eq!(m.deadline(), None, "no timer once settled");
+    // Thử lại ngay sau hết giờ: "đã huỷ" muộn của lượt cũ không tính cho lượt mới.
+    assert_eq!(click(&mut m, CONNECT).len(), 1);
+    update(&mut m, WifiUpdate::Connect(b"B".to_vec(), ConnectOutcome::Failed(0x38001)));
+    assert!(busy(&m));
+}
+
+#[test]
+fn timeout_on_new_secured_network_reopens_password() {
+    let mut m = model();
+    submit_c(&mut m);
+    m.arm(0);
+    assert_eq!(m.tick(CONNECT_TIMEOUT_MS), vec![Action::WifiCancel { ssid: b"C".to_vec() }]);
+    assert_eq!(statuses(&m.rows()), vec![err("Không kết nối được — kiểm tra mật khẩu", 3)]);
+    run_out(&mut m, CONNECT_TIMEOUT_MS);
+    let (_, display, _) = input_row(&m.rows()).expect("password box back");
+    assert_eq!(display, "");
+    assert_eq!(m.focused_input(), Some(INPUT));
+}
+
+#[test]
+fn result_before_timeout_cancels_it() {
+    let mut m = model();
+    strip_click(&mut m, 1, CONNECT);
+    m.arm(0);
+    assert!(m.deadline().is_some());
+    update(&mut m, WifiUpdate::Connect(b"B".to_vec(), ConnectOutcome::Connected));
+    m.arm(100);
+    assert_eq!(m.deadline(), None);
+    assert!(m.tick(CONNECT_TIMEOUT_MS).is_empty());
+    assert!(statuses(&m.rows()).is_empty());
+}
+
+/// C4: Windows báo "PSK mismatch suspected" (0x48014) ngay lần bắt tay đầu (~3 s) nhưng chỉ kết thúc lượt nối sau
+/// ~18 s bằng 0x2800B. Mạng mới có khoá: dừng ngay ở lần báo đầu, "Sai mật khẩu".
+#[test]
+fn new_network_wrong_key_fails_at_first_handshake() {
+    let mut m = model();
+    strip_click(&mut m, 2, CONNECT);
+    type_str(&mut m, "wrongpass");
+    m.input(PanelInput::Key(EditKey::Enter));
+    // Trước khi lượt bắt đầu: có thể là của lượt trước → bỏ.
+    assert!(update(&mut m, WifiUpdate::AuthFailed(b"C".to_vec(), 0x48014)).is_empty());
+    assert!(busy(&m));
+    update(&mut m, WifiUpdate::Started(b"C".to_vec()));
+    // Mạng khác: bỏ.
+    assert!(update(&mut m, WifiUpdate::AuthFailed(b"Z".to_vec(), 0x48014)).is_empty());
+    assert_eq!(
+        update(&mut m, WifiUpdate::AuthFailed(b"C".to_vec(), 0x48014)),
+        vec![Action::WifiCancel { ssid: b"C".to_vec() }]
+    );
+    assert!(!busy(&m));
+    assert_eq!(statuses(&m.rows()), vec![err("Sai mật khẩu", 3)]);
+    // "Đã huỷ" của chính lượt đó tới sau: bỏ.
+    assert!(update(&mut m, WifiUpdate::Connect(b"C".to_vec(), ConnectOutcome::Failed(0x38001))).is_empty());
+    assert_eq!(statuses(&m.rows()), vec![err("Sai mật khẩu", 3)]);
+    m.arm(0);
+    assert_eq!(m.deadline(), Some(1_000), "no connect timeout left, only the countdown");
+}
+
+#[test]
+fn saved_network_auth_hint_does_not_say_wrong_password() {
+    let mut m = model();
+    strip_click(&mut m, 1, CONNECT);
+    update(&mut m, WifiUpdate::Started(b"B".to_vec()));
+    // Mạng đã lưu: không dừng sớm theo gợi ý, chờ kết quả / hết giờ.
+    assert!(update(&mut m, WifiUpdate::AuthFailed(b"B".to_vec(), 0x48014)).is_empty());
+    assert!(busy(&m));
+    update(&mut m, WifiUpdate::Connect(b"B".to_vec(), classify_reason(REASON_NETWORK_NOT_AVAILABLE)));
+    assert_eq!(statuses(&m.rows()), vec![err("Không kết nối được", 3)]);
+}
+
+#[test]
+fn new_network_auth_phase_failure_says_wrong_password() {
+    // Lỗi pha xác thực không thuộc nhóm khoá (vd. 0x38006 security failure): chưa dừng; kết thúc 0x2800B → vẫn là
+    // "Sai mật khẩu" vì mạng mới có khoá đã thất bại ở pha xác thực (Ruling C5).
+    let mut m = model();
+    submit_c(&mut m);
+    assert!(update(&mut m, WifiUpdate::AuthFailed(b"C".to_vec(), 0x38006)).is_empty());
+    assert!(busy(&m));
+    let out = update(&mut m, WifiUpdate::Connect(b"C".to_vec(), classify_reason(REASON_NETWORK_NOT_AVAILABLE)));
+    assert_eq!(out, vec![Action::WifiDropCreated { ssid: b"C".to_vec() }]);
+    assert_eq!(statuses(&m.rows()), vec![err("Sai mật khẩu", 3)]);
+    // Không phải pha xác thực (vd. không thấy mạng): bỏ qua gợi ý.
+    let mut m = model();
+    submit_c(&mut m);
+    assert!(update(&mut m, WifiUpdate::AuthFailed(b"C".to_vec(), 0x2800B)).is_empty());
+    update(&mut m, WifiUpdate::Connect(b"C".to_vec(), ConnectOutcome::Failed(0x2800B)));
+    assert_eq!(statuses(&m.rows()), vec![err("Không kết nối được — kiểm tra mật khẩu", 3)]);
+}
+
+#[test]
+fn user_action_dismisses_error() {
+    let mut m = model();
+    submit_c(&mut m);
+    update(&mut m, WifiUpdate::Connect(b"C".to_vec(), ConnectOutcome::WrongPassword));
+    m.arm(0);
+    // Bấm chính hàng lỗi: chỉ tắt lỗi, ô mật khẩu mở lại ngay (rỗng).
+    assert!(click(&mut m, net_id(2)).is_empty());
+    let rows = m.rows();
+    assert!(statuses(&rows).is_empty(), "{rows:?}");
+    assert_eq!(input_row(&rows).expect("box").1, "");
+    assert_eq!(m.deadline(), None);
+    // Lỗi trên mạng đã lưu rồi bấm hàng khác: lỗi mất, hàng kia mở.
+    strip_click(&mut m, 1, CONNECT);
+    update(&mut m, WifiUpdate::Connect(b"B".to_vec(), ConnectOutcome::Failed(1)));
+    assert!(click(&mut m, net_id(3)).is_empty());
+    let rows = m.rows();
+    assert!(statuses(&rows).is_empty());
+    assert_eq!(strip(&rows), vec![("Kết nối".into(), CONNECT)]);
+}
+
+/// Ruling C5: đã nối nhưng Windows báo không có Internet → phụ đề "Đã kết nối · Không có Internet".
+#[test]
+fn connected_without_internet_subtitle() {
+    let subtitle = |m: &WifiModel| match &m.rows()[item_pos(&m.rows(), "A")] {
+        Row::Item { subtitle, .. } => subtitle.clone(),
+        r => panic!("{r:?}"),
+    };
+    let mut m = model();
+    assert_eq!(subtitle(&m).as_deref(), Some("Đã kết nối"), "unknown yet: plain");
+    assert!(m.posted(TAG_INTERNET, Box::new(WifiUpdate::Internet(Some(false)))).is_empty());
+    assert_eq!(subtitle(&m).as_deref(), Some("Đã kết nối · Không có Internet"));
+    m.posted(TAG_INTERNET, Box::new(WifiUpdate::Internet(Some(true))));
+    assert_eq!(subtitle(&m).as_deref(), Some("Đã kết nối"));
+    m.posted(TAG_INTERNET, Box::new(WifiUpdate::Internet(Some(false))));
+    // Nối mạng khác: chưa biết lại (Windows cần vài giây) → "Đã kết nối" tới khi có tin mới.
+    strip_click(&mut m, 1, CONNECT);
+    update(&mut m, WifiUpdate::Connect(b"B".to_vec(), ConnectOutcome::Connected));
+    let rows = m.rows();
+    assert!(matches!(&rows[item_pos(&rows, "B")], Row::Item { subtitle: Some(s), .. } if s == "Đã kết nối"));
+    update(&mut m, WifiUpdate::Internet(Some(false)));
+    let rows = m.rows();
+    assert!(matches!(&rows[item_pos(&rows, "B")], Row::Item { subtitle: Some(s), .. } if s.ends_with("Không có Internet")));
+    update(&mut m, WifiUpdate::Disconnected);
+    assert!(!format!("{:?}", m.rows()).contains("Internet"));
 }
 
 #[test]

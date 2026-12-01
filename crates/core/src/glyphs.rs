@@ -35,16 +35,19 @@ pub enum Net {
     Ethernet,
     /// Số vạch sóng 1–3.
     Wifi(u8),
+    /// Wi-Fi đã nối nhưng Windows báo không có Internet (Ruling C5): quạt sóng kèm dấu chấm than.
+    WifiNoInternet(u8),
 }
 
-/// Mạng: quạt sóng Wi-Fi (vạch chưa đạt vẽ mờ), màn hình cho mạng dây, gạch chéo khi mất mạng.
+/// Mạng: quạt sóng Wi-Fi (vạch chưa đạt vẽ mờ), màn hình cho mạng dây, gạch chéo khi mất mạng, chấm than góc phải
+/// dưới khi Wi-Fi không có Internet.
 pub fn network_svg(net: Net) -> String {
     let bars = match net {
         Net::Ethernet => {
             return svg(r##"<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>"##)
         }
         Net::Offline => 0,
-        Net::Wifi(b) => b.clamp(1, 3),
+        Net::Wifi(b) | Net::WifiNoInternet(b) => b.clamp(1, 3),
     };
     let offline = net == Net::Offline;
     let mut s = format!(
@@ -56,6 +59,9 @@ pub fn network_svg(net: Net) -> String {
     );
     if offline {
         s.push_str(r##"<path d="M4 4l16 16"/>"##);
+    }
+    if matches!(net, Net::WifiNoInternet(_)) {
+        s.push_str(r##"<path d="M20.5 13.5v3.6"/><circle cx="20.5" cy="20.4" r="1.1" fill="#fff" stroke="none"/>"##);
     }
     svg(&s)
 }
@@ -125,11 +131,6 @@ pub fn bt_device_svg(kind: crate::panel::bluetooth::BtKind) -> String {
         BtKind::Phone => svg(r##"<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>"##),
         BtKind::Other => bluetooth_svg(BtGlyph::On),
     }
-}
-
-/// Mũi tên quay lại (màn con của bảng).
-pub fn back_svg() -> String {
-    svg(r##"<path d="M15 5l-7 7 7 7"/>"##)
 }
 
 /// Độ mờ (bảng Tuỳ chỉnh nhanh): vòng tròn, nửa trái đặc.

@@ -9,10 +9,10 @@ windypill-core.workspace = true
 # Nối/ngắt tai nghe Bluetooth (KS one-shot, spike 2): SetupAPI + DEVPKEY + CreateFile/DeviceIoControl overlapped.
 windows = { workspace = true, features = [
   "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_Storage_FileSystem", "Win32_System_IO",
+  # Wi-Fi có Internet không (Ruling C5): NetworkInformation / ConnectionProfile.
+  "Networking_Connectivity",
 ] }
 windows-core.workspace = true
-windows-future.workspace = true
-windows-collections.workspace = true
 
 # Chỉ cho examples/bt_spike.rs (spike Task 12); Task 14 chuyển những gì cần lên [workspace.dependencies].
 [dev-dependencies.windows]

@@ -6,6 +6,7 @@ pub mod context_menu;
 pub mod crash;
 pub mod hotkey;
 pub mod keyhook;
+pub mod net;
 pub mod power;
 pub mod radios;
 pub mod secret;

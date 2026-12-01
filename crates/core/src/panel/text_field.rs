@@ -1,4 +1,4 @@
-//! Ô nhập một dòng cho mật khẩu Wi-Fi và PIN Bluetooth.
+//! Ô nhập một dòng cho mật khẩu Wi-Fi.
 //! Nội dung là bí mật: không `Debug` ra chữ, ghi đè `'\0'` trước khi làm rỗng.
 
 use std::fmt;
@@ -8,20 +8,16 @@ use super::{EditKey, PanelInput};
 /// Mật khẩu WPA: 8–63 ký tự.
 const WPA_MIN: usize = 8;
 const WPA_MAX: usize = 63;
-/// PIN Bluetooth kiểu cũ: 1–16 chữ số.
-const PIN_MAX: usize = 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldKind {
     WpaPassword,
-    Pin,
 }
 
 impl FieldKind {
     fn max_len(self) -> usize {
         match self {
             Self::WpaPassword => WPA_MAX,
-            Self::Pin => PIN_MAX,
         }
     }
 
@@ -29,7 +25,6 @@ impl FieldKind {
         match self {
             // Mật khẩu WPA là ASCII in được (0x20–0x7E); Windows từ chối ký tự khác.
             Self::WpaPassword => matches!(c, ' '..='~'),
-            Self::Pin => c.is_ascii_digit(),
         }
     }
 }
@@ -139,7 +134,6 @@ impl TextField {
         let n = self.buf.len();
         match self.kind {
             FieldKind::WpaPassword => (WPA_MIN..=WPA_MAX).contains(&n),
-            FieldKind::Pin => (1..=PIN_MAX).contains(&n),
         }
     }
 

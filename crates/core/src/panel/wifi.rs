@@ -1,10 +1,12 @@
 //! Bảng Wi-Fi: nút gạt radio, danh sách mạng (đang nối, đã lưu, rồi theo sóng). Bấm một mạng mở dải nút ngay dưới
 //! nó (Kết nối / Ngắt kết nối / Quên / Mở Cài đặt theo trạng thái); mạng mới có khoá mở ô mật khẩu; đang kết nối thì
 //! có [Huỷ]. Trạng thái và lỗi ngay trong bảng, hàng Settings.
+//! Lượt nối có hạn 20 s (Ruling C3); lỗi đếm ngược 3 s rồi tự tắt, trả dải nút / ô mật khẩu (Ruling C1, `notice`).
 //! Danh sách và kết quả nối đến từ lớp hệ thống (WLAN, chỉ khi bảng mở); model không biết gì về `windows`.
 
 use std::any::Any;
 
+use super::notice::{earliest, Deadline, Notice};
 use super::text_field::{FieldEvent, FieldKind, TextField};
 use super::widgets::{Button, Row, Tone};
 use super::{Action, PanelInput, PanelKind, PanelModel, WidgetId, WifiAuth};
@@ -35,6 +37,10 @@ pub const TAG_UPDATE: u32 = 0x0A01;
 pub const TAG_RADIO: u32 = 0x0A02;
 /// `TAG_WLAN`: thông báo thô của WLAN (kiểu của lớp hệ thống); lớp app đổi thành `WifiUpdate`, model không nhận.
 pub const TAG_WLAN: u32 = 0x0A03;
+/// `TAG_INTERNET`: `WifiUpdate::Internet` đọc ở luồng phụ (lúc mở, khi Windows báo mạng đổi, sau khi nối được).
+pub const TAG_INTERNET: u32 = 0x0A04;
+/// Hạn một lượt nối, tính từ lúc gửi lệnh nối (Ruling C3).
+pub const CONNECT_TIMEOUT_MS: u64 = 20_000;
 
 pub fn net_id(i: usize) -> WidgetId {
     WidgetId(NET_BASE + i as u32)
@@ -217,14 +223,25 @@ pub enum ConnectOutcome {
 
 /// `WLAN_REASON_CODE_MSMSEC_CONNECT_BASE` (0x48000) ..= `WLAN_REASON_CODE_MSMSEC_END` (0x4FFFF): lỗi bảo mật khi nối.
 const MSMSEC_CONNECT: std::ops::RangeInclusive<u32> = 0x48000..=0x4FFFF;
+/// `WLAN_REASON_CODE_PRE_SECURITY_FAILURE` (0x38004) ..= `WLAN_REASON_CODE_SECURITY_TIMEOUT` (0x38007): MSM thất bại ở
+/// pha bảo mật (trước / lúc bắt đầu / trong / hết giờ).
+const MSM_SECURITY: std::ops::RangeInclusive<u32> = 0x38004..=0x38007;
+/// Nhóm khoá / 4-way handshake (Ruling C5 — "chắc là khoá sai"): `KEY_SUCCESS_TIMEOUT` (0x48005, bắt tay không xong),
+/// `KEY_FORMAT` (0x48012), `PSK_MISMATCH_SUSPECTED` (0x48014, Windows tự kết luận; nhật ký 11004 của Bill).
+const KEY_FAILURES: [u32; 3] = [0x48005, 0x48012, 0x48014];
 
-/// Mã lý do của thông báo nối xong: 0 = nối được; dải bảo mật khi nối = sai mật khẩu; còn lại = lỗi kèm mã.
+/// Mã lý do của thông báo nối xong: 0 = nối được; nhóm khoá = sai mật khẩu; còn lại = lỗi kèm mã.
 pub fn classify_reason(code: u32) -> ConnectOutcome {
     match code {
         0 => ConnectOutcome::Connected,
-        c if MSMSEC_CONNECT.contains(&c) => ConnectOutcome::WrongPassword,
+        c if KEY_FAILURES.contains(&c) => ConnectOutcome::WrongPassword,
         c => ConnectOutcome::Failed(c),
     }
+}
+
+/// Mã thuộc pha xác thực (dải MSMSEC khi nối, hoặc MSM thất bại ở pha bảo mật).
+pub fn auth_phase(code: u32) -> bool {
+    MSMSEC_CONNECT.contains(&code) || MSM_SECURITY.contains(&code)
 }
 
 /// Cập nhật cho model từ lớp hệ thống (`posted` với `TAG_UPDATE` / `TAG_RADIO`).
@@ -242,6 +259,12 @@ pub enum WifiUpdate {
     Started(Vec<u8>),
     /// Trạng thái giao diện Wi-Fi đọc lại sau một thông báo (lưới an toàn cho "Đang kết nối…").
     Link(LinkState),
+    /// Một lần thử của lượt nối tới SSID này hỏng ở pha bảo mật (thông báo MSM / `connection_attempt_fail`), kèm mã
+    /// lý do; Windows có thể còn thử tiếp (C4: ~18 s với khoá sai).
+    AuthFailed(Vec<u8>, u32),
+    /// Kết nối Wi-Fi có Internet không: `Some(true)` có, `Some(false)` đã nối mà không có (chỉ mạng cục bộ / bị chặn),
+    /// `None` = chưa biết / không nối.
+    Internet(Option<bool>),
 }
 
 /// Trạng thái giao diện Wi-Fi (`WlanQueryInterface(interface_state)`, cộng SSID khi đã nối).
@@ -288,6 +311,17 @@ struct Attempt {
     started: bool,
     /// Ngay trước đó vừa huỷ một lượt tới cùng SSID: thất bại tới trước `started` có thể là "đã huỷ" của lượt cũ.
     after_cancel: bool,
+    /// Đã thấy một lần thử hỏng ở pha xác thực (`AuthFailed`).
+    auth_failed: bool,
+    /// Hạn của lượt (Ruling C3), gắn mốc ở lần `arm` đầu sau khi gửi lệnh nối.
+    timeout: Deadline,
+}
+
+/// Lỗi đang đếm ngược dưới một mạng (khoá = SSID); hết giờ (hoặc người dùng thao tác) thì dải nút hiện lại, mạng mới
+/// có khoá thì ô mật khẩu mở lại (`reopen_entry`).
+struct WifiError {
+    notice: Notice<Vec<u8>>,
+    reopen_entry: bool,
 }
 
 pub struct WifiModel {
@@ -308,8 +342,10 @@ pub struct WifiModel {
     out: Vec<Action>,
     field: TextField,
     reveal: bool,
-    /// Lỗi hiện dưới mạng: (SSID, chữ).
-    error: Option<(Vec<u8>, &'static str)>,
+    /// Lỗi hiện dưới mạng (đếm ngược); trong lúc đếm, dải nút / ô mật khẩu của mạng đó ẩn.
+    error: Option<WifiError>,
+    /// Mạng đang nối có Internet không (`WifiUpdate::Internet`).
+    internet: Option<bool>,
 }
 
 impl Default for WifiModel {
@@ -333,6 +369,34 @@ impl WifiModel {
             field: TextField::new(FieldKind::WpaPassword),
             reveal: false,
             error: None,
+            internet: None,
+        }
+    }
+
+    /// Mạng đang hiện lỗi.
+    fn error_on(&self, ssid: &[u8]) -> bool {
+        self.error.as_ref().is_some_and(|e| e.notice.key() == ssid)
+    }
+
+    /// Hiện lỗi dưới mạng `ssid` (hàng của nó mở, ô mật khẩu đóng tới khi lỗi tắt).
+    fn show_error(&mut self, ssid: Vec<u8>, text: &'static str, reopen_entry: bool) {
+        if self.entry.is_some() {
+            self.close_entry();
+        }
+        if self.find(&ssid).is_some() {
+            self.expanded = Some(ssid.clone());
+        }
+        self.error = Some(WifiError { notice: Notice::new(ssid, text), reopen_entry });
+    }
+
+    /// Lỗi tắt (hết đếm, hoặc người dùng thao tác): dải nút của mạng hiện lại; mạng mới có khoá thì mở lại ô mật
+    /// khẩu (rỗng) nếu mạng vẫn còn và không có lượt nối nào.
+    fn end_error(&mut self) {
+        let Some(e) = self.error.take() else { return };
+        let ssid = e.notice.key().clone();
+        if e.reopen_entry && self.connecting.is_none() && self.find(&ssid).is_some() {
+            self.expanded = Some(ssid.clone());
+            self.open_entry(ssid);
         }
     }
 
@@ -360,7 +424,7 @@ impl WifiModel {
         if self.expanded.as_ref().is_some_and(|s| self.find(s).is_none()) {
             self.expanded = None;
         }
-        if self.error.as_ref().is_some_and(|(s, _)| self.find(s).is_none()) {
+        if self.error.as_ref().is_some_and(|e| self.find(e.notice.key()).is_none()) {
             self.error = None;
         }
     }
@@ -381,11 +445,15 @@ impl WifiModel {
                         self.expanded = None;
                     }
                 }
-                if self.error.as_ref().is_some_and(|(s, _)| s == ssid) {
+                if self.error_on(ssid) {
                     self.error = None;
                 }
                 if self.entry.as_deref() == Some(ssid) {
                     self.close_entry();
+                }
+                // Mạng mới nối: Windows chưa biết có Internet không (vài giây) → "Đã kết nối" tới khi có tin.
+                if !self.find(ssid).is_some_and(|n| n.connected) {
+                    self.internet = None;
                 }
                 for n in &mut self.networks {
                     n.connected = n.ssid == ssid;
@@ -402,8 +470,20 @@ impl WifiModel {
         }
     }
 
-    /// Lượt nối đang chờ thất bại: báo lỗi dưới mạng, mở dải nút của nó (Kết nối / Quên); mạng mới có khoá thì mở
-    /// lại ô mật khẩu (profile vừa tạo đã bị lớp app xoá: mạng lại là "chưa lưu").
+    /// Chữ lỗi của lượt `a` (Ruling C5): chỉ mạng mới có khoá mới có thể là "Sai mật khẩu" — khi lý do thuộc nhóm
+    /// khoá hoặc lượt đã hỏng ở pha xác thực; mạng mới có khoá hỏng vì lý do khác / hết giờ: "kiểm tra mật khẩu".
+    /// Mạng đã lưu (khoá từng dùng được) và mạng mở: "Không kết nối được".
+    fn failure_text(a: &Attempt, o: ConnectOutcome) -> &'static str {
+        match a.kind {
+            AttemptKind::NewSecured if o == ConnectOutcome::WrongPassword || a.auth_failed => "Sai mật khẩu",
+            AttemptKind::NewSecured => "Không kết nối được — kiểm tra mật khẩu",
+            AttemptKind::Saved | AttemptKind::NewOpen => "Không kết nối được",
+        }
+    }
+
+    /// Lượt nối đang chờ thất bại (Windows đã kết thúc nó): báo lỗi đếm ngược dưới mạng; hết đếm thì dải nút (Kết nối
+    /// / Quên) hiện lại, mạng mới có khoá thì ô mật khẩu mở lại (profile vừa tạo đã bị lớp app xoá: mạng lại là
+    /// "chưa lưu").
     fn fail(&mut self, o: ConnectOutcome) {
         let Some(a) = self.connecting.take() else { return };
         if a.kind != AttemptKind::Saved {
@@ -411,20 +491,34 @@ impl WifiModel {
             // (thông báo lỗi có thể không mang SSID).
             self.out.push(Action::WifiDropCreated { ssid: a.ssid.clone() });
         }
-        let wrong = o == ConnectOutcome::WrongPassword;
-        let text = match (a.kind, wrong) {
-            (AttemptKind::NewSecured, true) => "Sai mật khẩu",
-            (AttemptKind::NewSecured, false) => "Không kết nối được — kiểm tra mật khẩu",
-            (AttemptKind::Saved, true) => "Sai mật khẩu — bấm Quên để nhập lại",
-            _ => "Không kết nối được",
-        };
-        self.error = Some((a.ssid.clone(), text));
-        if self.find(&a.ssid).is_none() {
+        let text = Self::failure_text(&a, o);
+        self.show_error(a.ssid, text, a.kind == AttemptKind::NewSecured);
+    }
+
+    /// Bảng tự dừng lượt nối Windows còn đang thử (hết giờ, hoặc khoá sai chắc chắn): như Huỷ (ngắt + xoá profile
+    /// vừa tạo: `WifiCancel`; kết quả muộn của lượt bị bỏ), rồi báo lỗi như `fail`.
+    fn stop(&mut self, o: ConnectOutcome) {
+        let Some(a) = self.connecting.take() else { return };
+        self.cancelled = Some(a.ssid.clone());
+        self.out.push(Action::WifiCancel { ssid: a.ssid.clone() });
+        let text = Self::failure_text(&a, o);
+        self.show_error(a.ssid, text, a.kind == AttemptKind::NewSecured);
+    }
+
+    /// Một lần thử của lượt đang chờ hỏng ở pha xác thực (C4). Chỉ tính khi lượt đã bắt đầu và đúng SSID. Mạng mới có
+    /// khoá mà lý do thuộc nhóm khoá: dừng ngay ("Sai mật khẩu") thay vì chờ Windows thử ~18 s. Mạng đã lưu: chỉ ghi
+    /// nhận, chờ kết quả / hết giờ (khoá từng dùng được, không kết luận theo một lần thử).
+    fn auth_failed(&mut self, ssid: &[u8], reason: u32) {
+        if !auth_phase(reason) {
             return;
         }
-        self.expanded = Some(a.ssid.clone());
-        if a.kind == AttemptKind::NewSecured {
-            self.open_entry(a.ssid);
+        let Some(a) = self.connecting.as_mut() else { return };
+        if !a.started || !(a.ssid == ssid || ssid.is_empty()) {
+            return;
+        }
+        a.auth_failed = true;
+        if a.kind == AttemptKind::NewSecured && classify_reason(reason) == ConnectOutcome::WrongPassword {
+            self.stop(ConnectOutcome::WrongPassword);
         }
     }
 
@@ -450,6 +544,7 @@ impl WifiModel {
     }
 
     pub fn disconnected(&mut self) {
+        self.internet = None;
         for n in &mut self.networks {
             n.connected = false;
         }
@@ -539,7 +634,8 @@ impl WifiModel {
     fn begin(&mut self, ssid: Vec<u8>, kind: AttemptKind) {
         self.error = None;
         let after_cancel = self.cancelled.as_ref() == Some(&ssid);
-        self.connecting = Some(Attempt { ssid, kind, started: false, after_cancel });
+        let timeout = Deadline::after(CONNECT_TIMEOUT_MS);
+        self.connecting = Some(Attempt { ssid, kind, started: false, after_cancel, auth_failed: false, timeout });
     }
 
     /// "Kết nối" trong dải nút: đã lưu → nối bằng profile; mở → nối thẳng; có khoá chưa lưu → mở ô mật khẩu.
@@ -582,7 +678,7 @@ impl WifiModel {
         let Some(n) = self.networks.iter_mut().find(|n| n.ssid == ssid) else { return Vec::new() };
         let Some(profile) = n.profile.take() else { return Vec::new() };
         n.connected = false;
-        if self.error.as_ref().is_some_and(|(s, _)| *s == ssid) {
+        if self.error_on(&ssid) {
             self.error = None;
         }
         vec![Action::WifiForget { profile }]
@@ -646,6 +742,8 @@ impl WifiModel {
             WifiUpdate::RequestFailed(_) => self.fail(ConnectOutcome::Failed(0)),
             WifiUpdate::Started(ssid) => self.started(&ssid),
             WifiUpdate::Link(l) => self.link(l),
+            WifiUpdate::AuthFailed(ssid, reason) => self.auth_failed(&ssid, reason),
+            WifiUpdate::Internet(v) => self.internet = v,
         }
         std::mem::take(&mut self.out)
     }
@@ -666,11 +764,14 @@ impl WifiModel {
             rows.push(Row::Status { text: text.to_owned(), tone });
             return;
         }
-        // Dưới mỗi mạng: ô mật khẩu (nếu mở), rồi "Đang kết nối…" + [Huỷ] khi đang nối nó; không thì lỗi (nếu có)
-        // và dải nút (nếu hàng đang mở và không có ô mật khẩu — ô có nút "Kết nối" riêng).
+        // Dưới mỗi mạng: ô mật khẩu (nếu mở), rồi "Đang kết nối…" + [Huỷ] khi đang nối nó; không thì lỗi đang đếm
+        // (thay dải nút), hoặc dải nút (nếu hàng đang mở và không có ô mật khẩu — ô có nút "Kết nối" riêng).
         for (i, n) in self.networks.iter().enumerate() {
             let subtitle = if n.connected {
-                Some("Đã kết nối".to_owned())
+                Some(match self.internet {
+                    Some(false) => "Đã kết nối · Không có Internet".to_owned(),
+                    _ => "Đã kết nối".to_owned(),
+                })
             } else if n.profile.is_none() && matches!(n.auth, WifiAuth::Enterprise | WifiAuth::Other) {
                 Some("Kết nối trong Cài đặt".to_owned())
             } else {
@@ -701,8 +802,9 @@ impl WifiModel {
                 Self::busy_rows(rows);
                 continue;
             }
-            if let Some((_, text)) = self.error.as_ref().filter(|(s, _)| *s == n.ssid) {
-                rows.push(Row::Status { text: (*text).to_owned(), tone: Tone::Error });
+            if let Some(e) = self.error.as_ref().filter(|e| *e.notice.key() == n.ssid) {
+                rows.push(Row::Status { text: e.notice.label(), tone: Tone::Error });
+                continue;
             }
             if expanded && !entry {
                 rows.push(Row::Actions(self.strip_for(n)));
@@ -753,6 +855,15 @@ impl PanelModel for WifiModel {
                 _ => Vec::new(),
             };
         }
+        // Thao tác mới của người dùng tắt lỗi ngay (Ruling C1): dải nút / ô mật khẩu của mạng đó trở lại. Bấm chính
+        // hàng đang lỗi chỉ tắt lỗi (không đóng hàng).
+        if let Some(ssid) = self.error.as_ref().map(|e| e.notice.key().clone()) {
+            self.end_error();
+            let row = self.networks.iter().position(|n| n.ssid == ssid);
+            if matches!(i, PanelInput::Click(id) if row.is_some_and(|r| id == net_id(r))) {
+                return Vec::new();
+            }
+        }
         match i {
             PanelInput::Click(SETTINGS) => vec![Action::OpenSettings(SETTINGS_URI)],
             PanelInput::Click(TOGGLE) => self.toggle_radio(),
@@ -798,8 +909,38 @@ impl PanelModel for WifiModel {
         self.entry.is_some()
     }
 
+    /// Gắn mốc cho hạn lượt nối (lúc gửi lệnh nối) và đếm ngược lỗi.
+    fn arm(&mut self, now: u64) {
+        if let Some(a) = self.connecting.as_mut() {
+            a.timeout.arm(now);
+        }
+        if let Some(e) = self.error.as_mut() {
+            e.notice.arm(now);
+        }
+    }
+
+    fn deadline(&self) -> Option<u64> {
+        earliest(
+            self.connecting.as_ref().and_then(|a| a.timeout.at()),
+            self.error.as_ref().and_then(|e| e.notice.deadline()),
+        )
+    }
+
+    /// Hết hạn lượt nối (Ruling C3): dừng như Huỷ và báo lỗi. Đếm ngược lỗi; hết đếm thì trả dải nút / ô mật khẩu.
+    fn tick(&mut self, now: u64) -> Vec<Action> {
+        self.out.clear();
+        if self.error.as_mut().is_some_and(|e| !e.notice.tick(now)) {
+            self.end_error();
+        }
+        if self.connecting.as_ref().is_some_and(|a| a.timeout.passed(now)) {
+            crate::log::line("wifi_connect_timeout");
+            self.stop(ConnectOutcome::Failed(0));
+        }
+        std::mem::take(&mut self.out)
+    }
+
     fn posted(&mut self, tag: u32, payload: Box<dyn Any + Send>) -> Vec<Action> {
-        if tag != TAG_UPDATE && tag != TAG_RADIO {
+        if tag != TAG_UPDATE && tag != TAG_RADIO && tag != TAG_INTERNET {
             return Vec::new();
         }
         match payload.downcast::<WifiUpdate>() {
