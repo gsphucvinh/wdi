@@ -151,13 +151,50 @@ fn click_multi_activates_mru() {
 fn unknown_wid_events_ignored() {
     let mut l = AppList::new();
     l.apply(WinEvent::Seed(vec![win(2, "b", "B"), win(1, "a", "A")]));
+    l.apply(WinEvent::Activated(Some(1)));
+    l.apply(WinEvent::Flash(2));
     let before = l.apps();
+    let before_windows = l.windows();
+    assert!(before[0].active);
     l.apply(WinEvent::Destroyed(99));
     l.apply(WinEvent::Renamed(99, "x".into()));
-    l.apply(WinEvent::Activated(Some(99)));
     l.apply(WinEvent::Flash(99));
     l.apply(WinEvent::Minimized(99, true));
+    l.apply(WinEvent::Created(win(1, "z", "dup")));
     assert_eq!(l.apps(), before);
+    assert_eq!(l.windows(), before_windows);
+}
+
+#[test]
+fn activated_unknown_clears_active() {
+    let mut l = AppList::new();
+    l.apply(WinEvent::Seed(vec![win(3, "b", "B"), win(2, "a", "A2"), win(1, "a", "A1")]));
+    l.apply(WinEvent::Activated(Some(1)));
+    l.apply(WinEvent::Flash(3));
+    let windows_before = l.windows();
+    assert!(l.apps()[0].active);
+    l.apply(WinEvent::Activated(Some(99)));
+    let apps = l.apps();
+    assert!(apps.iter().all(|a| !a.active));
+    // MRU and flashing untouched.
+    assert_eq!(l.windows(), windows_before);
+    assert_eq!(wids(&l, "a"), vec![1, 2]);
+    assert!(apps[1].flashing);
+}
+
+#[test]
+fn windows_returns_mru_first() {
+    let mut l = AppList::new();
+    l.apply(WinEvent::Seed(vec![win(3, "c", "C"), win(2, "b", "B"), win(1, "a", "A")]));
+    let order = |l: &AppList| l.windows().into_iter().map(|w| w.0).collect::<Vec<_>>();
+    assert_eq!(order(&l), vec![3, 2, 1]);
+    l.apply(WinEvent::Activated(Some(1)));
+    assert_eq!(order(&l), vec![1, 3, 2]);
+    l.apply(WinEvent::Created(win(4, "d", "D")));
+    assert_eq!(order(&l), vec![1, 3, 2, 4]);
+    l.apply(WinEvent::Activated(Some(4)));
+    assert_eq!(order(&l), vec![4, 1, 3, 2]);
+    assert_eq!(l.windows()[0], (4, "D".to_string(), "D".to_string()));
 }
 
 #[test]

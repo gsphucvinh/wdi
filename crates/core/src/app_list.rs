@@ -2,7 +2,8 @@
 //!
 //! Apps keep a fixed place ordered by their oldest live window (open sequence
 //! number); windows inside an app are ordered most recently used first.
-//! Events naming an unknown window are ignored.
+//! Events naming an unknown window are ignored, except `Activated`, which
+//! then clears the active app (foreground left the listed windows).
 
 /// Window handle as a number (HWND).
 pub type Wid = isize;
@@ -59,6 +60,11 @@ struct Win {
     mru: u64,
     minimized: bool,
     flashing: bool,
+}
+
+/// Most recently activated first; never-activated ties broken by newer open first.
+fn mru_first(x: &Win, y: &Win) -> std::cmp::Ordering {
+    y.mru.cmp(&x.mru).then(y.seq.cmp(&x.seq))
 }
 
 #[derive(Debug, Default)]
@@ -137,7 +143,9 @@ impl AppList {
             }
             WinEvent::Activated(None) => self.active = None,
             WinEvent::Activated(Some(wid)) => {
+                // Foreground moved to a window outside the list: no app is active.
                 let Some(app) = self.app_of(wid).map(str::to_owned) else {
+                    self.active = None;
                     return;
                 };
                 self.tick += 1;
@@ -191,7 +199,7 @@ impl AppList {
         }
         out.into_iter()
             .map(|(mut a, mut ws)| {
-                ws.sort_by(|x, y| y.mru.cmp(&x.mru).then(y.seq.cmp(&x.seq)));
+                ws.sort_by(|x, y| mru_first(x, y));
                 a.windows = ws
                     .into_iter()
                     .map(|w| WinView {
@@ -219,7 +227,7 @@ impl AppList {
     /// Every window as (wid, title, app_name), most recently used first (for search).
     pub fn windows(&self) -> Vec<(Wid, String, String)> {
         let mut ws: Vec<&Win> = self.wins.iter().collect();
-        ws.sort_by(|x, y| y.mru.cmp(&x.mru).then(y.seq.cmp(&x.seq)));
+        ws.sort_by(|x, y| mru_first(x, y));
         ws.into_iter()
             .map(|w| (w.info.wid, w.info.title.clone(), w.info.app_name.clone()))
             .collect()
