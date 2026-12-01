@@ -1,14 +1,14 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-01 16:36
+Updated: 2026-12-01 23:20
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-Nhánh `feat/system-panels` (chưa merge vào `main`), commit cuối 243f4af: Task 1–8 bảng hệ thống và overlay O1–O6 xong, đã qua soát, Bill thử tay ổn.
-Bảng âm lượng chạy thật (kéo, tắt tiếng, đổi loa, cuộn trên icon); cuộn trên thanh trượt (243f4af) đã soát nhưng chưa thử tay — gom vào đợt thử chung.
-Icon Wi-Fi, pin vẫn mở bảng tạm "Đang làm"; icon Bluetooth chưa hiện (Task 14).
+Nhánh `feat/system-panels` (chưa merge vào `main`), commit cuối a0ec275: Task 1–14 xong và đã qua soát; bảng âm lượng, pin, Wi-Fi, Bluetooth chạy thật.
+Đã qua 3 vòng sửa theo thử tay của Bill; vòng 3 (Wi-Fi timeout 20 s, lỗi đếm ngược 3 s, "Không có Internet", bỏ Thêm thiết bị BT) đã soát, CHƯA thử tay.
+Bluetooth Kết nối / Ngắt kết nối / Quên thiết bị Bill đã thử ổn.
 
 ## Decisions
 - Làm và kiểm chứng trên Windows 10 (máy này) trước; Windows 11 làm sau, khi có máy/VM
@@ -33,12 +33,18 @@ Icon Wi-Fi, pin vẫn mở bảng tạm "Đang làm"; icon Bluetooth chưa hiệ
 - Task 9–14 làm liền một mạch, Bill thử tay một lần ở cuối (gom điểm thử của mọi task, kể cả Task 8 điểm 14–18)
 - Cuộn chuột trên hàng thanh trượt (rãnh, núm, icon đầu hàng) đổi giá trị thanh trượt; chỗ khác trong bảng thì cuộn bảng
 - Khi build gặp chỗ thiết kế không trả lời mà câu trả lời đổi thứ được build: dừng và hỏi Bill
+- Timer một lần được phép khi có việc (đang kết nối, lỗi đang đếm); lúc nghỉ 0 timer
+- Bấm hàng mạng/thiết bị mở dải nút (Wi-Fi: Kết nối/Ngắt kết nối/Quên/Huỷ; BT: Kết nối/Ngắt kết nối/Quên thiết bị); lỗi tự tắt sau đếm ngược 3 s
+- Bluetooth không tự ghép đôi thiết bị mới: nút "Cài đặt Bluetooth" mở Settings (not tìm/ghép đôi trong island)
+- Nối/ngắt tai nghe BT: KS ONESHOT_RECONNECT/DISCONNECT trên mọi filter âm thanh cùng ContainerId (A2DP + HFP cùng lúc)
+- Ô nhập của island lấy phím vật lý qua hook bàn phím khi có focus (vượt EVKey Telex)
+- Song song: mỗi agent viết code một worktree riêng (`isolation: worktree`), controller gộp vào `feat/system-panels`
 - Dùng cá nhân; chia sẻ bằng gói cài offline .exe (Inno Setup), không ký số
 
 ## Roadmap
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn kiểm tra tay 7–15 của Task 11, Shift+`, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn (O1–O6)
-3. [~] Giai đoạn 1a · Bảng hệ thống (15 task) — Task 1–8 xong; còn 9 pin, 10–11 Wi-Fi, 12–14 Bluetooth, 15 kiểm chứng
+3. [~] Giai đoạn 1a · Bảng hệ thống (15 task) — Task 1–14 xong; còn Bill thử tay vòng 3, Task 15 kiểm chứng, soát toàn nhánh
 4. [ ] Giai đoạn 1b · Khung dashboard module — cần một vòng thiết kế với Bill trước
 5. [ ] Giai đoạn 1c · Phần còn lại của MVP lõi (nhạc đang phát, timer, lịch…)
 6. [ ] Giai đoạn 2 · Thay taskbar
@@ -48,11 +54,10 @@ Icon Wi-Fi, pin vẫn mở bảng tạm "Đang làm"; icon Bluetooth chưa hiệ
 10. [ ] Giai đoạn 6 · Nâng cao và phát hành
 
 ## Next session
-1. Task 9 bảng pin (`task-9-brief.md`): implementer → soát → sửa; không mở app cho Bill thử giữa chừng
-2. Task 10 rồi 11 Wi-Fi (`task-10-brief.md`, `task-11-brief.md`), cùng quy trình
-3. Task 12 spike Bluetooth: đầu phiên nhắc Bill bật tai nghe Bluetooth sẵn (Ruling R4); rồi Task 13 (quyết M7: PIN BT bị từ chối focus thì mất hold) và 14
-4. Build release, mở island qua `explorer.exe`, đưa Bill một danh sách thử tay gộp (Task 8 điểm 14–18 + Task 9–14); sửa lỗi Bill báo
-5. Task 15, rồi soát toàn nhánh (Minor deferred trong sổ và `phase0-review.md`) và hỏi Bill merge
+1. Nhận kết quả Bill thử `manual-retest-round3.md` (13 điểm; điểm 13 xác nhận `wifi_auth_failed reason=0x48014` trong log); sửa lỗi Bill báo theo quy trình implementer → soát
+2. Hỏi Bill kết quả các điểm chưa thử của `manual-test-9-14.md` (pin 6–10, âm lượng 1–5, mục E) nếu chưa báo
+3. Task 15 (`task-15-brief.md`), rồi soát toàn nhánh trên model mạnh nhất (Minor deferred trong `progress.md` và `phase0-review.md`)
+4. Đo RAM/CPU nghỉ bằng `tools/perf/measure.ps1 -BaselineProcess explorer` (powrprof nạp sẵn, đọc BT mỗi lần giãn); rồi hỏi Bill merge vào `main`
 
 ## Open
 - Bill cần thử tay: đăng xuất Windows một lần khi WindyPill chạy; Shift+`, ` riêng, ` khi EVKey bật Telex; Alt+F4 thật khi ô nhập có focus, kéo thanh trượt thả ra ngoài island.
@@ -74,6 +79,7 @@ Icon Wi-Fi, pin vẫn mở bảng tạm "Đang làm"; icon Bluetooth chưa hiệ
 - Windows chỉ cho island lấy focus ở lần đầu mỗi lần chạy nếu không có click thật — liên quan ô mật khẩu Wi-Fi/PIN (Panels đã xử lý focus bị từ chối)
 
 ## Pointers
+- `.superpowers/sdd/2026-12-01-system-panels/manual-retest-round3.md` — danh sách thử tay đang chờ Bill; `fix-round3-brief.md`/`-report.md` — vòng sửa mới nhất
 - `.superpowers/sdd/2026-12-01-system-panels/progress.md` — sổ SDD chung (Task N và O<n>): mọi `Ruling:`, trạng thái, Minor deferred (git-ignored)
 - `.superpowers/sdd/2026-12-01-system-panels/task-<n>-brief.md`, `task-<n>-report.md`, `task-<n>-review.md` (và `o-<n>-…` cho overlay) — brief/báo cáo/soát; mục "Manual test points" cuối report
 - `apps/windypill/src/panels.rs` — bộ điều khiển bảng (generation trong tag, Reload(SysPanel), OpenFn giữ tài nguyên); mẫu cho bảng mới: `crates/core/src/panel/volume.rs` + `crates/platform/src/audio.rs`
