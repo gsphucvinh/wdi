@@ -1,14 +1,13 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-01 23:34
+Updated: 2026-12-01 23:58
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-Nhánh `feat/system-panels` (chưa merge vào `main`), commit code cuối e89200c: Task 1–14 + soát toàn nhánh + vòng sửa cuối xong; 337 test pass, release 0 cảnh báo.
-Bill đã thử tay `manual-test-final.md` (13 điểm, gồm perf và DPI) ngày 2026-12-01: ổn, không lỗi mới.
-Còn lại của Giai đoạn 1a chỉ là báo cáo kết quả và merge vào `main`.
+Giai đoạn 1a xong và đã merge vào `main` (44b65eb); báo cáo `docs/spike/system-panels-results.md`.
+Giai đoạn 1b trên nhánh `feat/dashboard-modules`: Bill đã duyệt hành vi, spec đã viết, chờ Bill đọc spec; chưa có plan, chưa có code.
 
 ## Decisions
 **Sản phẩm**
@@ -26,6 +25,7 @@ Còn lại của Giai đoạn 1a chỉ là báo cáo kết quả và merge vào 
 - Bluetooth không ghép đôi trong island: nút "Cài đặt Bluetooth" mở Settings; nối/ngắt tai nghe = KS ONESHOT trên mọi filter âm thanh cùng ContainerId (A2DP + HFP cùng lúc)
 - Ô nhập của island lấy phím vật lý qua hook bàn phím khi có focus (vượt EVKey Telex)
 - Taskbar: giữ Explorer, chỉ ẩn taskbar, trạng thái gốc lưu `HKCU\Software\WindyPill`, khôi phục khi thoát/crash/đăng xuất, `--restore` để cứu; WindyPill tự làm khay + danh sách cửa sổ (not thay shell)
+- Dashboard (1b): mở bằng bấm thân viên thuốc hoặc Alt+Space; ô tìm chỉ lọc ô + lệnh module (tìm app/file/web để Giai đoạn 4); tuỳ biến bằng menu chuột phải ô + ô "+" (not kéo thả: để sau); chọn ô trái/phải lúc nghỉ để 1c
 - Thay hẳn PowerToys, giữ phím tắt quen; dashboard module cần vòng thiết kế với Bill; dùng cá nhân, gói cài offline Inno Setup, không ký số
 
 **Cách làm và tiết kiệm token** (Bill yêu cầu 2026-12-01; token đốt chủ yếu do context × số lượt, không do tool thừa)
@@ -42,8 +42,8 @@ Còn lại của Giai đoạn 1a chỉ là báo cáo kết quả và merge vào 
 ## Roadmap
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn kiểm tra tay 7–15 của Task 11, Shift+`, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn (O1–O6)
-3. [~] Giai đoạn 1a · Bảng hệ thống (15 task) — code và thử tay cuối xong; còn báo cáo Task 15 và merge
-4. [ ] Giai đoạn 1b · Khung dashboard module — cần một vòng thiết kế với Bill trước
+3. [x] Giai đoạn 1a · Bảng hệ thống
+4. [~] Giai đoạn 1b · Khung dashboard module — spec chờ Bill đọc; còn plan, build (SDD), thử tay, merge
 5. [ ] Giai đoạn 1c · Phần còn lại của MVP lõi (nhạc đang phát, timer, lịch…)
 6. [ ] Giai đoạn 2 · Thay taskbar
 7. [ ] Giai đoạn 3 · Tiện ích Windows (thông báo, chụp/quay, ghi âm, OCR…)
@@ -52,10 +52,9 @@ Còn lại của Giai đoạn 1a chỉ là báo cáo kết quả và merge vào 
 10. [ ] Giai đoạn 6 · Nâng cao và phát hành
 
 ## Next session
-1. Viết `docs/spike/system-panels-results.md` (Bill thử tay 13 điểm pass; hỏi Bill số đo perf điểm 7 nếu muốn ghi số; Ruling quan trọng từ `progress.md`; Minor còn mở từ `final-review.md`), commit `docs: system panels verification results`
-2. Hỏi Bill merge `feat/system-panels` vào `main` (đề xuất merge --no-ff), merge xong tạo nhánh mới cho Giai đoạn 1b
-3. Mở vòng thiết kế Giai đoạn 1b (khung dashboard module) với Bill: đọc phần Giai đoạn 1b trong `WDI — Overall Plan.md`, đưa đoạn hành vi + câu hỏi cho Bill duyệt trước khi viết spec
-4. Spec duyệt xong: viết `docs/superpowers/specs/<ngày>-dashboard-modules-design.md` rồi plan, chạy SDD như Giai đoạn 1a
+1. Nhận ý kiến Bill về `docs/superpowers/specs/2026-12-01-dashboard-modules-design.md`; sửa spec nếu cần, commit
+2. Viết plan `docs/superpowers/plans/<ngày>-dashboard-modules.md` (skill writing-plans): task nhỏ, mỗi task ghi file:line và mẫu theo (`crates/core/src/panel/volume.rs`, `apps/windypill/src/panels.rs`)
+3. Chạy SDD trong `.superpowers/sdd/<ngày>-dashboard-modules/` theo các quy tắc tiết kiệm token ở Decisions; gom thử tay cuối ≤ 15 điểm cho Bill
 
 ## Open
 - Khay thiếu app không đăng ký lại khi nhận TaskbarCreated (NVDisplay.Container, PowerToys.Awake…); đề xuất đọc toolbar khay của Explorer lúc khởi động — chờ Bill duyệt.
@@ -77,7 +76,8 @@ Còn lại của Giai đoạn 1a chỉ là báo cáo kết quả và merge vào 
 ## Pointers
 - `.superpowers/sdd/2026-12-01-system-panels/` (git-ignored): `progress.md` sổ chung (mọi `Ruling:`, Minor deferred); `task-<n>-brief/report/review.md`; `final-review.md` soát toàn nhánh (bảng triage Minor); `final-fix-report.md`; `manual-test-final.md` (Bill đã pass)
 - `apps/windypill/src/panels.rs` — bộ điều khiển bảng; mẫu bảng mới: `crates/core/src/panel/volume.rs` + `crates/platform/src/audio.rs`; lỗi tự tắt: `crates/core/src/panel/notice.rs`
-- `docs/superpowers/plans/2026-12-01-system-panels.md` — kế hoạch 15 task; spec `docs/superpowers/specs/2026-12-01-system-panels-design.md`
+- `docs/superpowers/specs/2026-12-01-dashboard-modules-design.md` — spec Giai đoạn 1b
+- `docs/superpowers/plans/2026-12-01-system-panels.md` — kế hoạch 1a (mẫu cho plan 1b); `docs/spike/system-panels-results.md` — kết quả 1a, Minor còn mở
 - `.superpowers/sdd/2026-12-01-system-panels/phase0-review.md` — Minor Giai đoạn 0; `docs/spike/phase0-results.md` — báo cáo Cổng A
 - `WDI — Overall Plan.md` (gốc repo, chưa commit) — kế hoạch tổng; bản gốc https://claude.ai/artifact/LMBUP8b41M1w2DgpveyoiJ
 - `tools/perf/measure.ps1` — đo RAM/CPU; `crates/platform/examples/bt_spike.rs` — thử nối/ngắt BT
