@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 
 use log::log_line;
 use monitor::{primary_monitor, primary_work_area};
-use panels::{system_opener, trim_working_set, Panels, Reload, SysPanel};
+use panels::{system_opener, trim_working_set, Panels, Reload, SysPanel, VolumeKeep};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -273,24 +273,52 @@ impl App {
     /// Con lăn trên icon âm lượng: ±2% mỗi nấc; lăn lên khi đang tắt tiếng thì bật tiếng (như kéo thanh trượt).
     /// Đọc mức thật (không theo dõi khi bảng đóng: phím âm lượng có thể đã đổi nó).
     fn wheel_volume(&mut self, delta: i16) {
-        let Some((level, mut muted)) = audio::master() else { return };
-        let next = wheel_level(level, delta);
+        let Some((level, mut muted)) = self.read_master() else { return };
+        let mut next = wheel_level(level, delta);
         if muted && delta > 0 {
-            match audio::set_mute(false) {
+            match self.write_mute(false) {
                 Ok(()) => muted = false,
                 Err(e) => log_line(&format!("volume_unmute_failed {e}")),
             }
         }
         if next != level {
-            if let Err(e) = audio::set_master(next) {
+            if let Err(e) = self.write_master(next) {
                 log_line(&format!("volume_set_failed {e}"));
-                return;
+                // Mức giữ nguyên, nhưng bật tiếng (nếu vừa thành công) vẫn phải hiện.
+                next = level;
             }
         }
         self.set_volume_icon(next, muted);
         // Lệnh của chính mình không qua callback theo dõi: đưa thẳng cho bảng âm lượng nếu đang mở.
         if self.panels.open_kind() == Some(PanelKind::Volume) {
-            self.panels.posted(volume::TAG_MASTER, Box::new((next, muted)), &mut self.island);
+            let tag = self.panels.tag(volume::TAG_MASTER);
+            self.panels.posted(tag, Box::new((next, muted)), &mut self.island);
+        }
+    }
+
+    /// Endpoint đã giữ của bảng âm lượng đang mở (không dựng lại chuỗi COM mỗi lần kéo).
+    fn volume_watch(&self) -> Option<&audio::VolumeWatch> {
+        self.panels.keep::<VolumeKeep>().and_then(|k| k.level.as_ref())
+    }
+
+    fn read_master(&self) -> Option<(f32, bool)> {
+        match self.volume_watch() {
+            Some(w) => w.master(),
+            None => audio::master(),
+        }
+    }
+
+    fn write_master(&self, level: f32) -> windows::core::Result<()> {
+        match self.volume_watch() {
+            Some(w) => w.set_master(level),
+            None => audio::set_master(level),
+        }
+    }
+
+    fn write_mute(&self, muted: bool) -> windows::core::Result<()> {
+        match self.volume_watch() {
+            Some(w) => w.set_mute(muted),
+            None => audio::set_mute(muted),
         }
     }
 
@@ -411,14 +439,14 @@ impl App {
                     let _ = save_appearance(&self.look);
                     self.island.set_appearance(&self.look);
                 }
-                Action::SetVolume(level) => match audio::set_master(level) {
+                Action::SetVolume(level) => match self.write_master(level) {
                     Ok(()) => {
                         let muted = self.volume.is_some_and(|(_, m)| m);
                         self.set_volume_icon(level, muted);
                     }
                     Err(e) => log_line(&format!("volume_set_failed {e}")),
                 },
-                Action::SetMute(muted) => match audio::set_mute(muted) {
+                Action::SetMute(muted) => match self.write_mute(muted) {
                     Ok(()) => {
                         let level = self.volume.map_or(0.0, |(l, _)| l);
                         self.set_volume_icon(level, muted);
@@ -429,7 +457,9 @@ impl App {
                     // IPolicyConfig gọi dịch vụ âm thanh (có thể vài chục ms): luồng phụ. Thành công thì theo dõi
                     // thiết bị báo đổi loa → bảng tải lại; lỗi → model ẩn phần chọn loa.
                     log_line("volume_switch_output");
-                    run_in_background(self.island.hwnd().0 as isize, volume::TAG_SWITCH, move || {
+                    // Tag gắn thế hệ của model: kết quả muộn không tới bảng đã mở lại/tải lại.
+                    let tag = self.panels.tag(volume::TAG_SWITCH);
+                    run_in_background(self.island.hwnd().0 as isize, tag, move || {
                         audio::set_default_output(&id).map_err(|e| e.to_string())
                     });
                 }
@@ -530,7 +560,8 @@ impl App {
             Ev::Panel(i) => self.panels.input(i, &mut self.island),
             Ev::Posted(tag, payload) => {
                 // Phím âm lượng (callback theo dõi): icon theo luôn.
-                if tag == volume::TAG_MASTER {
+                // Chỉ kết quả của bảng đang mở (mức của loa cũ xếp trước Reload thì bỏ).
+                if tag & 0xFFFF == volume::TAG_MASTER && self.panels.is_current(tag) {
                     if let Some(&(level, muted)) = payload.downcast_ref::<(f32, bool)>() {
                         self.set_volume_icon(level, muted);
                     }
@@ -539,7 +570,7 @@ impl App {
                 self.panels.posted(tag, payload, &mut self.island);
                 // Loa mặc định đổi / cắm rút: icon theo loa mới.
                 if reload {
-                    if let Some((level, muted)) = audio::master() {
+                    if let Some((level, muted)) = self.read_master() {
                         self.set_volume_icon(level, muted);
                     }
                 }

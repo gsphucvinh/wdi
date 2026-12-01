@@ -46,10 +46,11 @@ fn sane(level: f32) -> f32 {
     }
 }
 
-/// Mức sau `delta` (đơn vị `WHEEL_DELTA` = 120 mỗi nấc) trên icon âm lượng: ±2% mỗi nấc, làm tròn 1%, kẹp 0..=1.
+/// Mức sau `delta` (đơn vị `WHEEL_DELTA` = 120 mỗi nấc) trên icon âm lượng: ±2% mỗi nấc, tỉ lệ với `delta`, kẹp 0..=1.
+/// Không làm tròn: touchpad / bánh xe quay tự do gửi delta nhỏ (8–40), làm tròn 1% sẽ nuốt mất chúng; mức thật lưu
+/// dạng số thực nên các bước nhỏ cộng dồn ngay trong hệ thống.
 pub fn wheel_level(level: f32, delta: i16) -> f32 {
-    let next = sane(level) + WHEEL_STEP * delta as f32 / 120.0;
-    sane((next * 100.0).round() / 100.0)
+    sane(sane(level) + WHEEL_STEP * delta as f32 / 120.0)
 }
 
 /// Chữ phần trăm của mức (vd. "62%").
@@ -74,18 +75,11 @@ impl VolumeModel {
         Self { master: None, outputs }
     }
 
-    pub fn master(&self) -> Option<(f32, bool)> {
-        self.master
-    }
 
     pub fn set_master(&mut self, level: f32, muted: bool) {
         self.master = Some((sane(level), muted));
     }
 
-    /// Loa mặc định vừa biến mất.
-    pub fn clear_master(&mut self) {
-        self.master = None;
-    }
 
     pub fn set_outputs(&mut self, v: Vec<OutputDevice>) {
         self.outputs = v;

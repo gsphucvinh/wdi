@@ -140,23 +140,44 @@ impl Opened {
     }
 }
 
-/// Dựng bảng của icon hệ thống (đọc trạng thái, đăng ký theo dõi). Gọi lúc mở và lúc tải lại (Reload).
-pub type OpenFn = Box<dyn FnMut(SysPanel) -> Opened>;
+/// Dựng bảng của icon hệ thống (đọc trạng thái, đăng ký theo dõi). Gọi lúc mở và lúc tải lại (`Reload`).
+/// Tham số thứ hai là thế hệ của model sắp dựng: mọi tag mà bảng này `post_to` phải qua `stamp(tag, gen)`, để kết
+/// quả muộn của một lần mở cũ không tới model mới.
+pub type OpenFn = Box<dyn FnMut(SysPanel, u32) -> Opened>;
 
-/// Payload post_to (tag bất kỳ): dựng lại bảng hệ thống đang mở (đọc lại trạng thái, đăng ký lại theo dõi),
+/// Gắn thế hệ `gen` (16 bit thấp) vào 16 bit cao của `tag`; tag gốc của bảng phải < 0x10000.
+pub fn stamp(tag: u32, gen: u32) -> u32 {
+    ((gen & 0xFFFF) << 16) | (tag & 0xFFFF)
+}
+
+/// (thế hệ, tag gốc).
+fn split(tag: u32) -> (u32, u32) {
+    (tag >> 16, tag & 0xFFFF)
+}
+
+/// Payload `post_to`: dựng lại bảng hệ thống `.0` nếu nó đang mở (đọc lại trạng thái, đăng ký lại theo dõi),
 /// vd. khi loa mặc định đổi hay thiết bị âm thanh được cắm/rút.
-pub struct Reload;
+pub struct Reload(pub SysPanel);
 
-/// Tag của Reload từ theo dõi thiết bị âm thanh.
+/// Tag (gốc) của `Reload` từ theo dõi thiết bị âm thanh.
 pub const TAG_AUDIO_DEVICES: u32 = 0x0803;
+
+/// Tài nguyên của bảng âm lượng đang mở: hai đăng ký theo dõi; `level` cũng giữ `IAudioEndpointVolume` của loa
+/// mặc định để kéo thanh trượt không dựng lại chuỗi COM mỗi lần chuột di.
+pub struct VolumeKeep {
+    pub level: Option<audio::VolumeWatch>,
+    /// Chỉ giữ để Drop huỷ đăng ký.
+    #[allow(dead_code)]
+    pub devices: Option<audio::DeviceWatch>,
+}
 
 fn placeholder(panel: SysPanel) -> Opened {
     Opened::model(Box::new(PlaceholderModel { panel }))
 }
 
 /// Bảng âm lượng: đọc mức + loa ra (Core Audio trong tiến trình, vài ms), đăng ký theo dõi mức (phím âm lượng)
-/// và thiết bị (cắm/rút, đổi loa) — callback chạy ở luồng hệ thống, chỉ post_to về island.
-fn open_volume(hwnd: isize) -> Opened {
+/// và thiết bị (cắm/rút, đổi loa) — callback chạy ở luồng hệ thống, chỉ `post_to` về island.
+fn open_volume(hwnd: isize, gen: u32) -> Opened {
     let t = std::time::Instant::now();
     // Không tạo được IPolicyConfig: ẩn phần chọn loa (đã ghi log một lần).
     let outputs = if audio::can_switch_output() { audio::outputs() } else { Vec::new() };
@@ -166,29 +187,31 @@ fn open_volume(hwnd: isize) -> Opened {
         Some((level, muted)) => VolumeModel::new(level, muted, outputs),
         None => VolumeModel::without_master(outputs),
     };
-    let level_watch = match master {
-        Some(_) => audio::watch_master(Box::new(move |level, muted| post_to(hwnd, volume::TAG_MASTER, (level, muted))))
+    let master_tag = stamp(volume::TAG_MASTER, gen);
+    let level = match master {
+        Some(_) => audio::watch_master(Box::new(move |level, muted| post_to(hwnd, master_tag, (level, muted))))
             .map_err(|e| log_line(&format!("volume_watch_failed {e}")))
             .ok(),
         None => None,
     };
-    let device_watch = audio::watch_devices(Box::new(move || post_to(hwnd, TAG_AUDIO_DEVICES, Reload)))
+    let devices_tag = stamp(TAG_AUDIO_DEVICES, gen);
+    let devices = audio::watch_devices(Box::new(move || post_to(hwnd, devices_tag, Reload(SysPanel::Volume))))
         .map_err(|e| log_line(&format!("audio_device_watch_failed {e}")))
         .ok();
     log_line(&format!(
-        "volume_open ms={} outputs={n} master={} watch={}/{}",
+        "volume_open gen={gen} ms={} outputs={n} master={} watch={}/{}",
         t.elapsed().as_millis(),
         master.is_some(),
-        level_watch.is_some(),
-        device_watch.is_some()
+        level.is_some(),
+        devices.is_some()
     ));
-    Opened { model: Box::new(model), keep: Some(Box::new((level_watch, device_watch))) }
+    Opened { model: Box::new(model), keep: Some(Box::new(VolumeKeep { level, devices })) }
 }
 
-/// Dựng bảng thật cho app (cửa sổ island hwnd nhận kết quả theo dõi).
+/// Dựng bảng thật cho app (cửa sổ island `hwnd` nhận kết quả theo dõi).
 pub fn system_opener(hwnd: isize) -> OpenFn {
-    Box::new(move |panel| match panel {
-        SysPanel::Volume => open_volume(hwnd),
+    Box::new(move |panel, gen| match panel {
+        SysPanel::Volume => open_volume(hwnd, gen),
         _ => placeholder(panel),
     })
 }
@@ -206,6 +229,8 @@ pub struct Panels {
     keep: Option<Box<dyn Any>>,
     /// Bảng hệ thống đang mở (để tải lại); `None` với bảng mở bằng `toggle_with`.
     sys: Option<SysPanel>,
+    /// Thế hệ của model đang mở (16 bit, tăng mỗi lần dựng model): kết quả gắn thế hệ khác bị bỏ.
+    gen: u32,
     open: OpenFn,
     open_uri: fn(&str),
     /// Bảng vừa đóng: trả RAM khi hiệu ứng đóng chạy xong (vòng lặp chính hỏi `take_trim_pending`).
@@ -220,11 +245,32 @@ impl Panels {
     }
 
     fn with(open: OpenFn, open_uri: fn(&str)) -> Self {
-        Self { model: None, keep: None, sys: None, open, open_uri, trim_pending: false, actions: Vec::new() }
+        Self { model: None, keep: None, sys: None, gen: 0, open, open_uri, trim_pending: false, actions: Vec::new() }
     }
 
     pub fn open_kind(&self) -> Option<PanelKind> {
         self.model.as_ref().map(|m| m.kind())
+    }
+
+    /// `tag` gốc gắn thế hệ của model đang mở (cho việc nền app chạy thay bảng, vd. đổi loa).
+    pub fn tag(&self, tag: u32) -> u32 {
+        stamp(tag, self.gen)
+    }
+
+    /// `tag` (đã gắn thế hệ) thuộc model đang mở.
+    pub fn is_current(&self, tag: u32) -> bool {
+        self.model.is_some() && split(tag).0 == self.gen
+    }
+
+    /// Tài nguyên của bảng đang mở, nếu đúng kiểu `T`.
+    pub fn keep<T: 'static>(&self) -> Option<&T> {
+        self.keep.as_ref().and_then(|k| k.downcast_ref::<T>())
+    }
+
+    /// Thế hệ cho model sắp dựng.
+    fn next_gen(&mut self) -> u32 {
+        self.gen = (self.gen + 1) & 0xFFFF;
+        self.gen
     }
 
     /// Lệnh đang chờ app làm (theo thứ tự phát).
@@ -240,7 +286,8 @@ impl Panels {
         }
         // Bảng cũ (và đăng ký theo dõi của nó) bỏ trước khi dựng bảng mới.
         self.drop_model();
-        let opened = (self.open)(panel);
+        let gen = self.next_gen();
+        let opened = (self.open)(panel, gen);
         self.show(opened, Some(panel), view);
     }
 
@@ -256,6 +303,7 @@ impl Panels {
             return;
         }
         self.drop_model();
+        self.next_gen();
         self.show(Opened::model(make()), None, view);
     }
 
@@ -292,15 +340,22 @@ impl Panels {
         self.run(actions, view);
     }
 
-    /// Kết quả việc nền (`run_in_background` / `post_to`) cho bảng đang mở: `Reload` dựng lại bảng hệ thống,
-    /// `WorkerPanicked` báo model việc hỏng, còn lại đưa model theo `tag`.
+    /// Kết quả việc nền (`run_in_background` / `post_to`) cho bảng đang mở, `tag` đã gắn thế hệ (`stamp`): thế hệ
+    /// khác (bảng đã đóng/mở lại/tải lại) bị bỏ. `Reload` dựng lại bảng hệ thống, `WorkerPanicked` báo model việc
+    /// hỏng, còn lại đưa model theo tag gốc.
     pub fn posted(&mut self, tag: u32, payload: Box<dyn Any + Send>, view: &mut impl PanelView) {
+        let (gen, tag) = split(tag);
         let Some(model) = self.model.as_mut() else {
-            log_line(&format!("panel_posted_dropped tag={tag} (no panel)"));
+            log_line(&format!("panel_posted_dropped tag={tag:#x} (no panel)"));
             return;
         };
-        if payload.is::<Reload>() {
-            self.reload(view);
+        if gen != self.gen {
+            log_line(&format!("panel_posted_stale tag={tag:#x} gen={gen} current={}", self.gen));
+            return;
+        }
+        if let Some(Reload(target)) = payload.downcast_ref::<Reload>() {
+            let target = *target;
+            self.reload(target, view);
             return;
         }
         let actions = if payload.is::<WorkerPanicked>() {
@@ -312,15 +367,16 @@ impl Panels {
         self.run(actions, view);
     }
 
-    /// Dựng lại bảng hệ thống đang mở tại chỗ (không đóng/mở lại hiệu ứng).
-    fn reload(&mut self, view: &mut impl PanelView) {
-        let Some(panel) = self.sys else { return };
-        if view.state() != PillState::Panel(panel.kind()) {
+    /// Dựng lại bảng hệ thống `panel` tại chỗ (không đóng/mở lại hiệu ứng), chỉ khi nó đúng là bảng đang mở.
+    fn reload(&mut self, panel: SysPanel, view: &mut impl PanelView) {
+        if self.sys != Some(panel) || view.state() != PillState::Panel(panel.kind()) {
+            log_line(&format!("panel_reload_skipped {panel:?} open={:?}", self.sys));
             return;
         }
         log_line(&format!("panel_reload {panel:?}"));
         self.drop_model();
-        let opened = (self.open)(panel);
+        let gen = self.next_gen();
+        let opened = (self.open)(panel, gen);
         view.set_panel_rows(opened.model.rows());
         self.model = Some(opened.model);
         self.keep = opened.keep;
@@ -513,11 +569,11 @@ mod tests {
     }
 
     fn panels() -> Panels {
-        Panels::with(Box::new(placeholder), record_uri)
+        Panels::with(Box::new(|p, _| placeholder(p)), record_uri)
     }
 
     fn hold_panels() -> Panels {
-        Panels::with(Box::new(|p| Opened::model(hold_model(p))), record_uri)
+        Panels::with(Box::new(|p, _| Opened::model(hold_model(p))), record_uri)
     }
 
     /// Model giả: click 9 bật/tắt ô nhập (focus + giữ mở), click 8 bật/tắt ghép đôi (giữ mở, không ô nhập).
@@ -774,7 +830,7 @@ mod tests {
     /// Panels với bảng âm lượng giả: mỗi lần dựng tăng `alive`, model đọc mức `level`.
     fn volume_panels(alive: Rc<Cell<i32>>, level: Rc<Cell<f32>>) -> Panels {
         Panels::with(
-            Box::new(move |panel| {
+            Box::new(move |panel, _gen| {
                 if panel != SysPanel::Volume {
                     return placeholder(panel);
                 }
@@ -839,7 +895,7 @@ mod tests {
         let (mut p, mut v) = (volume_panels(alive, level), FakeView::new());
         p.toggle(SysPanel::Volume, &mut v);
         v.take();
-        p.posted(TAG_MASTER, Box::new((0.8f32, false)), &mut v);
+        p.posted(p.tag(TAG_MASTER), Box::new((0.8f32, false)), &mut v);
         assert_eq!(slider_label(&p), "80%");
         assert_eq!(v.take(), vec![Call::Rows(6), Call::Focus(false), Call::Hold(false)]);
         assert!(p.take_actions().is_empty());
@@ -851,7 +907,7 @@ mod tests {
         let (mut p, mut v) = (volume_panels(alive, level), FakeView::new());
         p.toggle(SysPanel::Volume, &mut v);
         v.take();
-        p.posted(TAG_SWITCH, Box::new(WorkerPanicked), &mut v);
+        p.posted(p.tag(TAG_SWITCH), Box::new(WorkerPanicked), &mut v);
         // Đổi loa hỏng: phần chọn loa ẩn (Slider, Separator, Link).
         assert_eq!(v.take().first(), Some(&Call::Rows(3)));
     }
@@ -863,23 +919,101 @@ mod tests {
         p.toggle(SysPanel::Volume, &mut v);
         v.take();
         level.set(0.2);
-        p.posted(TAG_AUDIO_DEVICES, Box::new(Reload), &mut v);
+        p.posted(p.tag(TAG_AUDIO_DEVICES), Box::new(Reload(SysPanel::Volume)), &mut v);
         assert_eq!(alive.get(), 1, "old watch dropped, new one registered");
         assert_eq!(slider_label(&p), "20%");
         assert_eq!(v.take(), vec![Call::Rows(6), Call::Focus(false), Call::Hold(false)]);
         assert!(!p.take_trim_pending());
         // Bảng đã đóng trên island (báo đóng chưa tới): không dựng lại.
         v.state = PillState::Idle;
-        p.posted(TAG_AUDIO_DEVICES, Box::new(Reload), &mut v);
+        p.posted(p.tag(TAG_AUDIO_DEVICES), Box::new(Reload(SysPanel::Volume)), &mut v);
         assert!(v.take().is_empty());
         // Bảng Tuỳ chỉnh (không phải bảng hệ thống): Reload không làm gì.
         let mut v = FakeView::new();
         customize(&mut p, &mut v, Appearance::default());
         assert_eq!(alive.get(), 0);
         v.take();
-        p.posted(TAG_AUDIO_DEVICES, Box::new(Reload), &mut v);
+        p.posted(p.tag(TAG_AUDIO_DEVICES), Box::new(Reload(SysPanel::Volume)), &mut v);
         assert!(v.take().is_empty());
         assert_eq!(p.open_kind(), Some(PanelKind::Customize));
+    }
+
+    /// Bảng hệ thống đếm số lần dựng theo loại.
+    fn counting_panels(opens: Rc<RefCell<Vec<(SysPanel, u32)>>>) -> Panels {
+        Panels::with(
+            Box::new(move |panel, gen| {
+                opens.borrow_mut().push((panel, gen));
+                if panel == SysPanel::Volume {
+                    Opened::model(Box::new(VolumeModel::new(0.5, false, vec![
+                        OutputDevice { id: "a".into(), name: "Loa".into(), is_default: true },
+                        OutputDevice { id: "b".into(), name: "Tai nghe".into(), is_default: false },
+                    ])))
+                } else {
+                    placeholder(panel)
+                }
+            }),
+            record_uri,
+        )
+    }
+
+    #[test]
+    fn reload_for_volume_does_not_rebuild_network() {
+        let opens = Rc::new(RefCell::new(Vec::new()));
+        let (mut p, mut v) = (counting_panels(opens.clone()), FakeView::new());
+        p.toggle(SysPanel::Volume, &mut v);
+        // Theo dõi thiết bị của bảng âm lượng báo đổi; trước khi kết quả tới, người dùng bấm icon mạng.
+        let queued = p.tag(TAG_AUDIO_DEVICES);
+        p.toggle(SysPanel::Network, &mut v);
+        v.take();
+        p.posted(queued, Box::new(Reload(SysPanel::Volume)), &mut v);
+        assert!(v.take().is_empty());
+        assert_eq!(opens.borrow().len(), 2, "network not rebuilt: {:?}", opens.borrow());
+        // Kể cả khi thế hệ trùng (vd. tag gắn sau khi đổi bảng): đúng bảng mới dựng lại.
+        p.posted(p.tag(TAG_AUDIO_DEVICES), Box::new(Reload(SysPanel::Volume)), &mut v);
+        assert!(v.take().is_empty());
+        assert_eq!(opens.borrow().len(), 2);
+        assert_eq!(p.open_kind(), Some(PanelKind::Network));
+    }
+
+    fn item_count(p: &Panels) -> usize {
+        p.model.as_ref().unwrap().rows().iter().filter(|r| matches!(r, Row::Item { .. })).count()
+    }
+
+    #[test]
+    fn stale_results_do_not_reach_reopened_or_reloaded_model() {
+        let opens = Rc::new(RefCell::new(Vec::new()));
+        let (mut p, mut v) = (counting_panels(opens.clone()), FakeView::new());
+        p.toggle(SysPanel::Volume, &mut v);
+        let old_switch = p.tag(TAG_SWITCH);
+        let old_master = p.tag(TAG_MASTER);
+        // Đóng rồi mở lại trước khi lệnh đổi loa (chậm) trả lỗi.
+        p.toggle(SysPanel::Volume, &mut v);
+        p.toggle(SysPanel::Volume, &mut v);
+        v.take();
+        p.posted(old_switch, Box::new(Err::<(), String>("busy".into())), &mut v);
+        p.posted(old_switch, Box::new(WorkerPanicked), &mut v);
+        assert_eq!(item_count(&p), 2, "stale switch failure must not hide the outputs");
+        p.posted(old_master, Box::new((0.9f32, false)), &mut v);
+        assert_eq!(slider_label(&p), "50%");
+        assert!(v.take().is_empty());
+        assert!(!p.is_current(old_master));
+        // Tải lại cũng đổi thế hệ: mức của loa cũ xếp trước Reload bị bỏ.
+        let before_reload = p.tag(TAG_MASTER);
+        p.posted(p.tag(TAG_AUDIO_DEVICES), Box::new(Reload(SysPanel::Volume)), &mut v);
+        p.posted(before_reload, Box::new((0.9f32, false)), &mut v);
+        assert_eq!(slider_label(&p), "50%");
+        // Kết quả của thế hệ hiện tại vẫn tới.
+        p.posted(p.tag(TAG_MASTER), Box::new((0.9f32, false)), &mut v);
+        assert_eq!(slider_label(&p), "90%");
+        let gens: Vec<u32> = opens.borrow().iter().map(|o| o.1).collect();
+        assert_eq!(gens.len(), 3);
+        assert!(gens.windows(2).all(|w| w[0] != w[1]), "{gens:?}");
+    }
+
+    #[test]
+    fn stamp_round_trips() {
+        assert_eq!(split(stamp(TAG_SWITCH, 7)), (7, TAG_SWITCH));
+        assert_eq!(split(stamp(TAG_MASTER, 0x1_0005)), (5, TAG_MASTER));
     }
 
     #[test]

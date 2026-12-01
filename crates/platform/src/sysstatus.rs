@@ -1,4 +1,4 @@
-//! Trạng thái mạng, pin (âm lượng: udio) — đọc theo yêu cầu (lúc island giãn), không theo dõi nền.
+//! Trạng thái mạng, pin (âm lượng: `audio`) — đọc theo yêu cầu (lúc island giãn), không theo dõi nền.
 //! Và các thao tác mở flyout/cài đặt tương ứng của Windows.
 
 use windows::core::{w, PCWSTR};

@@ -116,8 +116,6 @@ fn no_device_shows_status_instead_of_slider() {
     // Loa quay lại (callback): thanh trượt hiện lại.
     m.set_master(0.25, false);
     assert!(matches!(&m.rows()[0], Row::Slider { label, .. } if label == "25%"));
-    m.clear_master();
-    assert!(matches!(&m.rows()[0], Row::Status { .. }));
 }
 
 #[test]
@@ -171,6 +169,19 @@ fn wheel_steps_two_percent_per_notch() {
     assert!((wheel_level(0.01, -120) - 0.0).abs() < 1e-6);
     // Touchpad: nửa nấc → 1%.
     assert!((wheel_level(0.5, 60) - 0.51).abs() < 1e-6);
+    // Delta nhỏ (touchpad, bánh xe quay tự do) không bị làm tròn mất: 4 × 30 = một nấc.
+    let mut level = 0.5;
+    for _ in 0..4 {
+        let next = wheel_level(level, 30);
+        assert!(next > level, "delta 30 must move the level");
+        level = next;
+    }
+    assert!((level - 0.52).abs() < 1e-5, "{level}");
+    let mut level = 0.5;
+    for _ in 0..3 {
+        level = wheel_level(level, -8);
+    }
+    assert!(level < 0.5);
     // Mức lạ từ hệ thống.
     assert_eq!(wheel_level(f32::NAN, 120), 0.02);
     assert_eq!(wheel_level(3.0, -120), 0.98);

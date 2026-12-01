@@ -74,21 +74,32 @@ fn endpoint_volume() -> Result<IAudioEndpointVolume> {
     }
 }
 
+fn read_master(vol: &IAudioEndpointVolume) -> Option<(f32, bool)> {
+    unsafe { Some((vol.GetMasterVolumeLevelScalar().ok()?, vol.GetMute().ok()?.as_bool())) }
+}
+
+fn write_master(vol: &IAudioEndpointVolume, level: f32) -> Result<()> {
+    // Cận hằng: `clamp` không panic; NaN xét trước.
+    let level = if level.is_nan() { 0.0 } else { level.clamp(0.0, 1.0) };
+    unsafe { vol.SetMasterVolumeLevelScalar(level, &OWN_CONTEXT) }
+}
+
+fn write_mute(vol: &IAudioEndpointVolume, m: bool) -> Result<()> {
+    unsafe { vol.SetMute(m, &OWN_CONTEXT) }
+}
+
 /// Mức âm lượng 0–1 và tắt tiếng của loa mặc định; `None` khi không có loa.
 pub fn master() -> Option<(f32, bool)> {
-    let vol = endpoint_volume().ok()?;
-    unsafe { Some((vol.GetMasterVolumeLevelScalar().ok()?, vol.GetMute().ok()?.as_bool())) }
+    read_master(&endpoint_volume().ok()?)
 }
 
 /// Đặt mức 0..=1 của loa mặc định (giá trị ngoài khoảng/NaN được kẹp).
 pub fn set_master(level: f32) -> Result<()> {
-    // Cận hằng: `clamp` không panic; NaN xét trước.
-    let level = if level.is_nan() { 0.0 } else { level.clamp(0.0, 1.0) };
-    unsafe { endpoint_volume()?.SetMasterVolumeLevelScalar(level, &OWN_CONTEXT) }
+    write_master(&endpoint_volume()?, level)
 }
 
 pub fn set_mute(m: bool) -> Result<()> {
-    unsafe { endpoint_volume()?.SetMute(m, &OWN_CONTEXT) }
+    write_mute(&endpoint_volume()?, m)
 }
 
 fn device_id(d: &IMMDevice) -> Option<String> {
@@ -200,6 +211,23 @@ pub struct VolumeWatch {
     cb: IAudioEndpointVolumeCallback,
 }
 
+/// Cùng các lệnh như `master`/`set_master`/`set_mute`, trên endpoint đã giữ (loa mặc định lúc đăng ký): không dựng
+/// lại enumerator + GetDefaultAudioEndpoint + Activate mỗi lần (kéo thanh trượt). Loa mặc định đổi → bảng tải lại
+/// và đăng ký lại trên loa mới.
+impl VolumeWatch {
+    pub fn master(&self) -> Option<(f32, bool)> {
+        read_master(&self.vol)
+    }
+
+    pub fn set_master(&self, level: f32) -> Result<()> {
+        write_master(&self.vol, level)
+    }
+
+    pub fn set_mute(&self, m: bool) -> Result<()> {
+        write_mute(&self.vol, m)
+    }
+}
+
 impl Drop for VolumeWatch {
     fn drop(&mut self) {
         if let Err(e) = unsafe { self.vol.UnregisterControlChangeNotify(&self.cb) } {
@@ -290,6 +318,8 @@ mod tests {
         // Đăng ký rồi huỷ (Drop) không lỗi khi có loa.
         if master().is_some() {
             let w = watch_master(Box::new(|_, _| {})).expect("watch_master");
+            // Endpoint giữ trong watch đọc cùng giá trị (chỉ đọc).
+            assert_eq!(w.master().map(|m| m.1), master().map(|m| m.1));
             drop(w);
         }
         let d = watch_devices(Box::new(|| {})).expect("watch_devices");
