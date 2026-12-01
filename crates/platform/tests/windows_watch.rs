@@ -5,7 +5,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, ShowWindow, SW_SHOWNOACTIVATE, WNDCLASSW,
     WS_EX_NOACTIVATE, WS_OVERLAPPEDWINDOW,
 };
-use windypill_platform::windows_watch::{enum_switchable, is_switchable, switch_flags, SwitchFlags};
+use windypill_platform::windows_watch::{enum_switchable, Announced, is_switchable, switch_flags, SwitchFlags};
 
 const NORMAL: SwitchFlags = SwitchFlags {
     visible: true,
@@ -83,4 +83,28 @@ fn prints_switchable_windows() {
         println!("{:#x} | {} | {} | {}", i.wid, i.app_name, i.app_key, i.title);
     }
     println!("active={:?}", windypill_platform::windows_watch::active_window());
+}
+#[test]
+fn announces_late_shown_window_once() {
+    let mut a = Announced::default();
+    // Tạo ẩn / chưa tiêu đề: chưa chuyển được → không báo.
+    assert!(!a.admit(7, false));
+    // Hiện sau đó (REDRAW / ACTIVATED): báo đúng một lần.
+    assert!(a.admit(7, true));
+    assert!(!a.admit(7, true));
+    assert!(a.contains(7));
+    // Huỷ rồi tạo lại cùng handle: báo lại.
+    a.forget(7);
+    assert!(!a.contains(7));
+    assert!(a.admit(7, true));
+}
+
+#[test]
+fn seed_marks_windows_announced() {
+    let mut a = Announced::default();
+    a.reset([1, 2]);
+    assert!(!a.admit(1, true));
+    assert!(a.admit(3, true));
+    a.reset([9]);
+    assert!(!a.contains(1) && a.contains(9));
 }

@@ -154,7 +154,13 @@ pub fn app_process_window(hwnd: HWND) -> HWND {
 
 fn aumid_of(hwnd: HWND) -> Option<String> {
     unsafe {
-        let store: IPropertyStore = SHGetPropertyStoreForWindow(hwnd).ok()?;
+        let store: IPropertyStore = match SHGetPropertyStoreForWindow(hwnd) {
+            Ok(s) => s,
+            Err(e) => {
+                log::line(&format!("aumid_store_failed hwnd={:#x} {e}", hwnd.0 as isize));
+                return None;
+            }
+        };
         let mut pv = store.GetValue(&PKEY_APP_USER_MODEL_ID).ok()?;
         let inner = &pv.Anonymous.Anonymous;
         let id = if inner.vt == VT_LPWSTR && !inner.Anonymous.pwszVal.is_null() {
@@ -251,6 +257,16 @@ fn app_name_of(path: &str) -> String {
 
 /// Danh tính app của cửa sổ. `None` khi cửa sổ đã mất hoặc không đọc được tiến trình (cửa sổ sống ngắn).
 pub fn win_info(hwnd: HWND) -> Option<WinInfo> {
+    // Property store là COM: luồng gọi (có thể là luồng phụ) cần apartment. Chỉ gỡ nếu mình khởi tạo.
+    let com = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+    let info = win_info_inner(hwnd);
+    if com {
+        unsafe { CoUninitialize() };
+    }
+    info
+}
+
+fn win_info_inner(hwnd: HWND) -> Option<WinInfo> {
     let real = app_process_window(hwnd);
     let exe = exe_of_window(real)?;
     let app_key = aumid_of(hwnd)
@@ -278,10 +294,31 @@ pub fn active_window() -> Option<Wid> {
     listed_for_active(unsafe { GetForegroundWindow() })
 }
 
+/// Cửa sổ đã báo `Created` (hoặc có trong `Seed`). Thuần, không cần cửa sổ thật.
+#[derive(Debug, Default)]
+pub struct Announced(std::collections::HashSet<Wid>);
+
+impl Announced {
+    /// `true` (cần báo `Created`) khi cửa sổ chuyển được mà chưa từng báo.
+    pub fn admit(&mut self, wid: Wid, switchable: bool) -> bool {
+        switchable && self.0.insert(wid)
+    }
+    pub fn contains(&self, wid: Wid) -> bool {
+        self.0.contains(&wid)
+    }
+    pub fn forget(&mut self, wid: Wid) {
+        self.0.remove(&wid);
+    }
+    pub fn reset(&mut self, wids: impl IntoIterator<Item = Wid>) {
+        self.0 = wids.into_iter().collect();
+    }
+}
+
 /// Nhận tin shell hook cho một cửa sổ của WindyPill; Drop → huỷ đăng ký.
 pub struct WindowWatch {
     hwnd: HWND,
     msg: u32,
+    announced: RefCell<Announced>,
 }
 
 impl WindowWatch {
@@ -292,7 +329,7 @@ impl WindowWatch {
                 return Err(windows::core::Error::from_thread());
             }
             RegisterShellHookWindow(hwnd).ok()?;
-            Ok(WindowWatch { hwnd, msg })
+            Ok(WindowWatch { hwnd, msg, announced: RefCell::new(Announced::default()) })
         }
     }
 
@@ -301,21 +338,59 @@ impl WindowWatch {
         self.msg
     }
 
-    /// Đổi (wParam, lParam) của tin `SHELLHOOK` thành sự kiện danh sách cửa sổ.
-    pub fn decode(&self, wparam: usize, lparam: isize) -> Option<WinEvent> {
-        let hwnd = HWND(lparam as *mut _);
-        let wid = lparam as Wid;
-        match wparam as u32 {
-            HSHELL_WINDOWCREATED => listed(hwnd).then(|| win_info(hwnd)).flatten().map(WinEvent::Created),
-            HSHELL_WINDOWDESTROYED => Some(WinEvent::Destroyed(wid)),
-            HSHELL_REDRAW => (!hwnd.is_invalid()).then(|| WinEvent::Renamed(wid, title_of(hwnd))),
-            HSHELL_WINDOWACTIVATED | HSHELL_RLACTIVATE => Some(WinEvent::Activated(listed_for_active(hwnd))),
-            HSHELL_FLASH => Some(WinEvent::Flash(wid)),
-            _ => None,
+    /// Báo danh sách vừa dùng làm `Seed` để không báo `Created` lần nữa.
+    pub fn seeded(&self, list: &[WinInfo]) {
+        self.announced.borrow_mut().reset(list.iter().map(|i| i.wid));
+    }
+
+    /// `Created` cho cửa sổ chuyển được chưa từng báo (tạo ẩn / chưa tiêu đề rồi mới hiện).
+    fn announce(&self, hwnd: HWND, out: &mut Vec<WinEvent>) {
+        let wid = hwnd.0 as Wid;
+        if hwnd.is_invalid() || self.announced.borrow().contains(wid) || !listed(hwnd) {
+            return;
+        }
+        match win_info(hwnd) {
+            Some(info) => {
+                self.announced.borrow_mut().admit(wid, true);
+                out.push(WinEvent::Created(info));
+            }
+            // Cửa sổ sống ngắn: chưa đánh dấu, lần sau thử lại.
+            None => {}
         }
     }
-}
 
+    /// Đổi (wParam, lParam) của tin `SHELLHOOK` thành các sự kiện danh sách cửa sổ (theo thứ tự áp dụng).
+    pub fn decode(&self, wparam: usize, lparam: isize) -> Vec<WinEvent> {
+        let hwnd = HWND(lparam as *mut _);
+        let wid = lparam as Wid;
+        let mut out = Vec::new();
+        match wparam as u32 {
+            HSHELL_WINDOWCREATED => self.announce(hwnd, &mut out),
+            HSHELL_WINDOWDESTROYED => {
+                self.announced.borrow_mut().forget(wid);
+                out.push(WinEvent::Destroyed(wid));
+            }
+            HSHELL_REDRAW => {
+                if hwnd.is_invalid() {
+                } else if self.announced.borrow().contains(wid) {
+                    out.push(WinEvent::Renamed(wid, title_of(hwnd)));
+                } else {
+                    self.announce(hwnd, &mut out);
+                }
+            }
+            HSHELL_WINDOWACTIVATED | HSHELL_RLACTIVATE => {
+                let active = listed_for_active(hwnd);
+                if let Some(a) = active {
+                    self.announce(hwnd_of(a), &mut out);
+                }
+                out.push(WinEvent::Activated(active));
+            }
+            HSHELL_FLASH => out.push(WinEvent::Flash(wid)),
+            _ => {}
+        }
+        out
+    }
+}
 impl Drop for WindowWatch {
     fn drop(&mut self) {
         unsafe {
@@ -331,8 +406,9 @@ fn alt_tap(up: bool) {
             ki: KEYBDINPUT { wVk: VK_MENU, dwFlags: if up { KEYEVENTF_KEYUP } else { Default::default() }, ..Default::default() },
         },
     };
-    unsafe {
-        SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
+    let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+    if sent == 0 {
+        log::line("switch_sendinput_failed");
     }
 }
 
