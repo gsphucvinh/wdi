@@ -351,6 +351,8 @@ impl DashboardModel {
         self.seq = self.seq.wrapping_add(1);
         let q = self.query_trimmed();
         let mut out = Vec::new();
+        // Đổi màn (sang/ra khỏi Results): dải thumbnail không được trôi trên kết quả.
+        self.hide_thumbs(&mut out);
         if fold(&q).is_empty() {
             self.screen = Screen::Page;
             self.files = FileState::Pending;
@@ -397,13 +399,7 @@ impl DashboardModel {
 
     fn run_command(&mut self, cmd: Cmd) -> Vec<Action> {
         match cmd {
-            Cmd::Open(id) => {
-                let mut out = self.open_module(id);
-                if id == CLOCK {
-                    out.push(Action::Close);
-                }
-                out
-            }
+            Cmd::Open(id) => self.open_module(id),
             other => {
                 if self.quick_running {
                     return Vec::new();
@@ -422,7 +418,8 @@ impl DashboardModel {
             BLUETOOTH => vec![Action::OpenPanel(PanelKind::Bluetooth)],
             VOLUME => vec![Action::OpenPanel(PanelKind::Volume)],
             BATTERY => vec![Action::OpenPanel(PanelKind::Battery)],
-            CLOCK => vec![Action::OpenSettings(SETTINGS_CLOCK)],
+            // Cùng một đường cho ô và lệnh tìm: mở Settings rồi đóng dashboard.
+            CLOCK => vec![Action::OpenSettings(SETTINGS_CLOCK), Action::Close],
             _ => Vec::new(),
         }
     }
@@ -526,7 +523,7 @@ impl DashboardModel {
             }
         }
         if self.screen == Screen::MoreApps && self.apps.len() <= self.shown_apps() {
-            self.screen = Screen::Page;
+            self.set_screen(Screen::Page, &mut out);
         }
         if self.screen == Screen::Results {
             self.keep_selection(prev);
@@ -600,9 +597,18 @@ impl DashboardModel {
         out
     }
 
-    fn goto_page(&mut self, out: &mut Vec<Action>) {
+    /// Mọi đường đổi màn đi qua đây: huỷ dải thumbnail rồi đặt màn.
+    fn set_screen(&mut self, screen: Screen, out: &mut Vec<Action>) {
         self.hide_thumbs(out);
-        self.screen = Screen::Page;
+        self.screen = screen;
+    }
+
+    /// Về trang từ màn phụ. Ô tìm còn chữ (vào khay từ kết quả) thì về lại kết quả, hỏi file lượt mới.
+    fn goto_page(&mut self, out: &mut Vec<Action>) {
+        self.set_screen(Screen::Page, out);
+        if !fold(&self.query_trimmed()).is_empty() {
+            out.extend(self.on_query_changed());
+        }
     }
 
     fn click(&mut self, id: WidgetId) -> Vec<Action> {
@@ -610,17 +616,15 @@ impl DashboardModel {
         match id {
             SEARCH if self.search_visible() => self.focused = true,
             MORE if self.screen == Screen::Page && self.page == 0 && self.apps.len() > self.shown_apps() => {
-                self.hide_thumbs(&mut out);
-                self.screen = Screen::MoreApps;
+                self.set_screen(Screen::MoreApps, &mut out);
             }
             PLUS if self.screen == Screen::Page && self.page == 1 && !self.addable().is_empty() => {
-                self.screen = Screen::AddTiles;
+                self.set_screen(Screen::AddTiles, &mut out);
             }
             PAGE_BACK if self.screen != Screen::Page => self.goto_page(&mut out),
             FOOT_SETTINGS if self.footer => out.push(Action::OpenCustomize),
             FOOT_TRAY if self.footer => {
-                self.hide_thumbs(&mut out);
-                self.screen = Screen::Tray;
+                self.set_screen(Screen::Tray, &mut out);
             }
             FOOT_POWER if self.footer => out.push(Action::PowerMenu),
             FOOT_START if self.footer => out.push(Action::OpenStart),
@@ -666,8 +670,10 @@ impl DashboardModel {
             }
             let Some(spec) = self.addable().get(i).cloned() else { return Vec::new() };
             self.layout.pin(spec.module);
-            self.screen = Screen::Page;
-            return vec![Action::SaveModules(self.layout.clone())];
+            let mut out = Vec::new();
+            self.set_screen(Screen::Page, &mut out);
+            out.push(Action::SaveModules(self.layout.clone()));
+            return out;
         }
         let thumb = |base: u32| index_in(id, base).and_then(|i| self.thumbs.as_ref()?.1.get(i).copied());
         if let Some(wid) = thumb(THUMB_BASE) {

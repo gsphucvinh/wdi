@@ -452,7 +452,7 @@ fn tile_click_opens_panel() {
     assert_eq!(m.input(PanelInput::Click(tile_id(1))), vec![Action::OpenPanel(PanelKind::Bluetooth)]);
     assert_eq!(m.input(PanelInput::Click(tile_id(2))), vec![Action::OpenPanel(PanelKind::Volume)]);
     assert_eq!(m.input(PanelInput::Click(tile_id(3))), vec![Action::OpenPanel(PanelKind::Battery)]);
-    assert_eq!(m.input(PanelInput::Click(tile_id(4))), vec![Action::OpenSettings("ms-settings:dateandtime")]);
+    assert_eq!(m.input(PanelInput::Click(tile_id(4))), vec![Action::OpenSettings("ms-settings:dateandtime"), Action::Close]);
 }
 
 #[test]
@@ -715,4 +715,36 @@ fn late_files_keep_moved_selection_else_first() {
     m.input(PanelInput::Files { seq: 2, result: Some(vec![wiki]) });
     assert!(results(&m).iter().any(|r| r.1 == "wiki.txt"));
     assert_eq!(selected_title(&m), chosen);
+}
+#[test]
+fn typing_after_hover_hides_thumbs() {
+    let mut m = model();
+    assert_eq!(m.input(PanelInput::Hover(Some(app_id(1)))), vec![Action::ShowThumbs(vec![2, 3])]);
+    let a = m.input(PanelInput::Char('a'));
+    assert!(a.contains(&Action::HideThumbs), "{a:?}");
+    assert_eq!(a.iter().filter(|x| **x == Action::HideThumbs).count(), 1);
+    assert_eq!(m.screen(), Screen::Results);
+    // Dải đã huỷ: không còn giữ mở vì thumbnail, và gõ tiếp không phát HideThumbs lần nữa.
+    assert!(!m.input(PanelInput::Char('b')).contains(&Action::HideThumbs));
+    // Vào khay / màn phụ từ dải đang hiện cũng huỷ.
+    let mut m = model();
+    m.input(PanelInput::Hover(Some(app_id(0))));
+    assert_eq!(m.input(PanelInput::Click(FOOT_TRAY)), vec![Action::HideThumbs]);
+}
+
+#[test]
+fn results_tray_back_returns_to_results() {
+    let mut m = model();
+    ty(&mut m, "wi");
+    m.input(PanelInput::Files { seq: 2, result: Some(vec![]) });
+    m.input(PanelInput::Click(FOOT_TRAY));
+    assert_eq!(m.screen(), Screen::Tray);
+    let a = m.input(PanelInput::Click(PAGE_BACK));
+    assert_eq!(m.screen(), Screen::Results);
+    assert_eq!(m.query(), "wi");
+    // File đang Pending lại: hỏi lượt mới, kết quả cũ (seq 2) bị bỏ.
+    assert_eq!(a, vec![Action::SearchFiles { seq: 3, query: "wi".into() }]);
+    m.input(PanelInput::Files { seq: 2, result: Some(vec![]) });
+    assert!(results(&m).iter().any(|r| r.1 == "Đang tìm…"));
+    assert_eq!(m.input(PanelInput::Key(EditKey::Enter)).last(), Some(&Action::Close));
 }
