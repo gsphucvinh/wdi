@@ -761,36 +761,42 @@ impl Panels {
         self.sync(view);
     }
 
-    /// Thông báo WLAN của bảng Wi-Fi đang mở → cập nhật cho model (đọc lại danh sách khi cần). Sai mật khẩu: xoá
-    /// profile do chính phiên vừa tạo; nối được: giữ nó. Log chỉ mã lỗi, không SSID.
+    /// Thông báo WLAN của bảng Wi-Fi đang mở → cập nhật cho model (đọc lại danh sách khi cần). Nối thất bại (mọi
+    /// mã — Windows báo sai mật khẩu khi nối tay bằng 0x2800B "network not available", không phải mã MSMSEC): xoá
+    /// profile do chính phiên vừa tạo, để mạng lại là "chưa lưu" và không bị Windows tự nối bằng khoá sai; nối được:
+    /// giữ nó. Sau mỗi thông báo kết thúc (nối xong/lỗi, ngắt, quét xong/lỗi) đọc lại trạng thái giao diện cho lưới
+    /// an toàn của model. Log chỉ mã lỗi, không SSID.
     fn wlan_updates(&self, ev: &WlanEvent) -> Vec<WifiUpdate> {
         let Some(k) = self.keep::<WifiKeep>() else {
             log_line("wifi_event_no_session");
             return Vec::new();
         };
         let list = || WifiUpdate::Networks(merge_networks(k.session.networks()));
+        let link = || WifiUpdate::Link(k.session.link_state());
         match ev {
-            WlanEvent::ScanDone => vec![WifiUpdate::Scanning(false), list()],
+            WlanEvent::ScanDone => vec![WifiUpdate::Scanning(false), list(), link()],
             WlanEvent::ScanFailed => {
                 log_line("wifi_scan_failed");
-                vec![WifiUpdate::Scanning(false)]
+                vec![WifiUpdate::Scanning(false), link()]
+            }
+            WlanEvent::Started { ssid } => {
+                log_line("wifi_connection_started");
+                vec![WifiUpdate::Started(ssid.clone())]
             }
             WlanEvent::Connected { ssid } => {
                 log_line("wifi_connected");
                 k.session.keep_created(ssid);
-                vec![WifiUpdate::Connect(ssid.clone(), ConnectOutcome::Connected), list()]
+                vec![WifiUpdate::Connect(ssid.clone(), ConnectOutcome::Connected), list(), link()]
             }
             WlanEvent::ConnectFailed { ssid, reason } => {
                 let o = classify_reason(*reason);
                 log_line(&format!("wifi_connect_failed reason={reason:#x} wrong_password={}", o == ConnectOutcome::WrongPassword));
-                if o == ConnectOutcome::WrongPassword {
-                    k.session.forget_created(ssid);
-                }
-                vec![WifiUpdate::Connect(ssid.clone(), o), list()]
+                k.session.forget_created(ssid);
+                vec![WifiUpdate::Connect(ssid.clone(), o), list(), link()]
             }
             WlanEvent::Disconnected => {
                 log_line("wifi_disconnected");
-                vec![WifiUpdate::Disconnected, list()]
+                vec![WifiUpdate::Disconnected, list(), link()]
             }
         }
     }
@@ -864,6 +870,22 @@ impl Panels {
                 }
                 Vec::new()
             }
+            Action::WifiForget { profile } => {
+                match k.session.forget(&profile) {
+                    Ok(()) => log_line("wifi_forget"),
+                    Err(e) => log_line(&format!("wifi_forget_failed {:#x}", code(&e))),
+                }
+                // Đọc lại cả khi lỗi: sửa trạng thái lạc quan của model.
+                vec![WifiUpdate::Networks(merge_networks(k.session.networks()))]
+            }
+            Action::WifiCancel { ssid } => {
+                if let Err(e) = k.session.disconnect() {
+                    log_line(&format!("wifi_cancel_disconnect_failed {:#x}", code(&e)));
+                }
+                k.session.forget_created(&ssid);
+                log_line("wifi_cancel");
+                vec![WifiUpdate::Networks(merge_networks(k.session.networks()))]
+            }
             other => {
                 log_line(&format!("wifi_action_unexpected {other:?}"));
                 Vec::new()
@@ -882,7 +904,9 @@ impl Panels {
                 | Action::WifiScan
                 | Action::WifiConnectSaved { .. }
                 | Action::WifiConnectNew { .. }
-                | Action::WifiDisconnect) => {
+                | Action::WifiDisconnect
+                | Action::WifiForget { .. }
+                | Action::WifiCancel { .. }) => {
                     let updates = self.wifi_action(a);
                     queue.extend(self.feed_wifi(updates));
                 }
@@ -1635,7 +1659,10 @@ mod tests {
         let (mut p, mut v) = (wifi_panels(), FakeView::new());
         p.toggle(SysPanel::Network, &mut v);
         assert_eq!(v.take(), vec![Call::Open(PanelKind::Network, 6), Call::Focus(false), Call::Hold(false)]);
+        // Bấm hàng: chỉ mở dải nút [Kết nối], chưa nhận phím.
         p.input(PanelInput::Click(net_id(1)), &mut v);
+        assert_eq!(v.take(), vec![Call::Rows(7), Call::Focus(false), Call::Hold(false)]);
+        p.input(PanelInput::Click(wifi::CONNECT), &mut v);
         assert_eq!(v.take(), vec![Call::Rows(7), Call::Focus(true), Call::Hold(true)]);
         assert!(!v.leave_elapsed(), "typing a password holds the panel open");
         for c in "12345678".chars() {
@@ -1643,9 +1670,25 @@ mod tests {
         }
         v.take();
         p.input(PanelInput::Key(EditKey::Enter), &mut v);
-        // Lệnh nối làm trong Panels (không có phiên → bỏ), không chuyển cho app; ô nhập đóng, "Đang nối…".
+        // Lệnh nối làm trong Panels (không có phiên → bỏ), không chuyển cho app; ô nhập đóng, "Đang kết nối…" + [Huỷ].
         assert!(p.take_actions().is_empty());
+        assert_eq!(v.take(), vec![Call::Rows(8), Call::Focus(false), Call::Hold(false)]);
+        // Huỷ (không có phiên → chỉ log): về trạng thái thường, dải nút của C hiện lại.
+        p.input(PanelInput::Click(wifi::CANCEL), &mut v);
         assert_eq!(v.take(), vec![Call::Rows(7), Call::Focus(false), Call::Hold(false)]);
+    }
+
+    #[test]
+    fn wifi_forget_without_session_is_harmless() {
+        use windypill_core::panel::wifi::net_id;
+        let (mut p, mut v) = (wifi_panels(), FakeView::new());
+        p.toggle(SysPanel::Network, &mut v);
+        p.input(PanelInput::Click(net_id(0)), &mut v);
+        v.take();
+        p.input(PanelInput::Click(wifi::FORGET), &mut v);
+        // A thành "chưa lưu": dải chỉ còn [Kết nối].
+        assert_eq!(v.take(), vec![Call::Rows(7), Call::Focus(false), Call::Hold(false)]);
+        assert!(p.take_actions().is_empty());
     }
 
     #[test]
@@ -1656,6 +1699,8 @@ mod tests {
         p.toggle(SysPanel::Network, &mut v);
         v.take();
         p.input(PanelInput::Click(net_id(2)), &mut v);
+        assert_eq!(v.take().first(), Some(&Call::Rows(7)), "row click opens the strip only");
+        p.input(PanelInput::Click(wifi::OPEN_SETTINGS), &mut v);
         assert_eq!(v.take(), vec![Call::Close(PillState::Idle)]);
         assert_eq!(OPENED.with(|o| o.borrow().clone()), vec!["ms-settings:network-wifi"]);
     }

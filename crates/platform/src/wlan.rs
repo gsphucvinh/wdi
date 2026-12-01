@@ -9,19 +9,22 @@ use std::ffi::c_void;
 use windows::core::{Error, Result, GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::NetworkManagement::WiFi::{
-    dot11_BSS_type_infrastructure, wlan_connection_mode_profile, wlan_interface_state_connected,
-    wlan_notification_acm_connection_complete,
+    dot11_BSS_type_infrastructure, wlan_connection_mode_profile, wlan_interface_state_associating,
+    wlan_interface_state_authenticating, wlan_interface_state_connected, wlan_interface_state_disconnecting,
+    wlan_interface_state_discovering, wlan_intf_opcode_current_connection, wlan_intf_opcode_interface_state,
+    wlan_notification_acm_connection_complete, wlan_notification_acm_connection_start,
     wlan_notification_acm_disconnected, wlan_notification_acm_scan_complete, wlan_notification_acm_scan_fail,
     WlanCloseHandle, WlanConnect, WlanDeleteProfile, WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory,
-    WlanGetAvailableNetworkList, WlanGetProfile, WlanOpenHandle, WlanRegisterNotification, WlanScan, WlanSetProfile,
-    DOT11_AUTH_ALGORITHM, DOT11_AUTH_ALGO_80211_OPEN, DOT11_AUTH_ALGO_RSNA, DOT11_AUTH_ALGO_RSNA_PSK,
-    DOT11_AUTH_ALGO_WPA, DOT11_AUTH_ALGO_WPA3_ENT, DOT11_AUTH_ALGO_WPA3_ENT_192, DOT11_AUTH_ALGO_WPA3_SAE, DOT11_SSID,
-    L2_NOTIFICATION_DATA, WLAN_AVAILABLE_NETWORK_CONNECTED, WLAN_AVAILABLE_NETWORK_HAS_PROFILE,
-    WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_NOTIFICATION_DATA, WLAN_CONNECTION_PARAMETERS,
-    WLAN_INTERFACE_INFO_LIST, WLAN_NOTIFICATION_ACM, WLAN_NOTIFICATION_SOURCE_ACM, WLAN_NOTIFICATION_SOURCE_NONE,
+    WlanGetAvailableNetworkList, WlanGetProfile, WlanOpenHandle, WlanQueryInterface, WlanRegisterNotification,
+    WlanScan, WlanSetProfile, DOT11_AUTH_ALGORITHM, DOT11_AUTH_ALGO_80211_OPEN, DOT11_AUTH_ALGO_RSNA,
+    DOT11_AUTH_ALGO_RSNA_PSK, DOT11_AUTH_ALGO_WPA, DOT11_AUTH_ALGO_WPA3_ENT, DOT11_AUTH_ALGO_WPA3_ENT_192,
+    DOT11_AUTH_ALGO_WPA3_SAE, DOT11_SSID, L2_NOTIFICATION_DATA, WLAN_AVAILABLE_NETWORK_CONNECTED,
+    WLAN_AVAILABLE_NETWORK_HAS_PROFILE, WLAN_AVAILABLE_NETWORK_LIST, WLAN_CONNECTION_ATTRIBUTES,
+    WLAN_CONNECTION_NOTIFICATION_DATA, WLAN_CONNECTION_PARAMETERS, WLAN_INTERFACE_INFO_LIST, WLAN_INTERFACE_STATE,
+    WLAN_INTF_OPCODE, WLAN_NOTIFICATION_ACM, WLAN_NOTIFICATION_SOURCE_ACM, WLAN_NOTIFICATION_SOURCE_NONE,
 };
 use windypill_core::log;
-use windypill_core::panel::wifi::{profile_name, profile_xml, RawNetwork};
+use windypill_core::panel::wifi::{profile_name, profile_xml, LinkState, RawNetwork};
 
 use crate::secret::{wide, wipe, wipe_u16};
 use crate::worker::guard_callback;
@@ -31,6 +34,8 @@ use windypill_core::panel::WifiAuth;
 pub enum WlanEvent {
     ScanDone,
     ScanFailed,
+    /// Windows bắt đầu một lượt nối (`connection_start`).
+    Started { ssid: Vec<u8> },
     Connected { ssid: Vec<u8> },
     ConnectFailed { ssid: Vec<u8>, reason: u32 },
     Disconnected,
@@ -41,6 +46,7 @@ impl std::fmt::Debug for WlanEvent {
         match self {
             Self::ScanDone => f.write_str("ScanDone"),
             Self::ScanFailed => f.write_str("ScanFailed"),
+            Self::Started { .. } => f.write_str("Started"),
             Self::Connected { .. } => f.write_str("Connected"),
             Self::ConnectFailed { reason, .. } => write!(f, "ConnectFailed({reason:#x})"),
             Self::Disconnected => f.write_str("Disconnected"),
@@ -120,17 +126,39 @@ unsafe fn notification(data: *mut L2_NOTIFICATION_DATA, ctx: *mut c_void) {
         wlan_notification_acm_scan_complete => WlanEvent::ScanDone,
         wlan_notification_acm_scan_fail => WlanEvent::ScanFailed,
         wlan_notification_acm_disconnected => WlanEvent::Disconnected,
-        wlan_notification_acm_connection_complete => {
+        wlan_notification_acm_connection_start | wlan_notification_acm_connection_complete => {
             let min = std::mem::offset_of!(WLAN_CONNECTION_NOTIFICATION_DATA, strProfileXml);
             if d.pData.is_null() || (d.dwDataSize as usize) < min {
+                log::line(&format!("wlan_connection_data_short code={} size={}", code.0, d.dwDataSize));
                 return;
             }
             let cd = unsafe { &*(d.pData as *const WLAN_CONNECTION_NOTIFICATION_DATA) };
-            connection_event(ssid_bytes(&cd.dot11Ssid), cd.wlanReasonCode)
+            let ssid = ssid_bytes(&cd.dot11Ssid);
+            if code == wlan_notification_acm_connection_start {
+                WlanEvent::Started { ssid }
+            } else {
+                connection_event(ssid, cd.wlanReasonCode)
+            }
         }
         _ => return,
     };
     (c.on_event)(ev);
+}
+
+/// Trạng thái giao diện (`WlanQueryInterface(interface_state)`) → `LinkState`. Đã nối mà không đọc được SSID:
+/// `Busy` (không kết luận).
+fn link_from(state: WLAN_INTERFACE_STATE, ssid: Option<Vec<u8>>) -> LinkState {
+    match state {
+        s if s == wlan_interface_state_connected => ssid.map_or(LinkState::Busy, LinkState::Connected),
+        s if s == wlan_interface_state_associating
+            || s == wlan_interface_state_authenticating
+            || s == wlan_interface_state_discovering
+            || s == wlan_interface_state_disconnecting =>
+        {
+            LinkState::Busy
+        }
+        _ => LinkState::Idle,
+    }
 }
 
 pub struct WlanSession {
@@ -156,10 +184,12 @@ impl WlanSession {
         };
         let ctx = Box::into_raw(Box::new(Ctx { iface, on_event }));
         let r = unsafe {
+            // bIgnoreDuplicate = false: một kết quả nối giống hệt lần trước (vd. thử lại cùng mạng, cùng mã lỗi) vẫn
+            // phải tới, nếu không bảng kẹt "Đang kết nối…".
             WlanRegisterNotification(
                 handle,
                 WLAN_NOTIFICATION_SOURCE_ACM,
-                true,
+                false,
                 Some(on_notification),
                 Some(ctx as *const c_void),
                 None,
@@ -288,6 +318,40 @@ impl WlanSession {
         self.created.borrow_mut().retain(|(s, _)| s != ssid);
     }
 
+    /// "Quên" mạng: xoá profile `profile` (đang nối bằng nó thì Windows tự ngắt). Trả về ngay.
+    pub fn forget(&self, profile: &str) -> Result<()> {
+        self.created.borrow_mut().retain(|(_, p)| p != profile);
+        let name_w = wide(profile);
+        check(unsafe { WlanDeleteProfile(self.handle, &self.iface, PCWSTR(name_w.as_ptr()), None) })
+    }
+
+    /// Đọc một mục `WlanQueryInterface` (bộ nhớ của WLAN, giải phóng sau `f`). Lỗi → `None`.
+    fn query<T, R>(&self, op: WLAN_INTF_OPCODE, f: impl FnOnce(&T) -> R) -> Option<R> {
+        let (mut size, mut data) = (0u32, std::ptr::null_mut::<c_void>());
+        let r = unsafe { WlanQueryInterface(self.handle, &self.iface, op, None, &mut size, &mut data, None) };
+        if r != 0 || data.is_null() {
+            return None;
+        }
+        let out = ((size as usize) >= std::mem::size_of::<T>()).then(|| f(unsafe { &*(data as *const T) }));
+        unsafe { WlanFreeMemory(data as *const c_void) };
+        out
+    }
+
+    /// Trạng thái giao diện lúc này (đang nối / rảnh / đã nối mạng nào). Đọc không được: `Busy` (không kết luận).
+    pub fn link_state(&self) -> LinkState {
+        let Some(state) = self.query(wlan_intf_opcode_interface_state, |s: &WLAN_INTERFACE_STATE| *s) else {
+            return LinkState::Busy;
+        };
+        let ssid = (state == wlan_interface_state_connected)
+            .then(|| {
+                self.query(wlan_intf_opcode_current_connection, |a: &WLAN_CONNECTION_ATTRIBUTES| {
+                    ssid_bytes(&a.wlanAssociationAttributes.dot11Ssid)
+                })
+            })
+            .flatten();
+        link_from(state, ssid)
+    }
+
     pub fn disconnect(&self) -> Result<()> {
         check(unsafe { WlanDisconnect(self.handle, &self.iface, None) })
     }
@@ -361,6 +425,33 @@ mod tests {
     }
 
     #[test]
+    fn link_state_mapping() {
+        use windows::Win32::NetworkManagement::WiFi::{
+            wlan_interface_state_ad_hoc_network_formed, wlan_interface_state_associating,
+            wlan_interface_state_authenticating, wlan_interface_state_disconnected,
+            wlan_interface_state_disconnecting, wlan_interface_state_discovering, wlan_interface_state_not_ready,
+        };
+        for s in [
+            wlan_interface_state_associating,
+            wlan_interface_state_authenticating,
+            wlan_interface_state_discovering,
+            wlan_interface_state_disconnecting,
+        ] {
+            assert_eq!(link_from(s, None), LinkState::Busy, "{s:?}");
+        }
+        for s in [wlan_interface_state_disconnected, wlan_interface_state_not_ready, wlan_interface_state_ad_hoc_network_formed] {
+            assert_eq!(link_from(s, None), LinkState::Idle, "{s:?}");
+        }
+        assert_eq!(link_from(wlan_interface_state_connected, Some(b"Nha".to_vec())), LinkState::Connected(b"Nha".to_vec()));
+        assert_eq!(link_from(wlan_interface_state_connected, None), LinkState::Busy, "SSID unreadable: no verdict");
+    }
+
+    #[test]
+    fn start_event_hides_ssid() {
+        assert_eq!(format!("{:?}", WlanEvent::Started { ssid: b"Nha_Bill".to_vec() }), "Started");
+    }
+
+    #[test]
     fn only_completion_reason_decides() {
         assert!(matches!(connection_event(b"A".to_vec(), 0), WlanEvent::Connected { ssid } if ssid == b"A"));
         assert!(matches!(
@@ -381,6 +472,13 @@ mod tests {
         let t = std::time::Instant::now();
         let v = s.networks();
         println!("networks {} ms n={}", t.elapsed().as_millis(), v.len());
+        let t = std::time::Instant::now();
+        let link = match s.link_state() {
+            LinkState::Busy => "busy",
+            LinkState::Idle => "idle",
+            LinkState::Connected(_) => "connected",
+        };
+        println!("link {link} {} ms", t.elapsed().as_millis());
         let t = std::time::Instant::now();
         println!("scan {:?} {} ms", s.scan().map_err(|e| e.code()), t.elapsed().as_millis());
         std::thread::sleep(std::time::Duration::from_secs(12));
