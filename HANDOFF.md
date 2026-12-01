@@ -1,14 +1,14 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-01 23:23
+Updated: 2026-12-01 23:34
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-Nhánh `feat/system-panels` (chưa merge vào `main`), commit code cuối e89200c: Task 1–14 xong, Bill đã thử tay pass mọi vòng trước.
-Soát toàn nhánh (Opus) xong: 0 Critical, 1 Important (I1 profile Wi-Fi chưa kiểm chứng còn lại) đã sửa cùng 6 Minor rẻ + dọn code chết; 337 test pass, release 0 cảnh báo.
-Build e89200c đang chạy; chờ Bill thử tay `manual-test-final.md` (13 điểm, gồm đo perf và DPI của Task 15).
+Nhánh `feat/system-panels` (chưa merge vào `main`), commit code cuối e89200c: Task 1–14 + soát toàn nhánh + vòng sửa cuối xong; 337 test pass, release 0 cảnh báo.
+Bill đã thử tay `manual-test-final.md` (13 điểm, gồm perf và DPI) ngày 2026-12-01: ổn, không lỗi mới.
+Còn lại của Giai đoạn 1a chỉ là báo cáo kết quả và merge vào `main`.
 
 ## Decisions
 **Sản phẩm**
@@ -42,7 +42,7 @@ Build e89200c đang chạy; chờ Bill thử tay `manual-test-final.md` (13 đi�
 ## Roadmap
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn kiểm tra tay 7–15 của Task 11, Shift+`, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn (O1–O6)
-3. [~] Giai đoạn 1a · Bảng hệ thống (15 task) — Task 1–14 + soát toàn nhánh + vòng sửa cuối xong; còn Bill thử tay cuối, báo cáo Task 15, merge
+3. [~] Giai đoạn 1a · Bảng hệ thống (15 task) — code và thử tay cuối xong; còn báo cáo Task 15 và merge
 4. [ ] Giai đoạn 1b · Khung dashboard module — cần một vòng thiết kế với Bill trước
 5. [ ] Giai đoạn 1c · Phần còn lại của MVP lõi (nhạc đang phát, timer, lịch…)
 6. [ ] Giai đoạn 2 · Thay taskbar
@@ -52,10 +52,10 @@ Build e89200c đang chạy; chờ Bill thử tay `manual-test-final.md` (13 đi�
 10. [ ] Giai đoạn 6 · Nâng cao và phát hành
 
 ## Next session
-1. Nhận kết quả Bill thử `manual-test-final.md` (13 điểm); lỗi Bill gặp thì sửa (Sonnet implementer, xem diff), Minor thì ghi sổ
-2. Nếu đo perf (điểm 7) vượt ngân sách: xét Minor perf còn mở trong `final-review.md` (powrprof nạp sẵn, WinRT ~0,5 s mỗi lần giãn, hook EVENT_OBJECT_SHOW toàn hệ thống)
-3. Viết `docs/spike/system-panels-results.md` (kết quả test/perf/DPI, Ruling quan trọng từ `progress.md`, việc còn lại), commit `docs: system panels verification results`
-4. Hỏi Bill merge `feat/system-panels` vào `main`; rồi mở vòng thiết kế Giai đoạn 1b (dashboard module) với Bill
+1. Viết `docs/spike/system-panels-results.md` (Bill thử tay 13 điểm pass; hỏi Bill số đo perf điểm 7 nếu muốn ghi số; Ruling quan trọng từ `progress.md`; Minor còn mở từ `final-review.md`), commit `docs: system panels verification results`
+2. Hỏi Bill merge `feat/system-panels` vào `main` (đề xuất merge --no-ff), merge xong tạo nhánh mới cho Giai đoạn 1b
+3. Mở vòng thiết kế Giai đoạn 1b (khung dashboard module) với Bill: đọc phần Giai đoạn 1b trong `WDI — Overall Plan.md`, đưa đoạn hành vi + câu hỏi cho Bill duyệt trước khi viết spec
+4. Spec duyệt xong: viết `docs/superpowers/specs/<ngày>-dashboard-modules-design.md` rồi plan, chạy SDD như Giai đoạn 1a
 
 ## Open
 - Khay thiếu app không đăng ký lại khi nhận TaskbarCreated (NVDisplay.Container, PowerToys.Awake…); đề xuất đọc toolbar khay của Explorer lúc khởi động — chờ Bill duyệt.
@@ -75,7 +75,7 @@ Build e89200c đang chạy; chờ Bill thử tay `manual-test-final.md` (13 đi�
 - Không bao giờ gọi `BluetoothSetServiceState` (từng làm AW-V80 mất dịch vụ âm thanh)
 
 ## Pointers
-- `.superpowers/sdd/2026-12-01-system-panels/` (git-ignored): `progress.md` sổ chung (mọi `Ruling:`, Minor deferred); `task-<n>-brief/report/review.md`; `final-review.md` soát toàn nhánh (bảng triage Minor); `final-fix-report.md`; `manual-test-final.md` đang chờ Bill
+- `.superpowers/sdd/2026-12-01-system-panels/` (git-ignored): `progress.md` sổ chung (mọi `Ruling:`, Minor deferred); `task-<n>-brief/report/review.md`; `final-review.md` soát toàn nhánh (bảng triage Minor); `final-fix-report.md`; `manual-test-final.md` (Bill đã pass)
 - `apps/windypill/src/panels.rs` — bộ điều khiển bảng; mẫu bảng mới: `crates/core/src/panel/volume.rs` + `crates/platform/src/audio.rs`; lỗi tự tắt: `crates/core/src/panel/notice.rs`
 - `docs/superpowers/plans/2026-12-01-system-panels.md` — kế hoạch 15 task; spec `docs/superpowers/specs/2026-12-01-system-panels-design.md`
 - `.superpowers/sdd/2026-12-01-system-panels/phase0-review.md` — Minor Giai đoạn 0; `docs/spike/phase0-results.md` — báo cáo Cổng A
