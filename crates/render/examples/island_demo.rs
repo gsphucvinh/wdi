@@ -38,7 +38,8 @@ use windypill_core::glyphs::{battery_svg, network_svg, volume_svg, Net};
 use windypill_core::panel::layout::{layout_panel, slider_track, PanelLayout, ROW_DIP};
 use windypill_core::panel::text_field::{FieldEvent, FieldKind, TextField};
 use windypill_core::panel::widgets::{Button, Row, Tone};
-use windypill_core::panel::{EditKey, PanelInput, PanelKind, WidgetId};
+use windypill_core::panel::customize::CustomizeModel;
+use windypill_core::panel::{EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
 use windypill_core::tray_proto::MouseButton;
 use windypill_render::{Island, IslandDebug};
 
@@ -106,6 +107,7 @@ fn panel_arg(name: &str) -> Option<(PanelKind, bool)> {
         "wifi" => (PanelKind::Network, false),
         "battery" => (PanelKind::Battery, false),
         "bt" => (PanelKind::Bluetooth, false),
+        "customize" => (PanelKind::Customize, false),
         "misc" => (PanelKind::Network, true),
         _ => return None,
     })
@@ -257,6 +259,8 @@ impl Model {
                 item(7, plus(), "Thêm thiết bị", None, None, false),
                 link(8, "Cài đặt Bluetooth"),
             ],
+            // Chỉ để xem bố cục; thao tác không đổi gì (model thật nằm ở app).
+            PanelKind::Customize => CustomizeModel::new(Appearance::default()).rows(),
         }
     }
 

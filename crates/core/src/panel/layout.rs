@@ -31,6 +31,11 @@ pub const BUTTON_INSET_DIP: f32 = 6.0;
 pub const REVEAL_DIP: f32 = 36.0;
 /// Khoảng giữa ô nhập và nút gửi.
 pub const INPUT_GAP_DIP: f32 = 8.0;
+/// Hàng nút `Actions`: khoảng giữa hai nút, nút thụt trên/dưới so với hàng.
+pub const ACTIONS_GAP_DIP: f32 = 8.0;
+pub const ACTIONS_INSET_DIP: f32 = 4.0;
+/// Hàng mẫu `Sample`: đủ cho viên thuốc cao nhất (34 DIP) + khoảng + vạch dày nhất (8 px).
+pub const SAMPLE_DIP: f32 = 52.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hot {
@@ -53,8 +58,33 @@ fn row_dip(row: &Row) -> f32 {
         Row::Input { .. } => INPUT_DIP,
         Row::Status { .. } => STATUS_DIP,
         Row::Separator => SEPARATOR_DIP,
-        Row::Header { .. } | Row::Slider { .. } | Row::Item { .. } | Row::Segmented { .. } | Row::Link { .. } => ROW_DIP,
+        Row::Sample { .. } => SAMPLE_DIP,
+        Row::Header { .. }
+        | Row::Slider { .. }
+        | Row::Item { .. }
+        | Row::Segmented { .. }
+        | Row::Link { .. }
+        | Row::Actions(_) => ROW_DIP,
     }
+}
+
+/// Ô của từng nút trong hàng `Actions` `r` (px): `n` nút rộng bằng nhau, cách nhau `ACTIONS_GAP_DIP`, thụt
+/// trên/dưới `ACTIONS_INSET_DIP`; nút đầu sát trái, nút cuối sát phải. Vẽ và nhận chuột dùng chung.
+pub fn action_rects(r: Rect, n: usize, scale: f32) -> Vec<Rect> {
+    if n == 0 {
+        return Vec::new();
+    }
+    let n = n as i32;
+    let gap = dip_to_px(ACTIONS_GAP_DIP, scale);
+    let inset = dip_to_px(ACTIONS_INSET_DIP, scale);
+    let room = (r.width() - gap * (n - 1)).max(0);
+    (0..n)
+        .map(|i| {
+            let left = r.left + room * i / n + gap * i;
+            let right = r.left + room * (i + 1) / n + gap * i;
+            Rect { left, top: r.top + inset, right, bottom: r.bottom - inset }
+        })
+        .collect()
 }
 
 /// Nút tắt vẫn có hot để nuốt cú bấm (không lọt xuống hàng bên dưới); model biết nút tắt và bỏ qua.
@@ -99,11 +129,17 @@ fn row_hots(row: &Row, r: Rect, scale: f32, hots: &mut Vec<Hot>) {
             hots.push(Hot { id: *id, rect: Rect { right: field_right, ..r } });
         }
         Row::Link { id, .. } => hots.push(Hot { id: *id, rect: r }),
+        Row::Actions(buttons) => {
+            for (b, rect) in buttons.iter().zip(action_rects(r, buttons.len(), scale)) {
+                push_button(hots, b, rect);
+            }
+        }
         Row::Header { toggle: None, .. }
         | Row::Item { enabled: false, .. }
         | Row::BigValue { .. }
         | Row::Status { .. }
-        | Row::Separator => {}
+        | Row::Separator
+        | Row::Sample { .. } => {}
     }
 }
 

@@ -115,12 +115,13 @@ use windypill_core::panel::layout::layout_panel;
 use windypill_core::panel::widgets::Row;
 use windypill_core::panel::{PanelKind, WidgetId};
 
-/// Số chép từ lần chạy `pill_at` trên code trước Task 4 (33f7b99), scale 1.25.
+/// Số chép từ lần chạy `pill_at` trên code trước Task 4 (33f7b99), scale 1.25; O6 dịch phải 1 px (cửa sổ rộng
+/// thêm cho spring nảy từ idle 100 DIP, tâm khung từ 285 sang 286).
 #[test] fn pill_at_unchanged() {
     let want = [
-        (0.0, RectF { left: 205.0, top: 4.0, right: 365.0, bottom: 37.0 }, 16.25),
-        (0.5, RectF { left: 126.25, top: 4.0, right: 443.75, bottom: 66.5 }, 21.875),
-        (1.0, RectF { left: 48.0, top: 4.0, right: 523.0, bottom: 97.0 }, 27.5),
+        (0.0, RectF { left: 206.0, top: 4.0, right: 366.0, bottom: 37.0 }, 16.25),
+        (0.5, RectF { left: 127.25, top: 4.0, right: 444.75, bottom: 66.5 }, 21.875),
+        (1.0, RectF { left: 49.0, top: 4.0, right: 524.0, bottom: 97.0 }, 27.5),
     ];
     for (p, rect, rad) in want {
         assert_eq!(pill_at(p, 1.25), (rect, rad), "progress {p}");
@@ -191,3 +192,53 @@ fn check_panel_hits(scale: f32) {
 
 #[test] fn panel_hit_routes() { check_panel_hits(1.25); }
 #[test] fn panel_hit_at_150() { check_panel_hits(1.5); }
+
+use windypill_core::appearance::Appearance;
+
+#[test] fn idle_shape_follows_appearance() {
+    assert_eq!(shape_idle_for(&Appearance::default()), shape_idle());
+    let a = Appearance { pill_width_dip: 180.0, pill_height_dip: 30.0, ..Appearance::default() };
+    assert_eq!(shape_idle_for(&a), Shape { w: 180.0, h: 30.0, radius: 15.0, lift: 0.0 });
+    // Kẹp: giá trị lạ không làm hỏng hình.
+    let odd = Appearance { pill_width_dip: 5.0, pill_height_dip: f32::NAN, ..Appearance::default() };
+    assert_eq!(shape_idle_for(&odd), Shape { w: 100.0, h: 26.0, radius: 13.0, lift: 0.0 });
+}
+
+#[test] fn window_holds_overshoot_from_any_idle() {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let (w, h) = window_size(scale);
+        let m = SHADOW_MARGIN_DIP * scale;
+        for (iw, ih) in [(100.0, 22.0), (200.0, 34.0), (100.0, 34.0)] {
+            let idle = Shape { w: iw, h: ih, radius: ih / 2.0, lift: 0.0 };
+            let (p, _) = pill_rect(lerp_shape(idle, shape_expanded(), OVERSHOOT_MAX), scale, false);
+            assert!(p.left >= m - 1.0 && p.right <= w as f32 - m + 1.0, "scale {scale} idle {iw}x{ih}");
+            assert!(p.bottom + m <= h as f32 + 1.0, "scale {scale} idle {iw}x{ih}");
+        }
+    }
+}
+
+#[test] fn idle_region_and_hit_follow_idle_shape() {
+    assert_eq!(idle_region_for(shape_idle(), 1.25), idle_region(1.25));
+    let wide = Shape { w: 200.0, h: 34.0, radius: 17.0, lift: 0.0 };
+    let (r, _) = idle_region_for(wide, 1.0);
+    let (d, _) = idle_region(1.0);
+    assert!(r.width() > d.width() && r.bottom > d.bottom);
+    // Điểm ở mép phải viên thuốc rộng: trúng với hình rộng, không trúng với hình mặc định.
+    let (x, y) = (r.right - 20, 12);
+    assert_eq!(hit_test_idle(x, y, wide, 1.0), Hit::Pill);
+    assert_eq!(hit_test_idle(x, y, shape_idle(), 1.0), Hit::Transparent);
+    assert_eq!(hit_test(x, y, PillState::Idle, 1.0, &[], 0, None), Hit::Transparent);
+}
+
+#[test] fn clock_centred_in_idle_then_row1() {
+    let s = 1.25;
+    assert_eq!(clock_rect_for(shape_idle(), shape_idle(), s), clock_rect(s));
+    let tall = Shape { w: 150.0, h: 34.0, radius: 17.0, lift: 0.0 };
+    let at_idle = clock_rect_for(tall, tall, s);
+    let pill = pill_rect(tall, s, true).0;
+    assert_eq!((at_idle.top, at_idle.bottom), (pill.top, pill.bottom));
+    assert_eq!((at_idle.left, at_idle.right), (clock_rect(s).left, clock_rect(s).right));
+    assert_eq!(clock_rect_for(tall, shape_expanded(), s), clock_rect(s));
+    let mid = clock_rect_for(tall, lerp_shape(tall, shape_expanded(), 0.5), s);
+    assert!(mid.bottom < at_idle.bottom && mid.bottom > clock_rect(s).bottom);
+}

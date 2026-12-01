@@ -233,3 +233,48 @@ fn panel_input_debug_redacts_text() {
     let s = format!("{:?}", PanelInput::Char('q'));
     assert!(!s.contains('q'), "{s}");
 }
+
+fn btn(id: u32, enabled: bool) -> Button {
+    Button { id: WidgetId(id), label: format!("Nút {id}"), enabled }
+}
+
+#[test]
+fn actions_row_splits_buttons_evenly() {
+    let rows = vec![
+        Row::Sample { pill_dip: (128.0, 26.0), line: (4, 128.0) },
+        Row::Actions(vec![btn(1, true), btn(2, false)]),
+    ];
+    let l = layout_panel(&rows, W, S);
+    assert_eq!(l.rows[0].height(), dip_to_px(SAMPLE_DIP, S));
+    let r = l.rows[1];
+    assert_eq!(r.height(), 45);
+    let a = l.rect_of(WidgetId(1)).unwrap();
+    let b = l.rect_of(WidgetId(2)).unwrap();
+    let gap = dip_to_px(ACTIONS_GAP_DIP, S);
+    let inset = dip_to_px(ACTIONS_INSET_DIP, S);
+    assert_eq!((a.left, b.right), (0, W));
+    assert_eq!(b.left - a.right, gap);
+    assert!((a.width() - b.width()).abs() <= 1);
+    assert_eq!((a.top, a.bottom), (r.top + inset, r.bottom - inset));
+    // Nút tắt vẫn nuốt cú bấm; hàng mẫu không nhận chuột; khe giữa hai nút không trúng gì.
+    let mid_y = (r.top + r.bottom) / 2;
+    assert_eq!(l.hit(a.left + 1, mid_y, 0), Some(WidgetId(1)));
+    assert_eq!(l.hit(b.right - 1, mid_y, 0), Some(WidgetId(2)));
+    assert_eq!(l.hit(a.right + gap / 2, mid_y, 0), None);
+    assert_eq!(l.hit(a.left + 1, r.top, 0), None, "inset above the buttons");
+    assert_eq!(l.hit(W / 2, l.rows[0].top + 5, 0), None);
+}
+
+#[test]
+fn action_rects_edge_cases() {
+    let r = Rect { left: 10, top: 0, right: 110, bottom: 36 };
+    assert!(action_rects(r, 0, 1.0).is_empty());
+    let one = action_rects(r, 1, 1.0);
+    assert_eq!(one, vec![Rect { left: 10, top: 4, right: 110, bottom: 32 }]);
+    let three = action_rects(r, 3, 1.0);
+    assert_eq!(three.first().unwrap().left, 10);
+    assert_eq!(three.last().unwrap().right, 110);
+    for w in three.windows(2) {
+        assert_eq!(w[1].left - w[0].right, 8);
+    }
+}

@@ -74,6 +74,31 @@ pub fn battery_svg(percent: u8, charging: bool) -> String {
     svg(&s)
 }
 
+/// Độ mờ (bảng Tuỳ chỉnh nhanh): vòng tròn, nửa trái đặc.
+pub fn opacity_svg() -> String {
+    svg(r##"<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="#fff"/>"##)
+}
+
+/// Độ rộng: mũi tên hai đầu nằm ngang.
+pub fn width_svg() -> String {
+    svg(r##"<path d="M4 12h16M7.5 8.5L4 12l3.5 3.5M16.5 8.5L20 12l-3.5 3.5"/>"##)
+}
+
+/// Độ dày/cao: mũi tên hai đầu đứng.
+pub fn height_svg() -> String {
+    svg(r##"<path d="M12 4v16M8.5 7.5L12 4l3.5 3.5M8.5 16.5L12 20l3.5-3.5"/>"##)
+}
+
+/// Độ dày vạch: ba nét ngang dày dần.
+pub fn thickness_svg() -> String {
+    svg(r##"<path d="M5 7h14" stroke-width="1"/><path d="M5 12h14" stroke-width="2"/><path d="M5 17.5h14" stroke-width="3.2"/>"##)
+}
+
+/// Độ rộng vạch: một vạch giữa hai cột chặn.
+pub fn line_width_svg() -> String {
+    svg(r##"<path d="M4 7v10M20 7v10"/><path d="M7.5 12h9" stroke-width="3"/>"##)
+}
+
 /// Bánh răng của hàng "Cài đặt …" trong bảng.
 pub fn settings_svg() -> String {
     svg(r##"<circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/>"##)

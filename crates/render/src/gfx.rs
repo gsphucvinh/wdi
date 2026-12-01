@@ -52,9 +52,8 @@ use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windows_numerics::{Matrix3x2, Vector2};
 use windypill_core::island_anim::{clock_alpha, pill_alpha};
 use windypill_core::geometry::{
-    clock_rect, date_rect, dip_to_px, panel_content_rect, pill_rect, shape_expanded, shape_idle, shape_panel,
-    sys_icon_slot, tray_icon_slot, Hit, Rect, RectF, Shape, PILL_EXPANDED_DIP, PILL_IDLE_DIP, SHADOW_BLUR_DIP,
-    SHADOW_OFFSET_DIP,
+    clock_rect_for, date_rect, dip_to_px, panel_content_rect, pill_rect, shape_expanded, shape_panel, sys_icon_slot,
+    tray_icon_slot, Hit, Rect, RectF, Shape, PILL_EXPANDED_DIP, SHADOW_BLUR_DIP, SHADOW_OFFSET_DIP,
 };
 
 use crate::panel_draw::{icon_sources, push_layer, Painter};
@@ -64,8 +63,10 @@ pub use crate::panel_draw::PanelFrame;
 pub struct Frame<'a> {
     pub scale: f32,
     /// Hình viên thuốc (DIP). Mép làm tròn tới px nguyên (nét) khi hình đúng bằng một hình đứng yên:
-    /// `shape_idle()`, `shape_expanded()`, hoặc `shape_panel(panel.layout.viewport_height / scale)`.
+    /// `idle`, `shape_expanded()`, hoặc `shape_panel(panel.layout.viewport_height / scale)`.
     pub shape: Shape,
+    /// Hình idle hiện hành (`shape_idle_for(&look)`): mốc của shadow (idle không có) và ô đồng hồ.
+    pub idle: Shape,
     /// Độ đậm hàng 1 mở rộng (ngày, icon hệ thống) 0..=1. Đồng hồ luôn hiện.
     pub row1_alpha: f32,
     /// Độ đậm hàng icon khay 0..=1 (0 khi đang mở bảng).
@@ -649,13 +650,13 @@ impl Gfx {
                 dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
                 dc.Clear(Some(&color(0.0, 0.0, 0.0, 0.0)));
 
-                let snap = f.shape == shape_idle()
+                let snap = f.shape == f.idle
                     || f.shape == shape_expanded()
                     || f.shape.lift == 1.0
                     || f.panel.is_some_and(|p| f.shape == shape_panel(p.layout.viewport_height as f32 / f.scale));
                 let (pill, radius) = pill_rect(f.shape, f.scale, snap);
-                // Shadow theo bề ngang: idle → 0, rộng như mở rộng/bảng → đủ (như progress cũ).
-                let widen = (f.shape.w - PILL_IDLE_DIP.0) / (PILL_EXPANDED_DIP.0 - PILL_IDLE_DIP.0);
+                // Shadow theo bề ngang: idle (cỡ hiện hành) → 0, rộng như mở rộng/bảng → đủ (như progress cũ).
+                let widen = (f.shape.w - f.idle.w) / (PILL_EXPANDED_DIP.0 - f.idle.w).max(1.0);
                 // Vạch (Line) không có shadow, viền mảnh hay chữ: chỉ nền, mờ dần theo độ nâng.
                 let solid = pill_alpha(f.shape);
                 let expand = smoothstep(0.0, 1.0, widen) * solid;
@@ -683,11 +684,11 @@ impl Gfx {
 
                 let clock_a = clock_alpha(f.shape);
                 if clock_a >= 1.0 {
-                    self.draw_text(f.clock, &fonts.clock, clock_rect(f.scale), &brushes.white);
+                    self.draw_text(f.clock, &fonts.clock, clock_rect_for(f.idle, f.shape, f.scale), &brushes.white);
                 } else if clock_a > 0.003 {
                     // Giữa idle và vạch: cắt theo viên thuốc đang thấp đi, mờ theo độ nâng.
                     push_layer(dc, rf(pill), clock_a);
-                    self.draw_text(f.clock, &fonts.clock, clock_rect(f.scale), &brushes.white);
+                    self.draw_text(f.clock, &fonts.clock, clock_rect_for(f.idle, f.shape, f.scale), &brushes.white);
                     dc.PopLayer();
                 }
 

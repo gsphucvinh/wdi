@@ -55,6 +55,7 @@ pub fn settings_uri(kind: PanelKind) -> &'static str {
         PanelKind::Battery => "ms-settings:batterysaver",
         PanelKind::Network => "ms-settings:network-wifi",
         PanelKind::Bluetooth => "ms-settings:bluetooth",
+        PanelKind::Customize => "ms-settings:personalization",
     }
 }
 
@@ -76,6 +77,8 @@ impl PanelModel for PlaceholderModel {
             PanelKind::Battery => ("Pin", "Cài đặt pin"),
             PanelKind::Network => ("Wi-Fi", "Cài đặt Wi-Fi"),
             PanelKind::Bluetooth => ("Bluetooth", "Cài đặt Bluetooth"),
+            // Không dùng: Tuỳ chỉnh nhanh mở bằng `toggle_with` với model thật.
+            PanelKind::Customize => ("Tuỳ chỉnh nhanh", "Cài đặt cá nhân hoá"),
         };
         vec![
             Row::Header { title: title.to_owned(), toggle: None },
@@ -118,27 +121,45 @@ pub struct Panels {
     open_uri: fn(&str),
     /// Bảng vừa đóng: trả RAM khi hiệu ứng đóng chạy xong (vòng lặp chính hỏi `take_trim_pending`).
     trim_pending: bool,
+    /// Lệnh của model dành cho app (giao diện: xem trước/lưu), app lấy bằng `take_actions` sau mỗi event.
+    actions: Vec<Action>,
 }
 
 impl Panels {
     pub fn new() -> Self {
-        Self { model: None, new_model, open_uri: sysstatus::open_settings, trim_pending: false }
+        Self { model: None, new_model, open_uri: sysstatus::open_settings, trim_pending: false, actions: Vec::new() }
     }
 
     pub fn open_kind(&self) -> Option<PanelKind> {
         self.model.as_ref().map(|m| m.kind())
     }
 
+    /// Lệnh giao diện đang chờ app làm (theo thứ tự phát).
+    pub fn take_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.actions)
+    }
+
     /// Bấm icon hệ thống: mở bảng `kind`; đang mở đúng bảng đó thì về mở rộng; đang mở bảng khác thì đổi.
     pub fn toggle(&mut self, kind: PanelKind, view: &mut impl PanelView) {
+        let make = self.new_model;
+        self.toggle_with(kind, move || make(kind), view);
+    }
+
+    /// Như `toggle`, model mới dựng bằng `make` (bảng cần dữ liệu của app, vd. Tuỳ chỉnh nhanh cần giao diện đã lưu).
+    pub fn toggle_with(
+        &mut self,
+        kind: PanelKind,
+        make: impl FnOnce() -> Box<dyn PanelModel>,
+        view: &mut impl PanelView,
+    ) {
         if self.open_kind() == Some(kind) {
             log_line(&format!("panel_toggle_close {kind:?}"));
             self.close(view, PillState::Expanded);
             return;
         }
         // Đổi bảng: model và tài nguyên của bảng cũ bỏ trước (island tự thôi nhận phím/giữ mở của bảng cũ).
-        self.model = None;
-        let model = (self.new_model)(kind);
+        self.drop_model();
+        let model = make();
         log_line(&format!("panel_open {kind:?}"));
         // Mở lại trước khi hiệu ứng đóng xong: không trả RAM khi bảng đang mở.
         self.trim_pending = false;
@@ -165,6 +186,7 @@ impl Panels {
                     (self.open_uri)(uri);
                 }
                 Action::Close => close = true,
+                a @ (Action::PreviewAppearance(_) | Action::SaveAppearance(_)) => self.actions.push(a),
                 // Debug của Action che mật khẩu/PIN.
                 other => log_line(&format!("panel_action_unhandled {other:?}")),
             }
@@ -226,9 +248,21 @@ impl Panels {
 
     /// Drop model và tài nguyên của bảng; trả RAM sau hiệu ứng đóng.
     fn release(&mut self) {
-        if self.model.take().is_some() {
+        if self.drop_model() {
             self.trim_pending = true;
         }
+    }
+
+    /// Bỏ model (nếu có) sau khi lấy lệnh dọn dẹp của nó (`on_close`, vd. trả giao diện đã lưu).
+    fn drop_model(&mut self) -> bool {
+        let Some(mut model) = self.model.take() else { return false };
+        for a in model.on_close() {
+            match a {
+                a @ (Action::PreviewAppearance(_) | Action::SaveAppearance(_)) => self.actions.push(a),
+                other => log_line(&format!("panel_on_close_unhandled {other:?}")),
+            }
+        }
+        true
     }
 
     fn sync(&self, view: &mut impl PanelView) {
@@ -248,6 +282,8 @@ fn hold(model: &dyn PanelModel, view: &impl PanelView) -> bool {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+    use windypill_core::appearance::{Appearance, PillColor};
+    use windypill_core::panel::customize::{self, CustomizeModel};
 
     #[derive(Debug, Clone, PartialEq)]
     enum Call {
@@ -327,7 +363,7 @@ mod tests {
     }
 
     fn panels() -> Panels {
-        Panels { model: None, new_model, open_uri: record_uri, trim_pending: false }
+        Panels { model: None, new_model, open_uri: record_uri, trim_pending: false, actions: Vec::new() }
     }
 
     /// Model giả: click 9 bật/tắt ô nhập (focus + giữ mở), click 8 bật/tắt ghép đôi (giữ mở, không ô nhập).
@@ -447,7 +483,7 @@ mod tests {
 
     #[test]
     fn focus_and_hold_follow_model() {
-        let mut p = Panels { model: None, new_model: hold_model, open_uri: record_uri, trim_pending: false };
+        let mut p = Panels { model: None, new_model: hold_model, open_uri: record_uri, trim_pending: false, actions: Vec::new() };
         let mut v = FakeView::new();
         p.toggle(PanelKind::Network, &mut v);
         v.take();
@@ -464,7 +500,7 @@ mod tests {
 
     #[test]
     fn refused_focus_releases_typing_hold_so_leave_closes() {
-        let mut p = Panels { model: None, new_model: hold_model, open_uri: record_uri, trim_pending: false };
+        let mut p = Panels { model: None, new_model: hold_model, open_uri: record_uri, trim_pending: false, actions: Vec::new() };
         let mut v = FakeView::new();
         v.refuse = true;
         p.toggle(PanelKind::Network, &mut v);
@@ -484,7 +520,7 @@ mod tests {
 
     #[test]
     fn refused_focus_keeps_pairing_hold() {
-        let mut p = Panels { model: None, new_model: hold_model, open_uri: record_uri, trim_pending: false };
+        let mut p = Panels { model: None, new_model: hold_model, open_uri: record_uri, trim_pending: false, actions: Vec::new() };
         let mut v = FakeView::new();
         v.refuse = true;
         p.toggle(PanelKind::Bluetooth, &mut v);
@@ -501,6 +537,72 @@ mod tests {
         p.on_keyboard_focus(false, &mut v);
         assert_eq!(v.take(), vec![Call::Hold(true)]);
         assert!(!v.leave_elapsed());
+    }
+
+    fn customize(p: &mut Panels, v: &mut FakeView, saved: Appearance) {
+        p.toggle_with(PanelKind::Customize, move || Box::new(CustomizeModel::new(saved)), v);
+    }
+
+    #[test]
+    fn customize_preview_and_apply_reach_app() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        let saved = Appearance::default();
+        customize(&mut p, &mut v, saved);
+        assert_eq!(p.open_kind(), Some(PanelKind::Customize));
+        assert!(p.take_actions().is_empty());
+        p.input(PanelInput::Slide(customize::PILL_WIDTH, 1.0), &mut v);
+        let wide = Appearance { pill_width_dip: 200.0, ..saved };
+        assert_eq!(p.take_actions(), vec![Action::PreviewAppearance(wide)]);
+        p.input(PanelInput::Click(customize::APPLY), &mut v);
+        assert_eq!(p.take_actions(), vec![Action::SaveAppearance(wide)]);
+        assert_eq!(p.open_kind(), Some(PanelKind::Customize), "apply keeps the panel open");
+        // Đã áp dụng: đóng không trả về gì.
+        p.toggle_with(PanelKind::Customize, || unreachable!(), &mut v);
+        assert_eq!(v.take().last(), Some(&Call::Close(PillState::Expanded)));
+        assert!(p.take_actions().is_empty());
+    }
+
+    #[test]
+    fn customize_closed_unapplied_returns_saved_on_every_path() {
+        let saved = Appearance { color: PillColor::Moss, ..Appearance::default() };
+        let preview = |p: &mut Panels, v: &mut FakeView| {
+            p.input(PanelInput::Slide(customize::OPACITY, 0.0), v);
+            assert_eq!(p.take_actions().len(), 1);
+        };
+        let back = vec![Action::PreviewAppearance(saved)];
+
+        // Rời chuột 800 ms: island đóng và báo.
+        let (mut p, mut v) = (panels(), FakeView::new());
+        customize(&mut p, &mut v, saved);
+        preview(&mut p, &mut v);
+        assert!(v.leave_elapsed());
+        p.closed(&v);
+        assert_eq!(p.take_actions(), back);
+        assert!(p.take_trim_pending());
+
+        // Đổi sang bảng hệ thống.
+        let (mut p, mut v) = (panels(), FakeView::new());
+        customize(&mut p, &mut v, saved);
+        preview(&mut p, &mut v);
+        p.toggle(PanelKind::Volume, &mut v);
+        assert_eq!(p.take_actions(), back);
+        assert_eq!(p.open_kind(), Some(PanelKind::Volume));
+
+        // Esc.
+        let (mut p, mut v) = (panels(), FakeView::new());
+        customize(&mut p, &mut v, saved);
+        preview(&mut p, &mut v);
+        p.input(PanelInput::Key(EditKey::Escape), &mut v);
+        assert_eq!(p.take_actions(), back);
+
+        // Hoàn tác: xem trước lại giá trị đã lưu, bảng vẫn mở.
+        let (mut p, mut v) = (panels(), FakeView::new());
+        customize(&mut p, &mut v, saved);
+        preview(&mut p, &mut v);
+        p.input(PanelInput::Click(customize::REVERT), &mut v);
+        assert_eq!(p.take_actions(), back);
+        p.closed(&v);
+        assert!(p.take_actions().is_empty(), "stale close report: panel still shown");
     }
 
     #[test]

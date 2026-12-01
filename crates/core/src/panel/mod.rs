@@ -1,12 +1,14 @@
 //! Bảng hệ thống (âm lượng, pin, mạng, Bluetooth) mở ra từ island: kiểu chung cho mọi bảng.
 //! Model của bảng là logic thuần: dựng `Row` từ trạng thái hệ thống, đổi thao tác thành `Action`.
 
+pub mod customize;
 pub mod layout;
 pub mod text_field;
 pub mod widgets;
 
 use std::fmt;
 
+use crate::appearance::Appearance;
 use widgets::Row;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -15,6 +17,8 @@ pub enum PanelKind {
     Battery,
     Network,
     Bluetooth,
+    /// Bảng Tuỳ chỉnh nhanh (mở từ menu chuột phải).
+    Customize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -92,6 +96,10 @@ pub enum Action {
     BtStopDiscovery,
     BtPair(String),
     BtPairRespond { accept: bool, pin: Option<String> },
+    /// Xem trước giao diện trên island (chưa lưu).
+    PreviewAppearance(Appearance),
+    /// Lưu giao diện vào `HKCU\Software\WindyPill` và áp cho island.
+    SaveAppearance(Appearance),
     Close,
 }
 
@@ -128,6 +136,8 @@ impl fmt::Debug for Action {
             Self::BtPairRespond { accept, pin } => {
                 f.debug_struct("BtPairRespond").field("accept", accept).field("pin", &redacted(pin)).finish()
             }
+            Self::PreviewAppearance(a) => f.debug_tuple("PreviewAppearance").field(a).finish(),
+            Self::SaveAppearance(a) => f.debug_tuple("SaveAppearance").field(a).finish(),
             Self::Close => f.write_str("Close"),
         }
     }
@@ -142,4 +152,9 @@ pub trait PanelModel {
     fn focused_input(&self) -> Option<WidgetId>;
     /// Không đóng bảng khi chuột rời đi (đang nhập hoặc đang ghép đôi).
     fn holds_open(&self) -> bool;
+    /// Bảng sắp đóng (mọi đường: bấm lại, đổi bảng, rời chuột, Esc, ẩn…): lệnh dọn dẹp cuối cùng
+    /// (vd. Tuỳ chỉnh nhanh trả giao diện đã lưu khi chưa áp dụng). Mặc định không có.
+    fn on_close(&mut self) -> Vec<Action> {
+        Vec::new()
+    }
 }

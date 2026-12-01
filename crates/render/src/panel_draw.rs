@@ -21,7 +21,7 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows_numerics::{Matrix3x2, Vector2};
 use windypill_core::geometry::{dip_to_px, Rect};
 use windypill_core::panel::layout::{
-    slider_thumb_x, slider_track, PanelLayout, BUTTON_DIP, BUTTON_INSET_DIP, INPUT_GAP_DIP, REVEAL_DIP,
+    action_rects, slider_thumb_x, slider_track, PanelLayout, BUTTON_DIP, BUTTON_INSET_DIP, INPUT_GAP_DIP, REVEAL_DIP,
     SLIDER_ICON_DIP, SLIDER_LABEL_DIP,
 };
 use windypill_core::panel::widgets::{Button, Row, Tone};
@@ -70,6 +70,8 @@ const FIELD_INSET_DIP: f32 = 4.0;
 const CARET_DIP: f32 = 16.0;
 /// Phần mờ của hàng/nút bị tắt.
 const DISABLED_ALPHA: f32 = 0.4;
+/// Hàng mẫu: khoảng giữa viên thuốc mẫu và vạch mẫu.
+const SAMPLE_GAP_DIP: f32 = 8.0;
 
 /// Mọi icon SVG mà `rows` cần (để nạp trước BeginDraw).
 pub(crate) fn icon_sources(rows: &[Row]) -> Vec<&str> {
@@ -179,6 +181,12 @@ impl Painter<'_> {
             Row::Status { text, tone } => self.status(text, *tone, r),
             Row::Link { id, icon, title } => self.link(*id, icon, title, r, p, t),
             Row::Separator => self.separator(r),
+            Row::Actions(buttons) => {
+                for (b, area) in buttons.iter().zip(action_rects(r, buttons.len(), self.scale)) {
+                    self.button(b, ri(area), p);
+                }
+            }
+            Row::Sample { pill_dip, line } => self.sample(*pill_dip, *line, r),
         }
     }
 
@@ -513,6 +521,28 @@ impl Painter<'_> {
         }
         self.icon(icon, r.left as f32 + self.px(ICON_CX_DIP), Self::mid(r), self.px(ICON_DIP), t);
         self.row_text(title, &self.fonts.body, r, r.left as f32 + self.px(TEXT_X_DIP), r.right as f32 - self.px(PAD_DIP), &b.white);
+    }
+
+    /// Mẫu cỡ thật: viên thuốc idle (nền trắng 22%, viền mảnh) và bên dưới là vạch thu nhỏ (trắng 62%), căn giữa
+    /// hàng. Vẽ bằng trắng chứ không bằng màu nền: nền bảng đã là màu đó, mẫu cùng màu sẽ không thấy.
+    fn sample(&self, (pill_w, pill_h): (f32, f32), (line_px, line_w): (u32, f32), r: Rect) {
+        let b = self.brushes;
+        let (pw, ph) = (self.px(pill_w), self.px(pill_h));
+        let (lw, lh) = (self.px(line_w), line_px as f32);
+        let gap = self.px(SAMPLE_GAP_DIP);
+        let cx = ((r.left + r.right) / 2) as f32;
+        let top = r.top as f32 + ((r.height() as f32 - (ph + gap + lh)) / 2.0).round();
+        let pill = rect(cx - (pw / 2.0).round(), top, cx - (pw / 2.0).round() + pw, top + ph);
+        self.fill_round(pill, ph / 2.0, &b.track);
+        let edge = D2D1_ROUNDED_RECT {
+            rect: rect(pill.left + 0.5, pill.top + 0.5, pill.right - 0.5, pill.bottom - 0.5),
+            radiusX: ph / 2.0 - 0.5,
+            radiusY: ph / 2.0 - 0.5,
+        };
+        unsafe { self.rt().DrawRoundedRectangle(&edge, &b.sep, 1.0, None) };
+        let lt = top + ph + gap;
+        let ll = cx - (lw / 2.0).round();
+        self.fill_round(rect(ll, lt, ll + lw, lt + lh), lh / 2.0, &b.dim);
     }
 
     fn separator(&self, r: Rect) {

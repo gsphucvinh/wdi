@@ -48,8 +48,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windypill_core::appearance::Appearance;
 use windypill_core::auto_hide::{Activity, AutoHide, Cmd, COLLAPSE_MS, REVEAL_MS};
 use windypill_core::geometry::{
-    hit_test, hit_test_shown, idle_region, lerp_shape, max_tray_icons, panel_content_rect,
-    shape_expanded, shape_idle, shape_line, shape_panel, window_size_max, Hit, PillState, Rect, Shape,
+    hit_test, hit_test_idle, hit_test_shown, idle_region_for, lerp_shape, max_tray_icons, panel_content_rect,
+    shape_expanded, shape_idle_for, shape_line, shape_panel, window_size_max, Hit, PillState, Rect, Shape,
 };
 use windypill_core::island_anim::{alphas, wheel_scroll, window_plan, Alphas, LIVE_ALPHA};
 use windypill_core::log;
@@ -338,7 +338,7 @@ impl Inner {
     /// Hình đứng yên của trạng thái hiện tại (đúng các hàm mà `Gfx` nhận ra để vẽ nét).
     fn rest_shape(&self) -> Shape {
         match self.state {
-            PillState::Idle => shape_idle(),
+            PillState::Idle => self.idle_shape(),
             PillState::Expanded => shape_expanded(),
             PillState::Panel(_) => {
                 shape_panel(self.panel.as_ref().map_or(0, |p| p.layout.viewport_height) as f32 / self.scale)
@@ -349,6 +349,11 @@ impl Inner {
 
     fn line_shape(&self) -> Shape {
         shape_line(&self.look, self.scale)
+    }
+
+    /// Viên thuốc idle theo giao diện hiện hành (rộng/cao cấu hình được; Expanded/Panel giữ 380 DIP).
+    fn idle_shape(&self) -> Shape {
+        shape_idle_for(&self.look)
     }
 
     /// Tương tác đang diễn ra và chuột có đang trên vạch không (cho `AutoHide::observe`).
@@ -408,7 +413,7 @@ impl Inner {
                         self.auto.fullscreen()
                     ));
                     if self.state == PillState::Line {
-                        self.transition(PillState::Idle, shape_idle());
+                        self.transition(PillState::Idle, self.idle_shape());
                     }
                 }
             }
@@ -432,6 +437,13 @@ impl Inner {
             let target = self.line_shape();
             self.anim = Some(ShapeAnim { from: self.shape, to: target, spec: SHRINK_SPRING, start: Instant::now() });
         }
+        if (old.pill_width_dip, old.pill_height_dip) != (a.pill_width_dip, a.pill_height_dip)
+            && self.state == PillState::Idle
+        {
+            // Đang idle (hoặc đang thu về idle): chạy tiếp từ hình đang vẽ sang cỡ idle mới; vùng nhận chuột theo.
+            let target = self.idle_shape();
+            self.anim = Some(ShapeAnim { from: self.shape, to: target, spec: SHRINK_SPRING, start: Instant::now() });
+        }
         if old.auto_hide != a.auto_hide {
             let cmds = self.auto.set_auto_hide(a.auto_hide);
             self.apply(cmds);
@@ -448,6 +460,7 @@ impl Inner {
     fn draw_once(&mut self) -> Result<()> {
         let a = self.alphas();
         let active_sys = self.active_sys();
+        let idle = self.idle_shape();
         let Some(gfx) = self.gfx.as_mut() else { return Ok(()) };
         let n = self.tray.len().min(max_tray_icons(self.scale));
         let panel_hover = match self.hover {
@@ -461,6 +474,7 @@ impl Inner {
         let frame = Frame {
             scale: self.scale,
             shape: self.shape,
+            idle,
             row1_alpha: a.row1,
             tray_alpha: a.tray,
             clock: &self.clock,
@@ -543,7 +557,7 @@ impl Inner {
     /// vùng bo góc theo viên thuốc; cửa sổ vẽ rộng bằng khung, cao vừa hiệu ứng / hình đứng yên.
     fn sync_windows(&mut self) {
         let flags: SET_WINDOW_POS_FLAGS = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW | SWP_NOCOPYBITS;
-        let rest = (self.state == PillState::Idle && !self.animating()).then(|| idle_region(self.scale));
+        let rest = (self.state == PillState::Idle && !self.animating()).then(|| idle_region_for(self.idle_shape(), self.scale));
         let anim = self.anim.as_ref().map(|a| (a.from, a.to));
         let plan = window_plan(self.shape, anim, rest, self.scale, self.window.height());
         if plan.visual_h != self.visual_h {
@@ -658,7 +672,7 @@ impl Inner {
             // Vạch do luật tự ẩn quyết định (`set_auto_hide`, `set_fullscreen`).
             (_, PillState::Line) => log::line("set_state_line_ignored"),
             (PillState::Panel(_), to) => self.close_by_island(to),
-            (_, PillState::Idle) => self.transition(PillState::Idle, shape_idle()),
+            (_, PillState::Idle) => self.transition(PillState::Idle, self.idle_shape()),
             (_, PillState::Expanded) => self.transition(PillState::Expanded, shape_expanded()),
         }
     }
@@ -716,7 +730,7 @@ impl Inner {
         }
         // Liệt kê đủ: trạng thái mới (vd. `Line`) phải tự chọn hình đích ở đây.
         let (to, target) = match to {
-            PillState::Idle => (PillState::Idle, shape_idle()),
+            PillState::Idle => (PillState::Idle, self.idle_shape()),
             PillState::Expanded | PillState::Panel(_) => (PillState::Expanded, shape_expanded()),
             PillState::Line => (PillState::Line, self.line_shape()),
         };
@@ -905,6 +919,9 @@ impl Inner {
             return hit_test_shown(x, y, self.state, self.shape, self.scale, &[], 0, None);
         }
         if !self.animating() {
+            if self.state == PillState::Idle {
+                return hit_test_idle(x, y, self.idle_shape(), self.scale);
+            }
             return hit_test(x, y, self.state, self.scale, tray, self.sys.len(), panel);
         }
         // Đang hiệu ứng: theo hình đang vẽ; chỉ phần đã hiện hẳn nhận chuột.
@@ -1026,7 +1043,7 @@ impl Inner {
         self.pressed = None;
         match self.state {
             PillState::Idle | PillState::Line => {}
-            PillState::Expanded => self.transition(PillState::Idle, shape_idle()),
+            PillState::Expanded => self.transition(PillState::Idle, self.idle_shape()),
             PillState::Panel(_) => self.arm_leave_if_free(),
         }
         self.set_hover(Hit::Transparent);
@@ -1044,7 +1061,7 @@ impl Inner {
             GRACE_TIMER => {
                 self.grace_armed = false;
                 if self.state == PillState::Expanded {
-                    self.transition(PillState::Idle, shape_idle());
+                    self.transition(PillState::Idle, self.idle_shape());
                 }
             }
             LEAVE_TIMER => {
@@ -1250,7 +1267,7 @@ impl Inner {
         self.hover = None;
         self.pressed = None;
         self.cursor = None;
-        self.shape = shape_idle();
+        self.shape = self.idle_shape();
         self.sync_windows();
         self.draw();
         if let Some(g) = &self.gfx {
@@ -1466,7 +1483,7 @@ impl Island {
                     scale,
                     window: Rect { left: 0, top: 0, right: 0, bottom: 0 },
                     state: PillState::Idle,
-                    shape: shape_idle(),
+                    shape: shape_idle_for(&Appearance::default()),
                     anim: None,
                     fade: None,
                     panel: None,

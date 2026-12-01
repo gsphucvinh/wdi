@@ -44,6 +44,11 @@ pub enum Row {
     /// Hàng "Cài đặt …".
     Link { id: WidgetId, icon: String, title: String },
     Separator,
+    /// Hàng nút chia đều bề ngang (vd. "Hoàn tác", "Áp dụng").
+    Actions(Vec<Button>),
+    /// Mẫu xem trước kích thước: viên thuốc idle `pill_dip` (rộng, cao DIP) và vạch thu nhỏ `line`
+    /// (dày px vật lý, rộng DIP), vẽ đúng cỡ thật, căn giữa.
+    Sample { pill_dip: (f32, f32), line: (u32, f32) },
 }
 
 /// `Input.display` có thể là mật khẩu đang hiện: không in ra.
@@ -90,6 +95,10 @@ impl fmt::Debug for Row {
                 f.debug_struct("Link").field("id", id).field("icon", icon).field("title", title).finish()
             }
             Self::Separator => f.write_str("Separator"),
+            Self::Actions(buttons) => f.debug_tuple("Actions").field(buttons).finish(),
+            Self::Sample { pill_dip, line } => {
+                f.debug_struct("Sample").field("pill_dip", pill_dip).field("line", line).finish()
+            }
         }
     }
 }

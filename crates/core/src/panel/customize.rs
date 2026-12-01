@@ -1,0 +1,191 @@
+//! Bảng Tuỳ chỉnh nhanh: màu, độ mờ, cỡ viên thuốc idle, cỡ vạch thu nhỏ. Kéo/bấm là xem trước ngay trên island
+//! (`PreviewAppearance`); "Áp dụng" lưu (`SaveAppearance`); "Hoàn tác" và đóng bảng khi chưa áp dụng trả về
+//! giao diện đã lưu. `auto_hide` không thuộc bảng này (menu chuột phải giữ nó; app ghi đè khi áp).
+
+use super::widgets::{Button, Row, Tone};
+use super::{Action, PanelInput, PanelKind, PanelModel, WidgetId};
+use crate::appearance::{
+    Appearance, PillColor, LINE_THICKNESS_RANGE, LINE_WIDTH_RANGE, OPACITY_RANGE, PILL_HEIGHT_RANGE, PILL_WIDTH_RANGE,
+};
+use crate::glyphs::{height_svg, line_width_svg, opacity_svg, thickness_svg, width_svg};
+
+/// Mẫu màu thứ `i` (theo `PillColor::ALL`) là `WidgetId(COLOR_BASE + i)`.
+pub const COLOR_BASE: u32 = 10;
+pub const OPACITY: WidgetId = WidgetId(20);
+pub const PILL_WIDTH: WidgetId = WidgetId(22);
+pub const PILL_HEIGHT: WidgetId = WidgetId(24);
+pub const LINE_THICKNESS: WidgetId = WidgetId(26);
+pub const LINE_WIDTH: WidgetId = WidgetId(28);
+pub const REVERT: WidgetId = WidgetId(30);
+pub const APPLY: WidgetId = WidgetId(31);
+
+pub fn color_id(c: PillColor) -> WidgetId {
+    WidgetId(COLOR_BASE + c.index())
+}
+
+/// Nút icon bên trái thanh trượt (chỉ để trang trí; bấm không làm gì) = id thanh trượt + 1.
+fn icon_id(slider: WidgetId) -> WidgetId {
+    WidgetId(slider.0 + 1)
+}
+
+/// Thanh trượt `id`: khoảng giá trị (bước 1 đơn vị lưu: phần trăm, DIP, px).
+fn range(id: WidgetId) -> Option<(f32, f32)> {
+    Some(match id {
+        OPACITY => (OPACITY_RANGE.0 * 100.0, OPACITY_RANGE.1 * 100.0),
+        PILL_WIDTH => PILL_WIDTH_RANGE,
+        PILL_HEIGHT => PILL_HEIGHT_RANGE,
+        LINE_THICKNESS => (LINE_THICKNESS_RANGE.0 as f32, LINE_THICKNESS_RANGE.1 as f32),
+        LINE_WIDTH => LINE_WIDTH_RANGE,
+        _ => return None,
+    })
+}
+
+/// Giá trị đơn vị lưu (phần trăm/DIP/px) của thanh trượt `id` trong `a`.
+fn units(a: &Appearance, id: WidgetId) -> f32 {
+    match id {
+        OPACITY => a.opacity * 100.0,
+        PILL_WIDTH => a.pill_width_dip,
+        PILL_HEIGHT => a.pill_height_dip,
+        LINE_THICKNESS => a.line_thickness_px as f32,
+        LINE_WIDTH => a.line_width_dip,
+        _ => 0.0,
+    }
+}
+
+fn with_units(a: Appearance, id: WidgetId, v: f32) -> Appearance {
+    let mut a = a;
+    match id {
+        OPACITY => a.opacity = v / 100.0,
+        PILL_WIDTH => a.pill_width_dip = v,
+        PILL_HEIGHT => a.pill_height_dip = v,
+        LINE_THICKNESS => a.line_thickness_px = v as u32,
+        LINE_WIDTH => a.line_width_dip = v,
+        _ => {}
+    }
+    a.clamped()
+}
+
+/// Vị trí 0..=1 của giá trị đơn vị `v` trên thanh trượt `id`.
+fn position(id: WidgetId, v: f32) -> f32 {
+    let Some((lo, hi)) = range(id) else { return 0.0 };
+    ((v - lo) / (hi - lo)).clamp(0.0, 1.0)
+}
+
+/// Giá trị đơn vị (làm tròn tới bước 1, kẹp vào khoảng) tại vị trí `t` của thanh trượt `id`; `t` lạ (NaN) → None.
+fn value_at(id: WidgetId, t: f32) -> Option<f32> {
+    let (lo, hi) = range(id)?;
+    if !t.is_finite() {
+        return None;
+    }
+    Some((lo + t.clamp(0.0, 1.0) * (hi - lo)).round().clamp(lo, hi))
+}
+
+pub struct CustomizeModel {
+    /// Giao diện đã lưu (lúc mở bảng hoặc lần "Áp dụng" gần nhất).
+    saved: Appearance,
+    /// Giao diện đang xem trước.
+    current: Appearance,
+}
+
+impl CustomizeModel {
+    pub fn new(saved: Appearance) -> Self {
+        let saved = saved.clamped();
+        Self { saved, current: saved }
+    }
+
+    pub fn current(&self) -> Appearance {
+        self.current
+    }
+
+    pub fn saved(&self) -> Appearance {
+        self.saved
+    }
+
+    /// Có thay đổi chưa áp dụng.
+    pub fn dirty(&self) -> bool {
+        self.current != self.saved
+    }
+
+    fn slider(&self, id: WidgetId, icon: String, label: String) -> Row {
+        Row::Slider { id, icon: (icon_id(id), icon), value: position(id, units(&self.current, id)), label }
+    }
+
+    fn preview(&mut self, next: Appearance) -> Vec<Action> {
+        if next == self.current {
+            return Vec::new();
+        }
+        self.current = next;
+        vec![Action::PreviewAppearance(next)]
+    }
+}
+
+impl PanelModel for CustomizeModel {
+    fn kind(&self) -> PanelKind {
+        PanelKind::Customize
+    }
+
+    /// Thứ tự theo spec: màu, độ mờ, viên thuốc (rộng, dày), vạch (dày, rộng), nút. Thêm chú thích nhóm và hàng
+    /// mẫu viên thuốc/vạch; không có tiêu đề để vừa đúng 360 DIP (không cuộn).
+    fn rows(&self) -> Vec<Row> {
+        let a = &self.current;
+        let caption = |text: &str| Row::Status { text: text.to_owned(), tone: Tone::Normal };
+        vec![
+            Row::Segmented {
+                options: PillColor::ALL.iter().map(|&c| (color_id(c), c.label().to_owned())).collect(),
+                selected: PillColor::ALL.iter().position(|&c| c == a.color),
+            },
+            self.slider(OPACITY, opacity_svg(), format!("{}%", (a.opacity * 100.0).round())),
+            caption("Viên thuốc"),
+            self.slider(PILL_WIDTH, width_svg(), format!("{}", a.pill_width_dip.round())),
+            self.slider(PILL_HEIGHT, height_svg(), format!("{}", a.pill_height_dip.round())),
+            caption("Vạch thu nhỏ"),
+            self.slider(LINE_THICKNESS, thickness_svg(), format!("{} px", a.line_thickness_px)),
+            self.slider(LINE_WIDTH, line_width_svg(), format!("{}", a.line_width_dip.round())),
+            Row::Sample {
+                pill_dip: (a.pill_width_dip, a.pill_height_dip),
+                line: (a.line_thickness_px, a.line_width_dip),
+            },
+            Row::Actions(vec![
+                Button { id: REVERT, label: "Hoàn tác".to_owned(), enabled: self.dirty() },
+                Button { id: APPLY, label: "Áp dụng".to_owned(), enabled: self.dirty() },
+            ]),
+        ]
+    }
+
+    fn input(&mut self, i: PanelInput) -> Vec<Action> {
+        match i {
+            PanelInput::Click(APPLY) if self.dirty() => {
+                self.saved = self.current;
+                vec![Action::SaveAppearance(self.current)]
+            }
+            PanelInput::Click(REVERT) if self.dirty() => self.preview(self.saved),
+            PanelInput::Click(WidgetId(id)) if (COLOR_BASE..COLOR_BASE + PillColor::ALL.len() as u32).contains(&id) => {
+                let color = PillColor::from_index(id - COLOR_BASE);
+                self.preview(Appearance { color, ..self.current })
+            }
+            PanelInput::Slide(id, t) => match value_at(id, t) {
+                Some(v) => self.preview(with_units(self.current, id, v)),
+                None => Vec::new(),
+            },
+            _ => Vec::new(),
+        }
+    }
+
+    fn focused_input(&self) -> Option<WidgetId> {
+        None
+    }
+
+    fn holds_open(&self) -> bool {
+        false
+    }
+
+    /// Đóng khi chưa áp dụng: trả island về giao diện đã lưu.
+    fn on_close(&mut self) -> Vec<Action> {
+        if self.dirty() {
+            self.current = self.saved;
+            vec![Action::PreviewAppearance(self.saved)]
+        } else {
+            Vec::new()
+        }
+    }
+}

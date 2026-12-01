@@ -29,7 +29,8 @@ use windypill_core::appearance::Appearance;
 use windypill_core::context_menu::{MenuCmd, MenuState};
 use windypill_core::geometry::{tray_icon_px, Hit, PillState, Rect};
 use windypill_core::glyphs::{battery_svg, network_svg, volume_svg};
-use windypill_core::panel::{PanelInput, PanelKind};
+use windypill_core::panel::customize::CustomizeModel;
+use windypill_core::panel::{Action, PanelInput, PanelKind};
 use windypill_core::taskbar_guard::{restore_persisted, TaskbarGuard};
 use windypill_core::tray_proto::MouseButton;
 use windypill_platform::{
@@ -176,7 +177,8 @@ struct App {
     chord: Option<ChordHook>,
     app_icons: AppIcons,
     sys_items: Vec<SysItem>,
-    /// Giao diện đã lưu (đọc lúc khởi động; menu đổi `auto_hide`).
+    /// Giao diện đã lưu (đọc lúc khởi động; menu đổi `auto_hide`, "Áp dụng" của Tuỳ chỉnh nhanh đổi phần còn lại).
+    /// Cả hai nơi ghi registry đều ghi đúng giá trị này, nên không đè nhau; xem trước không đổi nó.
     look: Appearance,
     /// Đang theo dõi menu của app khay vừa được chuyển chuột phải.
     tray_menu_watch: Option<TrayMenuWatch>,
@@ -318,7 +320,7 @@ impl App {
 
     /// Menu chuột phải của island; chờ tới khi menu đóng rồi làm theo lệnh đã chọn.
     fn context_menu(&mut self, x: i32, y: i32) {
-        let state = MenuState { auto_hide: self.look.auto_hide, quick_customize: false };
+        let state = MenuState { auto_hide: self.look.auto_hide, quick_customize: true };
         self.island.set_menu_open(true);
         let cmd = show_island_menu(self.island.hwnd(), x, y, state);
         self.island.set_menu_open(false);
@@ -337,8 +339,40 @@ impl App {
                 log_line("menu_quit");
                 unsafe { PostQuitMessage(0) };
             }
+            Some(MenuCmd::QuickCustomize) => {
+                // Đang mở thì để nguyên (không đóng như bấm lại icon). Mở từ idle: island giãn thẳng ra bảng.
+                if self.panels.open_kind() != Some(PanelKind::Customize) {
+                    let saved = self.look;
+                    self.panels.toggle_with(
+                        PanelKind::Customize,
+                        move || Box::new(CustomizeModel::new(saved)),
+                        &mut self.island,
+                    );
+                }
+            }
             // Mục mờ (chưa có): không bao giờ được chọn.
-            Some(MenuCmd::QuickCustomize | MenuCmd::Settings) | None => {}
+            Some(MenuCmd::Settings) | None => {}
+        }
+    }
+
+    /// Lệnh giao diện của bảng (Tuỳ chỉnh nhanh): xem trước chỉ đổi island; lưu ghi registry và thành giao diện
+    /// đã lưu (`look`). `auto_hide` luôn lấy từ `look` (menu giữ nó), để bảng không ghi đè lựa chọn của menu.
+    fn apply_panel_actions(&mut self) {
+        for a in self.panels.take_actions() {
+            match a {
+                Action::PreviewAppearance(a) => {
+                    let a = Appearance { auto_hide: self.look.auto_hide, ..a };
+                    self.island.set_appearance(&a);
+                }
+                Action::SaveAppearance(a) => {
+                    self.look = Appearance { auto_hide: self.look.auto_hide, ..a }.clamped();
+                    log_line(&format!("customize_save {:?}", self.look));
+                    // Lỗi ghi đã được log; vẫn áp cho phiên này.
+                    let _ = save_appearance(&self.look);
+                    self.island.set_appearance(&self.look);
+                }
+                other => log_line(&format!("panel_action_unhandled {other:?}")),
+            }
         }
     }
 
@@ -689,6 +723,8 @@ fn run(
         let mut handled_any = false;
         while let Some(ev) = pop() {
             app.handle(ev, guard);
+            // Bảng có thể vừa xem trước/lưu giao diện, hoặc vừa đóng khi chưa áp dụng (trả giao diện đã lưu).
+            app.apply_panel_actions();
             handled_any = true;
         }
         if handled_any {
