@@ -50,7 +50,7 @@
 
 **Files:** Modify `crates/core/src/geometry.rs` (`PillState::Line`, `fn shape_line(a: &Appearance, scale) -> Shape`, vị trí y = 0), `crates/core/src/island_anim.rs` hoặc module thuần mới cho máy trạng thái tự ẩn, `crates/render/src/island.rs`, test core.
 
-- [ ] Test thuần: Idle + tự ẩn bật + 2 s không tương tác → Line; tương tác trong 2 s thì đặt lại; Line + chuột 300 ms → Idle; chuột rời trước 300 ms → vẫn Line; tự ẩn tắt khi ở Line → Idle ngay; bảng mở/ô nhập/menu mở → không thu.
+- [ ] Test thuần: Idle + tự ẩn bật + 2 s không tương tác → Line; tương tác trong 2 s thì đặt lại; Line + chuột 300 ms → Idle; chuột rời trước 300 ms → vẫn Line; tự ẩn tắt khi ở Line → Idle ngay; bảng mở/ô nhập/menu mở → không thu; toàn màn hình bật → Line ngay (kể cả tự ẩn tắt), trong lúc toàn màn hình áp luật tự ẩn; hết toàn màn hình + tự ẩn tắt → Idle. App thay `island.show(!fullscreen)` bằng báo toàn màn hình cho máy trạng thái (không ẩn hẳn).
 - [ ] Cài hai timer một lần; hiệu ứng spring Line↔Idle; cửa sổ nhận chuột ở Line chỉ bằng vạch.
 - [ ] Thử: `island_demo` hoặc app; log `anim frames=` ≥ 50 fps; commit `feat: auto-hide island into a thin line`.
 

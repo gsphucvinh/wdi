@@ -35,6 +35,7 @@ Bill muốn app hiển thị full-screen, island nổi đè lên như overlay, n
 - Idle → Line: khi tự ẩn đang bật, sau 2 s không tương tác. "Tương tác" = chuột trên island, bảng đang mở, ô nhập có focus, đang kéo thanh trượt, menu chuột phải đang mở. Dùng timer một lần, đặt lại mỗi lần tương tác kết thúc.
 - Line → Idle: chuột ở trên vạch liên tục 300 ms. Hiệu ứng dùng spring sẵn có (`lerp_shape` giữa hình vạch và hình idle; vạch dịch từ y = 0 xuống vị trí idle).
 - Không vào Line khi tự ẩn tắt. Tắt tự ẩn khi đang ở Line thì hiện lại Idle ngay.
+- App toàn màn hình (`ABN_FULLSCREENAPP` bật): island thu về Line bằng hiệu ứng (không ẩn hẳn), bất kể tự ẩn bật hay tắt (Bill chốt 2026-12-01). Trong lúc toàn màn hình, island cư xử như tự ẩn đang bật: rê 300 ms → Idle, hết tương tác 2 s → Line. Hết toàn màn hình: tự ẩn tắt thì về Idle, bật thì giữ luật tự ẩn.
 - Phím ` + Space vẫn ẩn/hiện hẳn island như cũ (kể cả khi đang ở Line).
 
 ### Nền mờ và blur
@@ -78,5 +79,5 @@ Làm ngay sau Task 6 của kế hoạch bảng hệ thống (cùng sửa `island
 ## Kiểm chứng
 
 - `cargo test`: `Appearance` kẹp giá trị; hình Line; chuyển Idle↔Line theo thời gian (logic thuần); model bảng Tuỳ chỉnh (xem trước, áp dụng, hoàn tác).
-- Thử tay với Bill: app maximize lấp kín mép trên; bấm được tab trình duyệt khi island ở Line; 2 s thu, 300 ms hiện; menu chuột phải đủ 6 mục; tuỳ chỉnh rồi hoàn tác/áp dụng; khởi động lại vẫn giữ cấu hình; game/video toàn màn hình vẫn ẩn island.
+- Thử tay với Bill: app maximize lấp kín mép trên; bấm được tab trình duyệt khi island ở Line; 2 s thu, 300 ms hiện; menu chuột phải đủ 6 mục; tuỳ chỉnh rồi hoàn tác/áp dụng; khởi động lại vẫn giữ cấu hình; game/video toàn màn hình thu island về vạch, rê chuột lên vạch thì hiện lại.
 - Đo lại `measure.ps1 -BaselineProcess explorer` với tự ẩn bật.
