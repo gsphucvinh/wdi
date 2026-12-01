@@ -426,6 +426,11 @@ impl WifiModel {
         };
         if self.radio != Radio::On {
             self.scan_on_radio = false;
+            // Lượt nối mạng mới đang chờ bị radio cắt ngang: xoá profile phiên vừa tạo (review I1), kẻo Windows tự
+            // nối lại bằng khoá chưa kiểm chứng. Lệnh vào `out` (người gọi lấy ra).
+            if let Some(a) = self.connecting.as_ref().filter(|a| a.kind != AttemptKind::Saved) {
+                self.out.push(Action::WifiDropCreated { ssid: a.ssid.clone() });
+            }
             self.clear_activity();
             self.networks.clear();
             self.scanning = false;
@@ -613,12 +618,15 @@ impl WifiModel {
             Radio::Unknown | Radio::Missing => return Vec::new(),
         };
         // Lạc quan: đổi ngay; kết quả đọc lại (`TAG_RADIO`) sửa nếu Windows không nhận.
+        self.out.clear();
         self.set_radio(Some(on));
         if on {
             self.scan_on_radio = true;
             self.scanning = true;
         }
-        vec![Action::WifiSetRadio(on)]
+        let mut v = std::mem::take(&mut self.out);
+        v.push(Action::WifiSetRadio(on));
+        v
     }
 
     /// Radio đọc lại (lúc mở, sau lệnh bật/tắt). Vừa từ tắt sang bật: quét.
@@ -633,11 +641,12 @@ impl WifiModel {
         let was = self.radio;
         let pending = self.scan_on_radio;
         self.set_radio(Some(on));
+        let mut v = std::mem::take(&mut self.out);
         if on && (was == Radio::Off || pending) {
             self.scanning = true;
-            return vec![Action::WifiScan];
+            v.push(Action::WifiScan);
         }
-        Vec::new()
+        v
     }
 
     /// Bấm hàng mạng: mở dải nút của nó (một hàng một lúc), bấm lại thì đóng. Không bao giờ nối ngay. Ô mật khẩu
@@ -941,9 +950,22 @@ impl PanelModel for WifiModel {
         self.entry.as_ref().map(|_| INPUT)
     }
 
-    /// Đang gõ mật khẩu: rời chuột không đóng bảng.
+    /// Đang gõ mật khẩu, hoặc đang chờ lượt nối mạng mới (review I1; tối đa `CONNECT_TIMEOUT_MS`): rời chuột không
+    /// đóng bảng. Esc / bấm ra ngoài / bấm icon vẫn đóng (`on_close` huỷ lượt).
     fn holds_open(&self) -> bool {
-        self.entry.is_some()
+        self.entry.is_some() || self.connecting.as_ref().is_some_and(|a| a.kind != AttemptKind::Saved)
+    }
+
+    /// Bảng đóng giữa lượt nối mạng mới: huỷ lượt (ngắt + xoá profile phiên vừa tạo), kẻo profile chưa kiểm chứng
+    /// (có thể khoá sai) còn lại với `connectionMode=auto` (review I1). Lượt mạng đã lưu: để Windows nối tiếp.
+    fn on_close(&mut self) -> Vec<Action> {
+        match self.connecting.take() {
+            Some(a) if a.kind != AttemptKind::Saved => vec![Action::WifiCancel { ssid: a.ssid }],
+            other => {
+                self.connecting = other;
+                Vec::new()
+            }
+        }
     }
 
     /// Gắn mốc cho hạn lượt nối (lúc gửi lệnh nối) và đếm ngược lỗi.

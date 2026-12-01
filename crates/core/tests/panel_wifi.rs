@@ -974,3 +974,61 @@ fn model_debug_free_of_password() {
     assert_eq!(input_row(&rows).unwrap().1, "hunter22", "reveal shows the text");
     assert!(!format!("{rows:?}").contains("hunter22"));
 }
+
+#[test]
+fn new_network_attempt_holds_panel_open_until_result() {
+    // Review I1: rời chuột khi đang nối mạng mới không đóng bảng (tối đa CONNECT_TIMEOUT_MS).
+    let mut m = model();
+    submit_c(&mut m);
+    assert_eq!(m.focused_input(), None);
+    assert!(m.holds_open(), "pending NewSecured holds");
+    update(&mut m, WifiUpdate::Connect(b"C".to_vec(), ConnectOutcome::Connected));
+    assert!(!m.holds_open(), "result ends the hold");
+    // Mạng mở mới cũng giữ; hết giờ thì thả.
+    let mut m = model();
+    assert_eq!(strip_click(&mut m, 3, CONNECT).len(), 1);
+    assert!(m.holds_open(), "pending NewOpen holds");
+    run_out(&mut m, 0);
+    assert!(!m.holds_open(), "timeout ends the hold");
+    // Mạng đã lưu: không giữ.
+    let mut m = model();
+    assert_eq!(strip_click(&mut m, 1, CONNECT).len(), 1);
+    assert!(!m.holds_open(), "Saved attempt does not hold");
+}
+
+#[test]
+fn closing_mid_new_attempt_cancels_it() {
+    let mut m = model();
+    submit_c(&mut m);
+    assert_eq!(m.on_close(), vec![Action::WifiCancel { ssid: b"C".to_vec() }]);
+    // Mạng đã lưu: để Windows nối tiếp, không lệnh nào.
+    let mut m = model();
+    strip_click(&mut m, 1, CONNECT);
+    assert!(m.on_close().is_empty());
+    // Không có lượt nào: không lệnh.
+    assert!(model().on_close().is_empty());
+}
+
+#[test]
+fn radio_off_mid_new_attempt_drops_created_profile() {
+    // Người dùng tắt radio: xoá profile vừa tạo trước lệnh tắt.
+    let mut m = model();
+    submit_c(&mut m);
+    assert_eq!(
+        click(&mut m, TOGGLE),
+        vec![Action::WifiDropCreated { ssid: b"C".to_vec() }, Action::WifiSetRadio(false)]
+    );
+    assert!(!busy(&m));
+    // Radio tắt từ ngoài (đọc lại): cũng xoá.
+    let mut m = model();
+    assert_eq!(strip_click(&mut m, 3, CONNECT).len(), 1);
+    assert_eq!(
+        m.posted(TAG_RADIO, Box::new(WifiUpdate::Radio(Some(false)))),
+        vec![Action::WifiDropCreated { ssid: b"D".to_vec() }]
+    );
+    assert!(!m.holds_open());
+    // Lượt mạng đã lưu: không xoá gì.
+    let mut m = model();
+    strip_click(&mut m, 1, CONNECT);
+    assert_eq!(click(&mut m, TOGGLE), vec![Action::WifiSetRadio(false)]);
+}

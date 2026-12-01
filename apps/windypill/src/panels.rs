@@ -894,6 +894,9 @@ impl Panels {
         for a in model.on_close() {
             match a {
                 a @ (Action::PreviewAppearance(_) | Action::SaveAppearance(_)) => self.actions.push(a),
+                // Huỷ lượt nối mạng mới (review I1): phiên WLAN còn sống (`keep` bỏ sau model), `WifiCancel` ngắt và
+                // xoá profile phiên vừa tạo. Cập nhật trả về bỏ qua (model đã đóng).
+                a @ Action::WifiCancel { .. } => drop(self.wifi_action(a)),
                 other => log_line(&format!("panel_on_close_unhandled {other:?}")),
             }
         }
@@ -1552,8 +1555,9 @@ mod tests {
         v.take();
         p.input(PanelInput::Key(EditKey::Enter), &mut v);
         // Lệnh nối làm trong Panels (không có phiên → bỏ), không chuyển cho app; ô nhập đóng, "Đang kết nối…" + [Huỷ].
+        // Lượt nối mạng mới vẫn giữ bảng mở (review I1).
         assert!(p.take_actions().is_empty());
-        assert_eq!(v.take(), vec![Call::Rows(8), Call::Focus(false), Call::Hold(false)]);
+        assert_eq!(v.take(), vec![Call::Rows(8), Call::Focus(false), Call::Hold(true)]);
         // Huỷ (không có phiên → chỉ log): về trạng thái thường, dải nút của C hiện lại.
         p.input(PanelInput::Click(wifi::CANCEL), &mut v);
         assert_eq!(v.take(), vec![Call::Rows(7), Call::Focus(false), Call::Hold(false)]);
@@ -1596,6 +1600,26 @@ mod tests {
         let acts = wifi_actions();
         assert_eq!(acts.len(), 1, "{acts:?}");
         assert!(acts[0].starts_with("WifiDropCreated"), "{acts:?}");
+    }
+
+    /// Review I1: đóng bảng giữa lượt nối mạng mới → `on_close` huỷ lượt qua `wifi_action` (xoá profile vừa tạo).
+    #[test]
+    fn wifi_close_mid_new_attempt_cancels_it() {
+        use windypill_core::panel::wifi::net_id;
+        let (mut p, mut v) = (wifi_panels(), FakeView::new());
+        p.toggle(SysPanel::Network, &mut v);
+        p.input(PanelInput::Click(net_id(1)), &mut v);
+        p.input(PanelInput::Click(wifi::CONNECT), &mut v);
+        for c in "12345678".chars() {
+            p.input(PanelInput::Char(c), &mut v);
+        }
+        p.input(PanelInput::Key(EditKey::Enter), &mut v);
+        wifi_actions();
+        p.toggle(SysPanel::Network, &mut v);
+        assert!(p.model.is_none());
+        let acts = wifi_actions();
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert!(acts[0].starts_with("WifiCancel"), "{acts:?}");
     }
 
     #[test]
