@@ -765,7 +765,27 @@ impl Panels {
                 | Action::SetVolume(_)
                 | Action::SetMute(_)
                 | Action::SetDefaultOutput(_)
-                | Action::SetPowerMode(_)) => self.actions.push(a),
+                | Action::SetPowerMode(_)
+                // Dashboard (1b): Task 9 xử lý ở lớp app; tới lúc đó chỉ xếp hàng.
+                | Action::LoadApps
+                | Action::SearchFiles { .. }
+                | Action::Launch(_)
+                | Action::OpenPath { .. }
+                | Action::OpenUrl(_)
+                | Action::OpenPanel(_)
+                | Action::OpenDashboard
+                | Action::TileMenu { .. }
+                | Action::AppMenu { .. }
+                | Action::SaveModules(_)
+                | Action::Quick(_)
+                | Action::Switch(_)
+                | Action::ShowThumbs(_)
+                | Action::HideThumbs
+                | Action::CloseWindow(_)
+                | Action::PowerMenu
+                | Action::OpenStart
+                | Action::OpenCustomize
+                | Action::SaveFooter(_)) => self.actions.push(a),
             }
         }
         if close {

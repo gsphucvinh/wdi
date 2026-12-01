@@ -197,3 +197,25 @@ fn wheel_steps_slider_one_unit_per_notch_and_clamps() {
     // Widget không phải thanh trượt: bỏ qua.
     assert!(m.input(PanelInput::Wheel(APPLY, 120)).is_empty());
 }
+#[test]
+fn footer_toggle_saves() {
+    use windypill_core::panel::customize::FOOTER_TOGGLE;
+    let mut m = CustomizeModel::new(saved());
+    assert!(m.footer());
+    let toggle = |m: &CustomizeModel| {
+        m.rows().into_iter().find_map(|r| match r {
+            Row::Header { title, toggle: Some((id, on)) } => Some((title, id, on)),
+            _ => None,
+        })
+    };
+    assert_eq!(toggle(&m), Some(("Hiện footer".to_owned(), FOOTER_TOGGLE, true)));
+    // Nút "Áp dụng" vẫn là hàng cuối.
+    assert!(matches!(m.rows().last(), Some(Row::Actions(_))));
+    assert_eq!(m.input(PanelInput::Click(FOOTER_TOGGLE)), vec![Action::SaveFooter(false)]);
+    assert_eq!(toggle(&m).map(|t| t.2), Some(false));
+    assert_eq!(m.input(PanelInput::Click(FOOTER_TOGGLE)), vec![Action::SaveFooter(true)]);
+    // Lưu ngay, không làm bảng "chưa áp dụng".
+    assert!(!m.dirty());
+    assert!(m.on_close().is_empty());
+    assert_eq!(toggle(&CustomizeModel::new(saved()).with_footer(false)).map(|t| t.2), Some(false));
+}

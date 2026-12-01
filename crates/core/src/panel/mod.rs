@@ -1,9 +1,11 @@
 //! Bảng hệ thống (âm lượng, pin, mạng, Bluetooth) mở ra từ island: kiểu chung cho mọi bảng.
 //! Model của bảng là logic thuần: dựng `Row` từ trạng thái hệ thống, đổi thao tác thành `Action`.
 
+pub mod back;
 pub mod battery;
 pub mod bluetooth;
 pub mod customize;
+pub mod dashboard;
 pub mod layout;
 pub mod notice;
 pub mod text_field;
@@ -15,7 +17,10 @@ pub mod wifi;
 use std::any::Any;
 use std::fmt;
 
+use crate::app_list::{AppEntry, SwitchCmd, Wid};
 use crate::appearance::Appearance;
+use crate::module::search::{FileHit, InstalledApp};
+use crate::module::{Cmd, ModuleId, ModuleLayout, TileCmd};
 use widgets::Row;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,6 +48,12 @@ pub enum EditKey {
     Delete,
     Enter,
     Escape,
+    Up,
+    Down,
+    /// Đổi công cụ web (Google ↔ YouTube) của ô tìm dashboard.
+    Tab,
+    /// Ctrl+Enter: mở thư mục chứa file đang chọn.
+    CtrlEnter,
 }
 
 /// Thao tác trên widget. `Slide` mang giá trị 0..=1.
@@ -57,6 +68,20 @@ pub enum PanelInput {
     Char(char),
     Key(EditKey),
     Paste(String),
+    /// Bấm phải widget (ô điều khiển nhanh, icon app).
+    Secondary(WidgetId),
+    /// Lật trang dashboard theo `delta` (-1 trước, +1 sau; con lăn một nấc một trang, bấm chấm = chênh lệch).
+    Page(i8),
+    /// Chuột đứng yên 400 ms trên widget (app tự đặt timer) hoặc rời đi (`None`).
+    Hover(Option<WidgetId>),
+    /// Lệnh được chọn trong menu chuột phải của ô.
+    TileMenuPick(TileCmd),
+    /// Danh sách app đang mở đổi.
+    Windows(Vec<AppEntry>),
+    /// Danh sách app đã cài vừa đọc xong (luồng phụ).
+    InstalledApps(Vec<InstalledApp>),
+    /// Kết quả file của lượt tìm `seq` (`None` = Windows Search tắt hoặc lỗi).
+    Files { seq: u32, result: Option<Vec<FileHit>> },
 }
 
 /// Ký tự gõ và chữ dán có thể là mật khẩu: không in ra.
@@ -70,6 +95,16 @@ impl fmt::Debug for PanelInput {
             Self::Char(_) => f.write_str("Char(<redacted>)"),
             Self::Key(k) => f.debug_tuple("Key").field(k).finish(),
             Self::Paste(_) => f.write_str("Paste(<redacted>)"),
+            Self::Secondary(id) => f.debug_tuple("Secondary").field(id).finish(),
+            Self::Page(d) => f.debug_tuple("Page").field(d).finish(),
+            Self::Hover(id) => f.debug_tuple("Hover").field(id).finish(),
+            Self::TileMenuPick(c) => f.debug_tuple("TileMenuPick").field(c).finish(),
+            // Tiêu đề cửa sổ, tên app và đường dẫn file là riêng tư: chỉ in số lượng.
+            Self::Windows(a) => f.debug_tuple("Windows").field(&a.len()).finish(),
+            Self::InstalledApps(a) => f.debug_tuple("InstalledApps").field(&a.len()).finish(),
+            Self::Files { seq, result } => {
+                f.debug_struct("Files").field("seq", seq).field("hits", &result.as_ref().map(Vec::len)).finish()
+            }
         }
     }
 }
@@ -142,6 +177,43 @@ pub enum Action {
     /// Lưu giao diện vào `HKCU\Software\WindyPill` và áp cho island.
     SaveAppearance(Appearance),
     Close,
+    /// Đọc danh sách app đã cài ở luồng phụ; kết quả về `dashboard::TAG_APPS` (hoặc `PanelInput::InstalledApps`).
+    LoadApps,
+    /// Hỏi chỉ mục Windows Search về `query` (app tự chờ 150 ms ngừng gõ); kết quả mang lại `seq`.
+    SearchFiles { seq: u32, query: String },
+    /// Mở app đã cài (`shell:AppsFolder\<launch>`).
+    Launch(String),
+    /// Mở file / thư mục; `reveal` = mở thư mục chứa và chọn file.
+    OpenPath { path: String, reveal: bool },
+    /// Mở URL bằng trình duyệt mặc định (hoặc `search-ms:` trong Explorer).
+    OpenUrl(String),
+    /// Chuyển sang một bảng hệ thống (bảng mở từ dashboard có hàng `← Dashboard`, xem `back::WithBack`).
+    OpenPanel(PanelKind),
+    /// Mở lại dashboard (từ hàng `← Dashboard`).
+    OpenDashboard,
+    /// Hiện menu chuột phải của ô: `left`/`right` = còn dời được sang trái/phải.
+    TileMenu { module: ModuleId, left: bool, right: bool },
+    /// Hiện menu chuột phải của app (`Mở cửa sổ mới` · `Đóng tất cả cửa sổ`).
+    AppMenu { app_key: String },
+    /// Lưu thứ tự và mức module (`HKCU\Software\WindyPill\Modules`).
+    SaveModules(ModuleLayout),
+    /// Chạy lệnh nhanh ở luồng phụ; kết quả về `dashboard::TAG_QUICK`.
+    Quick(Cmd),
+    /// Đưa cửa sổ lên trước / thu nhỏ.
+    Switch(SwitchCmd),
+    /// Hiện dải thumbnail cho các cửa sổ này (thứ tự = thứ tự thumbnail).
+    ShowThumbs(Vec<Wid>),
+    HideThumbs,
+    /// Gửi `WM_CLOSE` tới cửa sổ.
+    CloseWindow(Wid),
+    /// Hiện menu nguồn (`Khoá` · `Ngủ` · `Đăng xuất` · `Khởi động lại` · `Tắt máy`).
+    PowerMenu,
+    /// Mở Start của Windows (gửi phím Win).
+    OpenStart,
+    /// Mở bảng Tuỳ chỉnh nhanh.
+    OpenCustomize,
+    /// Lưu bật/tắt footer (`HKCU\Software\WindyPill\Footer`).
+    SaveFooter(bool),
 }
 
 /// `Some("<redacted>")` thay cho mật khẩu thật.
@@ -180,6 +252,32 @@ impl fmt::Debug for Action {
             Self::PreviewAppearance(a) => f.debug_tuple("PreviewAppearance").field(a).finish(),
             Self::SaveAppearance(a) => f.debug_tuple("SaveAppearance").field(a).finish(),
             Self::Close => f.write_str("Close"),
+            Self::LoadApps => f.write_str("LoadApps"),
+            // Chữ tìm, đường dẫn file và URL là riêng tư: không in ra.
+            Self::SearchFiles { seq, .. } => {
+                f.debug_struct("SearchFiles").field("seq", seq).field("query", &"<redacted>").finish()
+            }
+            Self::Launch(l) => f.debug_tuple("Launch").field(l).finish(),
+            Self::OpenPath { reveal, .. } => {
+                f.debug_struct("OpenPath").field("path", &"<redacted>").field("reveal", reveal).finish()
+            }
+            Self::OpenUrl(_) => f.write_str("OpenUrl(<redacted>)"),
+            Self::OpenPanel(k) => f.debug_tuple("OpenPanel").field(k).finish(),
+            Self::OpenDashboard => f.write_str("OpenDashboard"),
+            Self::TileMenu { module, left, right } => {
+                f.debug_struct("TileMenu").field("module", module).field("left", left).field("right", right).finish()
+            }
+            Self::AppMenu { app_key } => f.debug_struct("AppMenu").field("app_key", app_key).finish(),
+            Self::SaveModules(l) => f.debug_tuple("SaveModules").field(l).finish(),
+            Self::Quick(c) => f.debug_tuple("Quick").field(c).finish(),
+            Self::Switch(c) => f.debug_tuple("Switch").field(c).finish(),
+            Self::ShowThumbs(w) => f.debug_tuple("ShowThumbs").field(w).finish(),
+            Self::HideThumbs => f.write_str("HideThumbs"),
+            Self::CloseWindow(w) => f.debug_tuple("CloseWindow").field(w).finish(),
+            Self::PowerMenu => f.write_str("PowerMenu"),
+            Self::OpenStart => f.write_str("OpenStart"),
+            Self::OpenCustomize => f.write_str("OpenCustomize"),
+            Self::SaveFooter(on) => f.debug_tuple("SaveFooter").field(on).finish(),
         }
     }
 }
