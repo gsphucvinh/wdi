@@ -14,6 +14,7 @@ pub mod state_store;
 pub mod sysstatus;
 pub mod taskbar;
 pub mod tray_host;
+pub mod windows_watch;
 pub mod wlan;
 pub mod worker;
 
