@@ -11,6 +11,8 @@ windows = { workspace = true, features = [
   "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_Storage_FileSystem", "Win32_System_IO",
   # Wi-Fi có Internet không (Ruling C5): NetworkInformation / ConnectionProfile.
   "Networking_Connectivity",
+  # Tìm kiếm đa năng (Task 7b): OLE DB + ISearchManager của Windows Search; PIDL cho SHOpenFolderAndSelectItems.
+  "Win32_System_Search", "Win32_UI_Shell_Common",
 ] }
 windows-core.workspace = true
 
