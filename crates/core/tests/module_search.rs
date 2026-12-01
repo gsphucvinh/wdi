@@ -36,6 +36,13 @@ fn fold_strips_diacritics() {
 }
 
 #[test]
+fn fold_drops_combining_marks() {
+    assert_eq!(fold("A\u{0300}m"), "am");
+    assert_eq!(fold("e\u{0302}\u{0301}"), "e");
+    assert_eq!(fold("Âm lu\u{031B}o\u{031B}\u{0323}ng"), "amluong");
+}
+
+#[test]
 fn tile_subtitles() {
     let mut s = full();
     assert_eq!(sub(WIFI, &s), "Nhà");

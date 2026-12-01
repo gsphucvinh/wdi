@@ -197,11 +197,12 @@ fn base(c: char) -> char {
     GROUPS.iter().find(|(set, _)| set.contains(c)).map_or(c, |(_, b)| *b)
 }
 
-/// Dạng so khớp: chữ thường, bỏ dấu tiếng Việt, bỏ `-` và khoảng trắng.
+/// Dạng so khớp: chữ thường, bỏ dấu tiếng Việt (cả dạng dựng sẵn lẫn dấu tổ hợp U+0300–U+036F), bỏ `-` và
+/// khoảng trắng.
 pub fn fold(s: &str) -> String {
     s.chars()
         .flat_map(char::to_lowercase)
-        .filter(|c| *c != '-' && !c.is_whitespace())
+        .filter(|c| *c != '-' && !c.is_whitespace() && !('\u{0300}'..='\u{036F}').contains(c))
         .map(base)
         .collect()
 }
