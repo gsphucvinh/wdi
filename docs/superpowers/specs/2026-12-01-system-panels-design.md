@@ -105,7 +105,7 @@ Bộ widget làm ở đây là nền cho khung module của island mở rộng �
 ### Đóng/mở bảng
 
 - Mở: bấm trái icon hệ thống khi island đang mở rộng. Bấm lại icon đó: về mở rộng. Bấm icon khác: đổi bảng.
-- Chuột rời island khi đang mở bảng: giữ thêm 1,5 giây rồi đóng về idle; chuột quay lại thì huỷ (Claude quyết). Khi ô nhập đang nhận phím hoặc đang ghép đôi Bluetooth: không đóng vì chuột rời; đóng khi bấm ra ngoài (island mất kích hoạt), Esc, hoặc thao tác xong.
+- Chuột rời island khi đang mở bảng: giữ thêm 0,8 giây rồi đóng về idle; chuột quay lại thì huỷ (Bill chốt). Khi ô nhập đang nhận phím hoặc đang ghép đôi Bluetooth: không đóng vì chuột rời; đóng khi bấm ra ngoài (island mất kích hoạt), Esc, hoặc thao tác xong.
 - Esc: đóng bảng. Phím ` + Space vẫn ẩn/hiện island như cũ.
 
 ### Bàn phím và ô nhập

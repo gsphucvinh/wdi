@@ -667,7 +667,7 @@ fn script(d: &mut Demo, focus: Option<String>) -> bool {
     let content = panel_content_rect(d.snap().shape, scale);
     let y = content.top + (hot.top + hot.bottom) / 2;
     let at = |f: f32| content.left + track.left + (track.width() as f32 * f) as i32;
-    // Không giữ mở trong lúc kéo: thả chuột ngoài viên thuốc phải bắt đầu đếm 1,5 s.
+    // Không giữ mở trong lúc kéo: thả chuột ngoài viên thuốc phải bắt đầu đếm 0,8 s.
     d.island.set_hold_open(false);
     d.mouse(WM_MOUSEMOVE, 0, at(0.25), y);
     c.check(d.snap().hover == Some(Hit::Panel(VOL_SLIDER)), "hover on slider");
@@ -807,12 +807,12 @@ fn script(d: &mut Demo, focus: Option<String>) -> bool {
         c.check(d.model.field.display(true).is_empty(), "WM_CHAR ignored without keyboard focus");
     }
 
-    // Rời chuột: 1,5 s rồi đóng; quay lại thì huỷ.
+    // Rời chuột: 0,8 s rồi đóng; quay lại thì huỷ.
     d.island.set_hold_open(false);
     let (x, y) = d.center_of(WidgetId(10)).expect("settings link");
     d.mouse(WM_MOUSEMOVE, 0, x, y);
     d.send(WM_MOUSELEAVE, 0);
-    c.check(d.snap().leave_armed, "leave arms 1.5 s timer");
+    c.check(d.snap().leave_armed, "leave arms 0.8 s timer");
     d.pump(700);
     d.mouse(WM_MOUSEMOVE, 0, x, y);
     c.check(!d.snap().leave_armed, "re-entry cancels the timer");
@@ -824,7 +824,7 @@ fn script(d: &mut Demo, focus: Option<String>) -> bool {
     }
     let waited = t.elapsed().as_millis();
     println!("leave closed after {waited} ms");
-    c.check(d.model.closed == closed + 1 && (1400..2000).contains(&waited), "panel closes ~1.5 s after leave");
+    c.check(d.model.closed == closed + 1 && (700..1300).contains(&waited), "panel closes ~0.8 s after leave");
     d.settle("panel->idle");
     check_rects(d, &mut c, "idle-after");
 

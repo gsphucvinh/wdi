@@ -67,9 +67,9 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 const CF_UNICODETEXT: u32 = 13;
 const HOVER_TIMER: usize = 1;
 const HOVER_MS: u32 = 300;
-/// Chuột rời bảng: giữ thêm 1,5 giây rồi đóng (timer một lần).
+/// Chuột rời bảng: giữ thêm 0,8 giây rồi đóng (timer một lần).
 const LEAVE_TIMER: usize = 2;
-const LEAVE_MS: u32 = 1500;
+const LEAVE_MS: u32 = 800;
 /// Mở rộng: chuột ở trong cửa sổ nhưng ngoài viên thuốc (viền khử răng cưa, dải sát mép trên) quá lâu → thu.
 const GRACE_TIMER: usize = 3;
 const GRACE_MS: u32 = 150;
@@ -647,7 +647,7 @@ impl Inner {
             log::line(&format!("keyboard_focus on activated={ok} dropped_noactivate={}", self.dropped_noactivate));
             if !ok {
                 // Windows vẫn từ chối: không có phím nào tới và cũng sẽ không có WM_ACTIVATE để đóng bảng.
-                // Thôi nhận phím, thôi giữ mở (ô nhập vô dụng), báo app; chuột đã ở ngoài thì đếm 1,5 s.
+                // Thôi nhận phím, thôi giữ mở (ô nhập vô dụng), báo app; chuột đã ở ngoài thì đếm 0,8 s.
                 self.focus = false;
                 self.activatable.set(false);
                 self.restore_noactivate();
@@ -1390,7 +1390,7 @@ impl Island {
         self.shared.cbs.borrow_mut().on_focus = Some(f);
     }
 
-    /// Không đóng bảng khi chuột rời (đang nhập, đang ghép đôi). Thôi giữ khi chuột đã ở ngoài: bắt đầu đếm 1,5 s.
+    /// Không đóng bảng khi chuột rời (đang nhập, đang ghép đôi). Thôi giữ khi chuột đã ở ngoài: bắt đầu đếm 0,8 s.
     pub fn set_hold_open(&mut self, hold: bool) {
         self.run(|st| st.set_hold_open(hold));
     }

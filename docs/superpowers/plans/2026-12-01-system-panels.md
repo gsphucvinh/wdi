@@ -22,7 +22,7 @@
 - Bảng rộng 380 DIP; chiều cao theo nội dung, tối đa 360 DIP, dài hơn thì cuộn.
 - Phong cách: nền đen, chữ trắng 13 DIP, phụ đề trắng 62%, màu nhấn `#0A84FF`, hover trắng 14%, hàng cao 36 DIP, bo góc 10 DIP.
 - Thứ tự icon hệ thống trái → phải: Bluetooth (chỉ khi có adapter), mạng, âm lượng, pin (chỉ khi có pin).
-- Chuột rời bảng: đóng sau 1,5 giây, quay lại thì huỷ; không đóng khi ô nhập đang nhận phím hoặc đang ghép đôi.
+- Chuột rời bảng: đóng sau 0,8 giây, quay lại thì huỷ; không đóng khi ô nhập đang nhận phím hoặc đang ghép đôi.
 - Trang Settings: `ms-settings:sound`, `ms-settings:batterysaver`, `ms-settings:network-wifi`, `ms-settings:bluetooth`. Chuột phải icon vẫn mở thẳng Settings.
 - Không làm: Wi-Fi 802.1X, mạng ẩn, quên mạng, hotspot, VPN; gỡ ghép đôi; âm lượng theo app, micro; bật/tắt trực tiếp Trình tiết kiệm pin.
 - Mỗi quyết định người build tự đưa ra: ghi một dòng `Ruling:` trong `.superpowers/sdd/2026-12-01-system-panels/progress.md`.
@@ -189,9 +189,9 @@
 - [ ] **Step 1:** Thay `progress`/`Anim{from,to}` bằng `shape: Shape` và `Anim { from: Shape, to: Shape, … }` dùng `spring_progress(spec, 0.0, 1.0, t)` rồi `lerp_shape`. `row1_alpha`, `tray_alpha` tính từ tiến độ như `content_alpha` hiện nay; ở `Panel`, `tray_alpha = 0`.
 - [ ] **Step 2:** Cửa sổ: surface DComp tạo một lần cỡ `window_size_max`; mỗi lần bắt đầu hiệu ứng đặt chiều cao cửa sổ `window_height_for(from, to)`, xong hiệu ứng thu về `window_height_for(to, to)` (chỉ đổi chiều cao, giữ bề ngang và tâm). Idle vẫn dùng `SetWindowRgn` như cũ.
 - [ ] **Step 3:** Chuột: `WM_LBUTTONDOWN` trên hot thanh trượt → `SetCapture`, phát `Slide` theo `slider_value_at`; `WM_MOUSEMOVE` khi capture → `Slide`; `WM_LBUTTONUP` → `SlideEnd` + `ReleaseCapture`. Bấm hot khác → `Click(id)` lúc thả chuột nếu vẫn trên cùng hot. Hover/pressed vẽ lại. `WM_MOUSEWHEEL` trong vùng nội dung bảng → cuộn 3 hàng mỗi nấc (kẹp); trên icon hệ thống hoặc trạng thái khác → gọi `on_wheel(hit, delta)`. Toạ độ của `WM_MOUSEWHEEL` là toạ độ màn hình.
-- [ ] **Step 4:** Rời chuột: ở `Panel`, `WM_MOUSELEAVE` đặt timer một lần `LEAVE_TIMER` 1500 ms; chuột vào lại huỷ; hết giờ và không `hold_open` → `Idle` + `on_panel_closed`. `Expanded` giữ hành vi cũ.
+- [ ] **Step 4:** Rời chuột: ở `Panel`, `WM_MOUSELEAVE` đặt timer một lần `LEAVE_TIMER` 800 ms; chuột vào lại huỷ; hết giờ và không `hold_open` → `Idle` + `on_panel_closed`. `Expanded` giữ hành vi cũ.
 - [ ] **Step 5:** Bàn phím: `set_keyboard_focus(true)` nhớ `GetForegroundWindow()`, cho `WM_MOUSEACTIVATE` trả `MA_ACTIVATE`, gọi `SetForegroundWindow(island)`; `false` thì trả foreground về cửa sổ đã nhớ (nếu còn sống) và quay về `MA_NOACTIVATE`. Khi có focus: `WM_CHAR` (ký tự in được) → `Char`; `WM_KEYDOWN` Left/Right/Home/End/Back/Delete/Return/Escape → `Key`; Ctrl+V → đọc clipboard văn bản → `Paste`. `WM_ACTIVATE` mất kích hoạt khi đang ở `Panel` → đóng bảng như hết giờ (kể cả khi `hold_open`). Nếu Windows từ chối kích hoạt: ghi `Ruling:` cách đã dùng (vd. tạm bỏ `WS_EX_NOACTIVATE`).
-- [ ] **Step 6:** Chạy `island_demo --panel wifi` và thử tay: kéo thanh trượt, cuộn, rời chuột 1,5 s, gõ vào ô nhập giả, Esc. Log `anim frames=` khi mở/đổi bảng: hiệu ứng ≥ 50 khung/giây.
+- [ ] **Step 6:** Chạy `island_demo --panel wifi` và thử tay: kéo thanh trượt, cuộn, rời chuột 0,8 s, gõ vào ô nhập giả, Esc. Log `anim frames=` khi mở/đổi bảng: hiệu ứng ≥ 50 khung/giây.
 - [ ] **Step 7: Commit** `feat(render): island panel state, pointer and keyboard input`
 
 ---
@@ -209,7 +209,7 @@
 
 - [ ] **Step 1:** Cài `worker.rs`; message hook của island chuyển `WM_WORKER` thành `Ev::Posted`.
 - [ ] **Step 2:** Cài `Panels` với một model tạm `PlaceholderModel` (hàng `Status "Đang làm"` + `Link` Settings tương ứng) cho cả bốn loại, để luồng mở/đổi/đóng chạy thật trước khi có model thật. `Action::OpenSettings` gọi `ShellExecuteW` như `sysstatus::shell_open`; `Action::Close` → `close_panel(Idle)`.
-- [ ] **Step 3:** `cargo build --release`; chạy WindyPill, bấm từng icon: bảng tạm mở, bấm icon khác đổi bảng, bấm lại về Expanded, rời chuột đóng sau 1,5 s, hàng Settings mở đúng trang. Ghi `anim frames=` và RAM sau khi đóng bảng 5 s vào sổ tiến độ.
+- [ ] **Step 3:** `cargo build --release`; chạy WindyPill, bấm từng icon: bảng tạm mở, bấm icon khác đổi bảng, bấm lại về Expanded, rời chuột đóng sau 0,8 s, hàng Settings mở đúng trang. Ghi `anim frames=` và RAM sau khi đóng bảng 5 s vào sổ tiến độ.
 - [ ] **Step 4: Commit** `feat(app): panel controller, background worker and system icon panels`
 
 ---
