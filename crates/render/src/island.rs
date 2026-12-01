@@ -36,7 +36,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindow,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, GetCursorPos, WindowFromPoint, GA_ROOT, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindow,
     IsWindowVisible, KillTimer, LoadCursorW, RegisterClassW, SetForegroundWindow, SetLayeredWindowAttributes,
     SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, GWL_EXSTYLE, HTTRANSPARENT, HWND_TOPMOST,
     IDC_ARROW, LWA_ALPHA, MA_ACTIVATE, MA_NOACTIVATE, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOCOPYBITS,
@@ -299,6 +299,11 @@ fn typed_char(high: &mut Option<u16>, unit: u16) -> Option<char> {
         }
     };
     (!c.is_control()).then_some(c)
+}
+
+/// Cửa sổ gốc dưới con trỏ (`under`, có thể null) có phải một trong các cửa sổ của island (`ours`) không.
+fn cursor_owned(under: HWND, ours: &[HWND]) -> bool {
+    !under.is_invalid() && ours.contains(&under)
 }
 
 /// Lò xo cho một lần đổi hình: về idle / vào vạch thu nhanh; từ vạch hiện lại, to ra thì nảy; nhỏ lại
@@ -758,10 +763,16 @@ impl Inner {
         }
     }
 
-    /// Toạ độ khung của con trỏ (đọc thẳng từ hệ thống, không theo WM_MOUSEMOVE).
+    /// Toạ độ khung của con trỏ (đọc thẳng từ hệ thống, không theo WM_MOUSEMOVE), chỉ khi cửa sổ dưới con trỏ là
+    /// của island. Cửa sổ khác (topmost) đè lên bảng mà con trỏ nằm trên nó thì coi như ngoài: không theo dõi lại
+    /// mỗi 0,8 s mãi (không thành timer định kỳ).
     fn cursor_in_frame(&self) -> Option<(i32, i32)> {
         let mut pt = POINT::default();
         unsafe { GetCursorPos(&mut pt) }.ok()?;
+        let under = unsafe { GetAncestor(WindowFromPoint(pt), GA_ROOT) };
+        if !cursor_owned(under, &[self.hwnd, self.visual]) {
+            return None;
+        }
         Some(self.to_frame(pt.x, pt.y))
     }
 
@@ -1950,7 +1961,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
 
 #[cfg(test)]
 mod tests {
-    use super::{spring_for, typed_char, edit_key, COLLAPSE_SPRING, EXPAND_SPRING, SHRINK_SPRING};
+    use super::{cursor_owned, spring_for, typed_char, edit_key, COLLAPSE_SPRING, EXPAND_SPRING, SHRINK_SPRING};
+    use windows::Win32::Foundation::HWND;
+
+    #[test]
+    fn cursor_owned_only_for_island_windows() {
+        let (input, visual, other) = (HWND(10 as *mut _), HWND(20 as *mut _), HWND(30 as *mut _));
+        assert!(cursor_owned(input, &[input, visual]));
+        assert!(cursor_owned(visual, &[input, visual]));
+        assert!(!cursor_owned(other, &[input, visual]), "a window over the panel counts as outside");
+        assert!(!cursor_owned(HWND(std::ptr::null_mut()), &[input, HWND(std::ptr::null_mut())]));
+    }
     use windypill_core::geometry::{shape_expanded, shape_idle, shape_panel, PillState};
     use windypill_core::panel::{EditKey, PanelKind};
 
