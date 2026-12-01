@@ -122,17 +122,36 @@ pub fn parse_tray_copydata(dw_data: usize, bytes: &[u8]) -> Option<(TrayMessage,
     Some((msg, data))
 }
 
+/// Id ổn định của một icon khay trong suốt đời nó (từ Add tới Delete/bị bỏ); không bao giờ là 0
+/// và không dùng lại. Island nhận `(id, ảnh)` và click trả về id, nên vị trí không thể lệch.
+pub type TrayIconId = u64;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TrayIcon {
+    pub id: TrayIconId,
+    /// Tăng mỗi gói có `NIF_ICON` (ảnh mới, kể cả cùng giá trị handle). Khoá cache bitmap là `(id, generation)`.
+    pub generation: u32,
     pub data: TrayIconData,
 }
 
 #[derive(Default)]
 pub struct TrayState {
     pub icons: Vec<TrayIcon>,
+    next_id: TrayIconId,
 }
 
 impl TrayState {
+    pub fn get(&self, id: TrayIconId) -> Option<&TrayIcon> {
+        self.icons.iter().find(|i| i.id == id)
+    }
+
+    /// Bỏ icon có cửa sổ chủ không còn (`alive(owner_hwnd)` sai). Trả `true` nếu có icon bị bỏ.
+    pub fn retain_alive(&mut self, mut alive: impl FnMut(u32) -> bool) -> bool {
+        let before = self.icons.len();
+        self.icons.retain(|i| alive(i.data.owner_hwnd));
+        self.icons.len() != before
+    }
+
     /// Khoá nhận dạng: `guid` nếu có, ngược lại `(owner_hwnd, uid)`.
     fn find(&self, d: &TrayIconData) -> Option<usize> {
         match d.guid {
@@ -153,7 +172,11 @@ impl TrayState {
         match msg {
             TrayMessage::Add | TrayMessage::Modify => match self.find(&data) {
                 Some(i) => {
-                    let cur = &mut self.icons[i].data;
+                    let icon = &mut self.icons[i];
+                    if data.flags & NIF_ICON != 0 {
+                        icon.generation = icon.generation.wrapping_add(1);
+                    }
+                    let cur = &mut icon.data;
                     let before = cur.clone();
                     cur.owner_hwnd = data.owner_hwnd;
                     cur.uid = data.uid;
@@ -174,12 +197,14 @@ impl TrayState {
                     if data.guid.is_some() {
                         cur.guid = data.guid;
                     }
-                    *cur != before
+                    // Gói NIF_ICON luôn là ảnh mới (bản sao HICON mới), kể cả cùng giá trị handle.
+                    *cur != before || data.flags & NIF_ICON != 0
                 }
                 // NIM_MODIFY cho icon chưa biết mà có icon: app đã đăng ký với Explorer
                 // trước khi WindyPill chạy, sau TaskbarCreated chỉ gửi Modify → coi như Add.
                 None if msg == TrayMessage::Add || data.flags & NIF_ICON != 0 => {
-                    self.icons.push(TrayIcon { data });
+                    self.next_id += 1;
+                    self.icons.push(TrayIcon { id: self.next_id, generation: 0, data });
                     true
                 }
                 None => false,
@@ -252,6 +277,72 @@ pub enum CopyDataRoute {
 
 pub fn route_copydata(dw_data: usize) -> CopyDataRoute {
     if dw_data == SH_TRAY_DATA { CopyDataRoute::ParseOnly } else { CopyDataRoute::ForwardOnly }
+}
+
+const WM_COMMAND: u32 = 0x0111;
+const WM_USER: u32 = 0x0400;
+
+/// Message (ngoài WM_COPYDATA, xử lý riêng) mà cửa sổ khay của WindyPill chuyển cho `Shell_TrayWnd`
+/// của Explorer: chúng nhắm vào Explorer qua `FindWindow`, ví dụ `WM_COMMAND` 407 (Show desktop),
+/// 415/416, 401 và message riêng `WM_USER+…`, `WM_APP+…`, message đăng ký.
+/// Không chuyển: message chuẩn dưới `WM_USER` (tạo/huỷ, vị trí, timer, và các broadcast hệ thống mà
+/// Explorer tự nhận) và `TaskbarCreated` (chính WindyPill phát).
+pub fn forward_to_explorer(msg: u32, taskbar_created: u32) -> bool {
+    match msg {
+        WM_COMMAND => true,
+        m if m == taskbar_created => false,
+        m => (WM_USER..=0xFFFF).contains(&m),
+    }
+}
+
+/// Bản sao HICON do khay giữ, theo id icon. `H` là handle của nền tảng (core không biết HICON).
+/// `sync` chạy ngay sau mỗi `TrayState::apply` (lúc handle gốc trong gói còn sống) và sau khi bỏ icon chết.
+pub struct IconCopies<H> {
+    copies: std::collections::HashMap<TrayIconId, (u32, Option<H>)>,
+}
+
+impl<H> Default for IconCopies<H> {
+    fn default() -> Self {
+        Self { copies: std::collections::HashMap::new() }
+    }
+}
+
+impl<H: Copy> IconCopies<H> {
+    /// Chép icon mới hoặc có generation mới (`copy(handle gốc)`), huỷ bản cũ/bản của icon đã mất.
+    pub fn sync(&mut self, state: &TrayState, mut copy: impl FnMut(u32) -> Option<H>, mut destroy: impl FnMut(H)) {
+        self.copies.retain(|id, (_, h)| {
+            let keep = state.get(*id).is_some();
+            if !keep {
+                if let Some(h) = h.take() {
+                    destroy(h);
+                }
+            }
+            keep
+        });
+        for icon in &state.icons {
+            if let Some((g, _)) = self.copies.get(&icon.id) {
+                if *g == icon.generation {
+                    continue;
+                }
+            }
+            let new = if icon.data.icon != 0 { copy(icon.data.icon) } else { None };
+            if let Some((_, Some(old))) = self.copies.insert(icon.id, (icon.generation, new)) {
+                destroy(old);
+            }
+        }
+    }
+
+    pub fn get(&self, id: TrayIconId) -> Option<H> {
+        self.copies.get(&id).and_then(|(_, h)| *h)
+    }
+
+    pub fn clear(&mut self, mut destroy: impl FnMut(H)) {
+        for (_, (_, h)) in self.copies.drain() {
+            if let Some(h) = h {
+                destroy(h);
+            }
+        }
+    }
 }
 
 /// Dựng gói 964 byte cho test và log.

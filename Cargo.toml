@@ -11,6 +11,8 @@ publish = false
 windypill-core = { path = "crates/core" }
 windypill-platform = { path = "crates/platform" }
 windypill-render = { path = "crates/render" }
+# Macro interface/implement của windows (COM tự định nghĩa: IPolicyConfig, callback Core Audio) gọi ::windows_core.
+windows-core = "0.62.2"
 
 [workspace.dependencies.windows]
 version = "0.62.2"
@@ -19,14 +21,15 @@ features = [
   "Win32_Graphics_Direct2D", "Win32_Graphics_Direct2D_Common", "Win32_Graphics_DirectWrite",
   "Win32_Graphics_DirectComposition", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11",
   "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Imaging",
-  "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_HiDpi",
-  "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Accessibility", "Win32_System_Threading", "Win32_System_DataExchange",
+  "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Accessibility", "Win32_System_Threading", "Win32_System_DataExchange", "Win32_System_Memory",
   "Win32_System_Diagnostics_Debug", "Win32_System_Com", "Win32_System_LibraryLoader",
   "Win32_System_Kernel", "Win32_System_SystemInformation", "Win32_Security",
   "Win32_Media_Audio", "Win32_Media_Audio_Endpoints", "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
   "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WiFi",
-  "Win32_Networking_WinSock", "Win32_System_Power",
+  "Win32_Networking_WinSock", "Win32_System_Power", "Win32_System_Registry",
   "Foundation_Numerics",
+  "Devices_Radios", "Devices_Bluetooth", "Devices_Enumeration", "Foundation", "Foundation_Collections",
 ]
 
 [profile.release]

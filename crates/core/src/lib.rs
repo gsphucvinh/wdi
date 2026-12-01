@@ -1,6 +1,13 @@
+pub mod appearance;
+pub mod auto_hide;
 pub mod chord;
+pub mod context_menu;
 pub mod geometry;
 pub mod glyphs;
+pub mod island_anim;
+pub mod log;
+pub mod panel;
 pub mod spring;
 pub mod taskbar_guard;
+pub mod text_capture;
 pub mod tray_proto;

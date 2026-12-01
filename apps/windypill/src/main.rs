@@ -2,40 +2,69 @@
 
 mod log;
 mod monitor;
+mod panels;
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
 use log::log_line;
-use monitor::primary_monitor;
+use monitor::{primary_monitor, primary_work_area};
+use panels::{now_ms, system_opener, trim_working_set, Panels, Reload, SysPanel, VolumeKeep};
 use windows::core::{w, Result};
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimeAsFileTime};
 use windows::Win32::System::Threading::{
-    CreateEventW, CreateMutexW, GetCurrentProcess, GetProcessTimes, ResetEvent, INFINITE,
+    CreateEventW, CreateMutexW, GetCurrentProcess, GetProcessTimes, OpenEventW, OpenMutexW, ResetEvent, SetEvent,
+    WaitForSingleObject, EVENT_MODIFY_STATE, INFINITE, SYNCHRONIZATION_SYNCHRONIZE,
 };
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, KillTimer, MsgWaitForMultipleObjectsEx, PeekMessageW, RegisterWindowMessageW, SetTimer, TranslateMessage,
-    MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_QUIT,
-    WM_SETTINGCHANGE, WM_TIMER,
+    DispatchMessageW, KillTimer, MsgWaitForMultipleObjectsEx, PeekMessageW, PostQuitMessage, RegisterWindowMessageW,
+    SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PM_REMOVE,
+    QS_ALLINPUT, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT,
+    WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
 };
-use windypill_core::geometry::{appbar_rect, tray_icon_px, Hit, PillState, Rect};
-use windypill_core::glyphs::{battery_svg, network_svg, volume_svg};
-use windypill_core::taskbar_guard::TaskbarGuard;
+use windypill_core::appearance::Appearance;
+use windypill_core::context_menu::{MenuCmd, MenuState};
+use windypill_core::geometry::{tray_icon_px, Hit, Rect};
+use windypill_core::glyphs::{battery_svg, bluetooth_svg, network_svg, volume_svg, BtGlyph, Net};
+use windypill_core::panel::battery::{self, PowerSnapshot};
+use windypill_core::panel::bluetooth as bt;
+use windypill_platform::radios::{radio_state, RadioKind};
+use windypill_platform::{bluetooth as btsys, net, WorkerPanicked};
+use windypill_core::panel::customize::CustomizeModel;
+use windypill_core::panel::volume::{self, wheel_level};
+use windypill_core::panel::wifi::{self, signal_bars, WifiUpdate};
+use windypill_platform::wlan::WlanEvent;
+use windypill_core::panel::{Action, PanelInput, PanelKind};
+use windypill_core::taskbar_guard::{restore_persisted, TaskbarGuard};
 use windypill_core::tray_proto::MouseButton;
 use windypill_platform::{
-    decode_appbar_notify, install_crash_restore, sysstatus, watch_taskbar_shows, AppBar, AppBarNotify, AppIcons,
-    ChordHook, TrayHost, Win32TaskbarOps,
+    decode_appbar_notify, install_crash_restore, restore_taskbar_for_session_end, sysstatus, watch_taskbar_shows, AppBar,
+    load_appearance, open_task_manager, owner_pid, save_appearance, show_island_menu, watch_tray_menu, AppBarNotify, AppIcons,
+    ChordHook, RegistryStateStore, TrayEntry, TrayHost, TrayMenuWatch, Win32TaskbarOps,
 };
+use windypill_platform::{audio, discard_posted, power, run_in_background, take_posted, WM_WORKER};
+
+type Guard = TaskbarGuard<Win32TaskbarOps, RegistryStateStore>;
+
+/// Chờ phiên bản đang chạy thoát sau khi báo Quit (nó tự khôi phục trước).
+const RESTORE_WAIT_MS: u32 = 5000;
 use windypill_render::{IconImage, Island};
 
 const WM_APPBAR: u32 = WM_APP + 1;
+// WM_APP + 2: WM_WORKER (kết quả việc nền, windypill_platform::worker).
+/// Luồng hook bàn phím post khi ` + Space bắn.
+const WM_APP_HOTKEY: u32 = WM_APP + 3;
 const CLOCK_TIMER: usize = 100;
 const PANIC_TIMER: usize = 101;
 const REBROADCAST_TIMER: usize = 102;
 const REBROADCAST_AFTER_MS: u32 = 2000;
+/// Timer một lần tới hạn của bảng đang mở (đếm ngược lỗi, hạn nối Wi-Fi; Ruling C0/C1/C3): chỉ đặt khi model có
+/// hạn, KillTimer khi hết hạn / bảng đóng.
+const PANEL_TIMER: usize = 103;
 
 /// Việc cần làm, xếp hàng từ WndProc/callback rồi xử lý trong vòng lặp chính
 /// (không gọi lồng vào Island/TrayHost từ bên trong WndProc của chúng).
@@ -50,6 +79,22 @@ enum Ev {
     Expanding,
     DisplayChanged,
     ClockTick,
+    /// Island bắt đầu/thôi nhận phím (ô nhập của bảng).
+    KeyboardFocus(bool),
+    /// Chuột phải lên thân viên thuốc: mở menu island tại toạ độ màn hình.
+    ContextMenu(i32, i32),
+    /// Menu của app khay (sau chuột phải chuyển cho nó) đã đóng, hoặc foreground đã sang app khác.
+    TrayMenuEnded,
+    /// Thao tác trên widget của bảng đang mở.
+    Panel(PanelInput),
+    /// Kết quả việc nền (`WM_WORKER`): tag và giá trị.
+    Posted(u32, Box<dyn Any + Send>),
+    /// Island tự đóng bảng.
+    PanelClosed,
+    /// Timer hạn của bảng tới (`PANEL_TIMER`).
+    PanelTick,
+    /// Con lăn ngoài vùng nội dung bảng (trên icon âm lượng: đổi mức).
+    Wheel(Hit, i16),
     TestPanic,
 }
 
@@ -82,12 +127,36 @@ fn clock_text_and_ms_to_next_minute() -> (String, String, u32) {
     )
 }
 
+/// Rect AppBar cao 0 ở mép trên: không trừ work area (island nổi trên màn hình), nhưng vẫn
+/// đăng ký để Explorer báo `ABN_FULLSCREENAPP`. Vị trí cửa sổ island không phụ thuộc rect này.
+fn floating_appbar_rect(monitor: Rect) -> Rect {
+    Rect { left: monitor.left, top: monitor.top, right: monitor.right, bottom: monitor.top }
+}
+
+fn log_work_area(when: &str) {
+    let w = primary_work_area();
+    log_line(&format!("work_area {when} left={} top={} right={} bottom={}", w.left, w.top, w.right, w.bottom));
+}
+
 /// Icon hệ thống đang hiện, theo thứ tự trái sang phải.
 #[derive(Clone, Copy, Debug)]
 enum SysItem {
+    /// Chỉ khi có adapter (dò một lần lúc khởi động) và đã đọc được trạng thái lần đầu.
+    Bluetooth,
     Network,
     Volume,
     Battery,
+}
+
+impl SysItem {
+    fn panel(self) -> SysPanel {
+        match self {
+            SysItem::Bluetooth => SysPanel::Bluetooth,
+            SysItem::Network => SysPanel::Network,
+            SysItem::Volume => SysPanel::Volume,
+            SysItem::Battery => SysPanel::Battery,
+        }
+    }
 }
 
 /// Mili giây từ lúc tiến trình được tạo (gồm cả thời gian nạp exe).
@@ -112,13 +181,88 @@ struct App {
     /// Người dùng bật island (phím tắt); toàn màn hình chỉ ẩn tạm.
     user_visible: bool,
     fullscreen: bool,
+    /// Island đang nhận phím: phím tắt ` + Space tắt để ` gõ vào ô nhập không bị nuốt.
+    text_focus: bool,
     logged_icon_count: usize,
     reshown_count: u32,
     chord: Option<ChordHook>,
     app_icons: AppIcons,
     sys_items: Vec<SysItem>,
-    /// Ô khay thứ i trên island → chỉ số trong `tray.state().icons`.
-    tray_index: Vec<usize>,
+    /// SVG đang hiện của từng icon hệ thống (cùng thứ tự `sys_items`).
+    sys_svgs: Vec<String>,
+    /// Mức/tắt tiếng đã biết gần nhất (vẽ icon âm lượng mà không đọc lại hệ thống).
+    volume: Option<(f32, bool)>,
+    /// Giao diện đã lưu (đọc lúc khởi động; menu đổi `auto_hide`, "Áp dụng" của Tuỳ chỉnh nhanh đổi phần còn lại).
+    /// Cả hai nơi ghi registry đều ghi đúng giá trị này, nên không đè nhau; xem trước không đổi nó.
+    look: Appearance,
+    /// Đang theo dõi menu của app khay vừa được chuyển chuột phải.
+    tray_menu_watch: Option<TrayMenuWatch>,
+    /// Bảng hệ thống đang mở (model + tài nguyên).
+    panels: Panels,
+    /// Có adapter Bluetooth (luồng phụ dò lúc khởi động).
+    bt_present: bool,
+    /// Trạng thái icon Bluetooth đọc gần nhất: (radio, có thiết bị đang nối). `None` = chưa đọc (icon chưa hiện).
+    bt_state: Option<(Option<bool>, bool)>,
+    /// Đang có một lượt đọc trạng thái Bluetooth ở luồng phụ.
+    bt_reading: bool,
+    /// Trạng thái đổi trong lúc đang đọc (vd. bảng vừa tắt radio): kết quả đang chờ có thể cũ, đọc lại khi nó về.
+    bt_dirty: bool,
+    /// Wi-Fi đang nối có Internet không (đọc ở luồng phụ khi island giãn, và từ bảng Wi-Fi): `Some(false)` → icon mạng
+    /// có chấm than (Ruling C5).
+    wifi_internet: WifiInternet,
+    /// Mốc `PANEL_TIMER` đang đặt (ms, `now_ms`); `None` = không có timer.
+    panel_timer: Option<u64>,
+}
+
+/// Tag của việc nền thuộc app (không gắn thế hệ bảng; bảng chỉ dùng 0x08xx–0x0Dxx).
+const TAG_BT_PRESENT: u32 = 0x0E01;
+const TAG_BT_STATE: u32 = 0x0E02;
+const TAG_NET_INTERNET: u32 = 0x0E03;
+
+/// "Có Internet không" của Wi-Fi cho icon mạng (review M3). Lúc island giãn mà bảng Wi-Fi không mở, giá trị cũ bị bỏ
+/// (không vẽ chấm than cũ tới khi lượt đọc mới về). Lượt đọc lúc giãn không gắn thế hệ bảng: mỗi lượt có số thứ tự,
+/// kết quả chỉ nhận khi vẫn là lượt mới nhất — lượt giãn sau hoặc tin của bảng Wi-Fi (mới hơn) làm nó cũ.
+#[derive(Default)]
+struct WifiInternet {
+    value: Option<bool>,
+    seq: u32,
+}
+
+impl WifiInternet {
+    /// Island giãn: trả số thứ tự cho lượt đọc mới; bảng Wi-Fi không mở thì bỏ giá trị cũ.
+    fn expanding(&mut self, wifi_panel_open: bool) -> u32 {
+        if !wifi_panel_open {
+            self.value = None;
+        }
+        self.seq = self.seq.wrapping_add(1);
+        self.seq
+    }
+
+    /// Kết quả lượt đọc lúc giãn số `seq` còn dùng được (chưa có lượt / tin nào mới hơn).
+    fn current(&self, seq: u32) -> bool {
+        seq == self.seq
+    }
+
+    /// Tin của bảng Wi-Fi tới: mới hơn mọi lượt đọc lúc giãn đang chạy.
+    fn panel_reading(&mut self) {
+        self.seq = self.seq.wrapping_add(1);
+    }
+}
+
+/// Icon mạng: Wi-Fi đã nối mà Windows báo không có Internet → có chấm than.
+fn net_glyph(net: Net, internet: Option<bool>) -> Net {
+    match (net, internet) {
+        (Net::Wifi(b), Some(false)) => Net::WifiNoInternet(b),
+        (n, _) => n,
+    }
+}
+
+fn bt_glyph((radio, connected): (Option<bool>, bool)) -> BtGlyph {
+    match radio {
+        Some(true) if connected => BtGlyph::Connected,
+        Some(true) => BtGlyph::On,
+        _ => BtGlyph::Off,
+    }
 }
 
 impl App {
@@ -133,7 +277,7 @@ impl App {
 
     fn place_appbar(&mut self) {
         if let Some(bar) = &mut self.appbar {
-            if let Err(e) = bar.set_rect(appbar_rect(self.monitor, self.scale)) {
+            if let Err(e) = bar.set_rect(floating_appbar_rect(self.monitor)) {
                 log_line(&format!("appbar_set_rect_failed {e}"));
             }
         }
@@ -147,38 +291,44 @@ impl App {
 
     /// Icon khay: icon exe của app (đúng cỡ, nét); app vỏ thì dùng icon khay gốc.
     /// Icon do Explorer giữ (âm lượng, mạng, nguồn…) bỏ qua: island tự vẽ chúng ở hàng trên.
+    /// Island nhận cặp (id ổn định, ảnh) nên click luôn về đúng icon, kể cả khi có ảnh nạp lỗi.
     fn refresh_tray(&mut self) {
         let px = tray_icon_px(self.scale);
-        let icons = &self.tray.state().icons;
-        let owner_of = |i: &windypill_core::tray_proto::TrayIcon| HWND(i.data.owner_hwnd as i32 as isize as *mut _);
-        self.tray_index = (0..icons.len())
-            .filter(|&k| self.app_icons.exe_name(owner_of(&icons[k])).as_deref() != Some("explorer.exe"))
-            .collect();
-        let images: Vec<IconImage> = self
-            .tray_index
-            .iter()
-            .map(|&k| &icons[k])
-            .map(|i| {
-                let owner = HWND(i.data.owner_hwnd as i32 as isize as *mut _);
-                match self.app_icons.for_window(owner, px) {
-                    Some((key, hicon)) => IconImage { key, hicon },
-                    None => IconImage {
-                        key: (1u64 << 63) | ((i.data.owner_hwnd as u64) << 31) ^ ((i.data.uid as u64) << 16) ^ i.data.icon as u64,
-                        hicon: i.data.icon as i32 as isize,
-                    },
-                }
-            })
-            .collect();
-        let owners: Vec<isize> = icons.iter().map(|i| i.data.owner_hwnd as i32 as isize).collect();
-        self.app_icons.retain_owners(&owners);
+        let entries = self.tray.snapshot();
+        let owner_of = |i: &TrayEntry| HWND(i.icon.data.owner_hwnd as i32 as isize as *mut _);
+        let mut images: Vec<IconImage> = Vec::with_capacity(entries.len());
+        for e in entries.iter() {
+            if self.app_icons.exe_name(owner_of(e)).as_deref() == Some("explorer.exe") {
+                continue;
+            }
+            images.push(match self.app_icons.for_window(owner_of(e), px) {
+                Some((key, hicon)) => IconImage { id: e.icon.id, key, hicon },
+                // App vỏ: bản sao HICON của khay; khoá theo (id, generation), không theo giá trị handle.
+                None => IconImage {
+                    id: e.icon.id,
+                    key: (1u64 << 63) | ((e.icon.id & 0x7FFF_FFFF) << 32) | e.icon.generation as u64,
+                    hicon: e.hicon,
+                },
+            });
+        }
         self.island.set_tray_icons(&images);
+        let owners: Vec<isize> = entries.iter().map(|e| e.icon.data.owner_hwnd as i32 as isize).collect();
+        self.app_icons.retain_owners(&owners, px);
     }
 
     /// Đọc trạng thái mạng, âm lượng, pin và vẽ lại icon hệ thống.
     fn refresh_system(&mut self) {
-        let mut items = vec![SysItem::Network];
-        let mut svgs = vec![network_svg(sysstatus::network())];
-        if let Some((level, muted)) = sysstatus::volume() {
+        let mut items = Vec::with_capacity(4);
+        let mut svgs = Vec::with_capacity(4);
+        // Bluetooth đứng đầu; trạng thái là lần đọc gần nhất ở luồng phụ (`read_bt_state` cập nhật khi về).
+        if let Some(s) = self.bt_state.filter(|_| self.bt_present) {
+            items.push(SysItem::Bluetooth);
+            svgs.push(bluetooth_svg(bt_glyph(s)));
+        }
+        items.push(SysItem::Network);
+        svgs.push(network_svg(net_glyph(sysstatus::network(), self.wifi_internet.value)));
+        self.volume = audio::master();
+        if let Some((level, muted)) = self.volume {
             items.push(SysItem::Volume);
             svgs.push(volume_svg(level, muted));
         }
@@ -186,44 +336,362 @@ impl App {
             items.push(SysItem::Battery);
             svgs.push(battery_svg(pct, charging));
         }
+        self.island.set_system_kinds(items.iter().map(|s| Some(s.panel().kind())).collect());
         self.sys_items = items;
+        self.sys_svgs = svgs.clone();
         self.island.set_system_icons(svgs);
     }
 
-    fn click_system(&self, i: usize, button: MouseButton, x: i16, y: i16) {
-        let right = button == MouseButton::Right;
-        match self.sys_items.get(i) {
-            Some(SysItem::Network) if right => sysstatus::open_network_settings(),
-            Some(SysItem::Network) => sysstatus::open_network_flyout(),
-            Some(SysItem::Volume) if right => sysstatus::open_sound_settings(),
-            Some(SysItem::Volume) => sysstatus::open_volume_flyout(x, y),
-            Some(SysItem::Battery) => sysstatus::open_battery_settings(),
-            None => {}
+    /// Đọc radio Bluetooth + có thiết bị đang nối ở luồng phụ (WinRT chặn); kết quả về `TAG_BT_STATE`.
+    /// Không có adapter thì thôi; đang đọc thì đánh dấu để đọc lại khi lượt đang chạy về (nó có thể đã cũ).
+    fn read_bt_state(&mut self) {
+        if !self.bt_present {
+            return;
+        }
+        if self.bt_reading {
+            self.bt_dirty = true;
+            return;
+        }
+        self.bt_reading = true;
+        run_in_background(self.island.hwnd().0 as isize, TAG_BT_STATE, || {
+            let radio = radio_state(RadioKind::Bluetooth);
+            let connected = radio == Some(true) && btsys::paired_devices().iter().any(|d| d.connected);
+            (radio, connected)
+        });
+    }
+
+    /// Trạng thái Bluetooth mới: vẽ lại icon; lần đầu (icon chưa có) thì dựng lại hàng icon để nó hiện.
+    fn set_bt_state(&mut self, s: (Option<bool>, bool)) {
+        let first = self.bt_state.is_none();
+        self.bt_state = Some(s);
+        if first {
+            log_line(&format!("bt_icon_shown glyph={:?}", bt_glyph(s)));
+            self.refresh_system();
+            return;
+        }
+        let Some(i) = self.sys_items.iter().position(|s| matches!(s, SysItem::Bluetooth)) else { return };
+        if let Some(svg) = self.sys_svgs.get_mut(i) {
+            *svg = bluetooth_svg(bt_glyph(s));
+            self.island.set_system_icons(self.sys_svgs.clone());
         }
     }
 
-    fn handle(&mut self, ev: Ev, guard: &TaskbarGuard<Win32TaskbarOps>) {
+    /// Vẽ lại icon âm lượng theo mức mới (island bỏ qua nếu hình không đổi).
+    fn set_volume_icon(&mut self, level: f32, muted: bool) {
+        self.volume = Some((level, muted));
+        let Some(i) = self.sys_items.iter().position(|s| matches!(s, SysItem::Volume)) else { return };
+        if let Some(svg) = self.sys_svgs.get_mut(i) {
+            *svg = volume_svg(level, muted);
+            self.island.set_system_icons(self.sys_svgs.clone());
+        }
+    }
+
+    /// Vẽ lại icon pin theo trạng thái mới (thông báo nguồn khi bảng pin mở); không có pin thì giữ icon cũ
+    /// (lần giãn sau `refresh_system` sẽ bỏ nó).
+    fn set_battery_icon(&mut self, percent: u8, on_ac: bool) {
+        let Some(i) = self.sys_items.iter().position(|s| matches!(s, SysItem::Battery)) else { return };
+        if let Some(svg) = self.sys_svgs.get_mut(i) {
+            *svg = battery_svg(percent, on_ac);
+            self.island.set_system_icons(self.sys_svgs.clone());
+        }
+    }
+
+    /// Vẽ lại icon mạng sau khi bảng Wi-Fi thấy nối/ngắt: mạng dây vẫn ưu tiên; không thì sóng của mạng Wi-Fi đang
+    /// nối (đọc từ phiên WLAN của bảng, không chờ DHCP có gateway), không có thì mất mạng.
+    fn refresh_network_icon(&mut self) {
+        let net = match (sysstatus::network(), self.panels.wifi_connected_signal()) {
+            (Net::Ethernet, _) => Net::Ethernet,
+            (_, Some(signal)) => Net::Wifi(signal_bars(signal)),
+            (_, None) => Net::Offline,
+        };
+        let Some(i) = self.sys_items.iter().position(|s| matches!(s, SysItem::Network)) else { return };
+        if let Some(svg) = self.sys_svgs.get_mut(i) {
+            *svg = network_svg(net_glyph(net, self.wifi_internet.value));
+            self.island.set_system_icons(self.sys_svgs.clone());
+        }
+    }
+
+    /// Có Internet không (Wi-Fi) đổi: vẽ lại icon mạng (chỉ khi đổi).
+    fn set_wifi_internet(&mut self, v: Option<bool>) {
+        if self.wifi_internet.value == v {
+            return;
+        }
+        log_line(&format!("wifi_internet {v:?}"));
+        self.wifi_internet.value = v;
+        if self.panels.wifi_open() {
+            self.refresh_network_icon();
+        } else if let Some(i) = self.sys_items.iter().position(|s| matches!(s, SysItem::Network)) {
+            if let Some(svg) = self.sys_svgs.get_mut(i) {
+                *svg = network_svg(net_glyph(sysstatus::network(), v));
+                self.island.set_system_icons(self.sys_svgs.clone());
+            }
+        }
+    }
+
+    /// Timer một lần tới hạn sớm nhất của bảng đang mở; không còn hạn (lúc nghỉ, bảng đóng) → KillTimer.
+    fn sync_panel_timer(&mut self) {
+        let want = self.panels.deadline();
+        if want == self.panel_timer {
+            return;
+        }
+        let hwnd = self.island.hwnd();
+        match want {
+            Some(at) => {
+                // Mốc đã qua: timer tối thiểu của Windows (~10 ms). Không clamp với cận tính ra.
+                let ms = at.saturating_sub(now_ms()).min(u32::MAX as u64) as u32;
+                unsafe { SetTimer(Some(hwnd), PANEL_TIMER, ms, None) };
+            }
+            None => unsafe {
+                let _ = KillTimer(Some(hwnd), PANEL_TIMER);
+            },
+        }
+        self.panel_timer = want;
+    }
+
+    /// Con lăn trên icon âm lượng: ±2% mỗi nấc; lăn lên khi đang tắt tiếng thì bật tiếng (như kéo thanh trượt).
+    /// Đọc mức thật (không theo dõi khi bảng đóng: phím âm lượng có thể đã đổi nó).
+    fn wheel_volume(&mut self, delta: i16) {
+        let Some((level, mut muted)) = self.read_master() else { return };
+        let mut next = wheel_level(level, delta);
+        if muted && delta > 0 {
+            match self.write_mute(false) {
+                Ok(()) => muted = false,
+                Err(e) => log_line(&format!("volume_unmute_failed {e}")),
+            }
+        }
+        if next != level {
+            if let Err(e) = self.write_master(next) {
+                log_line(&format!("volume_set_failed {e}"));
+                // Mức giữ nguyên, nhưng bật tiếng (nếu vừa thành công) vẫn phải hiện.
+                next = level;
+            }
+        }
+        self.set_volume_icon(next, muted);
+        // Lệnh của chính mình không qua callback theo dõi: đưa thẳng cho bảng âm lượng nếu đang mở.
+        if self.panels.open_kind() == Some(PanelKind::Volume) {
+            let tag = self.panels.tag(volume::TAG_MASTER);
+            self.panels.posted(tag, Box::new((next, muted)), &mut self.island);
+        }
+    }
+
+    /// Endpoint đã giữ của bảng âm lượng đang mở (không dựng lại chuỗi COM mỗi lần kéo).
+    fn volume_watch(&self) -> Option<&audio::VolumeWatch> {
+        self.panels.keep::<VolumeKeep>().and_then(|k| k.level.as_ref())
+    }
+
+    fn read_master(&self) -> Option<(f32, bool)> {
+        match self.volume_watch() {
+            Some(w) => w.master(),
+            None => audio::master(),
+        }
+    }
+
+    fn write_master(&self, level: f32) -> windows::core::Result<()> {
+        match self.volume_watch() {
+            Some(w) => w.set_master(level),
+            None => audio::set_master(level),
+        }
+    }
+
+    fn write_mute(&self, muted: bool) -> windows::core::Result<()> {
+        match self.volume_watch() {
+            Some(w) => w.set_mute(muted),
+            None => audio::set_mute(muted),
+        }
+    }
+
+    /// Chuột trái: mở/đổi/đóng bảng của icon. Chuột phải: mở thẳng Settings như trước.
+    fn click_system(&mut self, i: usize, button: MouseButton) {
+        let Some(&item) = self.sys_items.get(i) else { return };
+        if button == MouseButton::Left {
+            self.panels.toggle(item.panel(), &mut self.island);
+            return;
+        }
+        if button != MouseButton::Right {
+            return;
+        }
+        match item {
+            SysItem::Bluetooth => sysstatus::open_settings("ms-settings:bluetooth"),
+            SysItem::Network => sysstatus::open_network_settings(),
+            SysItem::Volume => sysstatus::open_sound_settings(),
+            SysItem::Battery => sysstatus::open_battery_settings(),
+        }
+    }
+
+    /// Phím tắt ` + Space chỉ bật khi không có app toàn màn hình và island không nhận phím.
+    fn sync_chord(&self) {
+        if let Some(chord) = &self.chord {
+            let on = !self.fullscreen && !self.text_focus;
+            log_line(&format!("chord_enabled={on} fullscreen={} text_focus={}", self.fullscreen, self.text_focus));
+            chord.set_enabled(on);
+        }
+    }
+
+    /// Phím tắt ` + Space (và mục "Ẩn island" của menu): bật/tắt island.
+    fn toggle_visible(&mut self) {
+        self.user_visible = !self.user_visible;
+        log_line(&format!("hotkey user_visible={} fullscreen={}", self.user_visible, self.fullscreen));
+        if self.user_visible {
+            self.register_appbar();
+            self.island.show(true);
+        } else {
+            self.end_tray_menu();
+            self.island.show(false);
+            if let Some(bar) = &mut self.appbar {
+                bar.unregister();
+            }
+            self.appbar = None;
+        }
+    }
+
+    /// Chuột phải lên icon khay sắp chuyển cho app: app thường mở menu của nó — island coi như đang tương tác
+    /// tới khi menu đó đóng, foreground sang app khác, hoặc chuột quay lại island.
+    fn begin_tray_menu(&mut self, id: u64) {
+        let owner = self.tray.snapshot().iter().find(|e| e.icon.id == id).map(|e| e.icon.data.owner_hwnd);
+        let pid = owner.map_or(0, |o| owner_pid(HWND(o as i32 as isize as *mut _)));
+        // Bỏ watch cũ trước khi đặt cái mới.
+        self.tray_menu_watch = None;
+        if pid == 0 {
+            self.island.set_tray_menu_open(false);
+            return;
+        }
+        self.tray_menu_watch = watch_tray_menu(pid, Box::new(|| push(Ev::TrayMenuEnded)));
+        self.island.set_tray_menu_open(self.tray_menu_watch.is_some());
+    }
+
+    fn end_tray_menu(&mut self) {
+        self.tray_menu_watch = None;
+        self.island.set_tray_menu_open(false);
+    }
+
+    /// Menu chuột phải của island; chờ tới khi menu đóng rồi làm theo lệnh đã chọn.
+    fn context_menu(&mut self, x: i32, y: i32) {
+        let state = MenuState { auto_hide: self.look.auto_hide, quick_customize: true };
+        self.island.set_menu_open(true);
+        let cmd = show_island_menu(self.island.hwnd(), x, y, state);
+        self.island.set_menu_open(false);
+        match cmd {
+            Some(MenuCmd::TaskManager) => open_task_manager(),
+            Some(MenuCmd::AutoHide) => {
+                self.look.auto_hide = !self.look.auto_hide;
+                log_line(&format!("menu auto_hide={}", self.look.auto_hide));
+                // Lỗi ghi đã được log; vẫn áp cho phiên này.
+                let _ = save_appearance(&self.look);
+                self.island.set_auto_hide(self.look.auto_hide);
+            }
+            Some(MenuCmd::HideIsland) => self.toggle_visible(),
+            Some(MenuCmd::Quit) => {
+                // Cùng đường với event Quit: thoát vòng lặp, dọn AppBar/island/khay, guard trả taskbar.
+                log_line("menu_quit");
+                unsafe { PostQuitMessage(0) };
+            }
+            Some(MenuCmd::QuickCustomize) => {
+                // Đang mở thì để nguyên (không đóng như bấm lại icon). Mở từ idle: island giãn thẳng ra bảng.
+                if self.panels.open_kind() != Some(PanelKind::Customize) {
+                    let saved = self.look;
+                    self.panels.toggle_with(
+                        PanelKind::Customize,
+                        move || Box::new(CustomizeModel::new(saved)),
+                        &mut self.island,
+                    );
+                }
+            }
+            // Mục mờ (chưa có): không bao giờ được chọn.
+            Some(MenuCmd::Settings) | None => {}
+        }
+    }
+
+    /// Lệnh giao diện của bảng (Tuỳ chỉnh nhanh): xem trước chỉ đổi island; lưu ghi registry và thành giao diện
+    /// đã lưu (`look`). `auto_hide` luôn lấy từ `look` (menu giữ nó), để bảng không ghi đè lựa chọn của menu.
+    fn apply_panel_actions(&mut self) {
+        for a in self.panels.take_actions() {
+            match a {
+                Action::PreviewAppearance(a) => {
+                    let a = Appearance { auto_hide: self.look.auto_hide, ..a };
+                    self.island.set_appearance(&a);
+                }
+                Action::SaveAppearance(a) => {
+                    self.look = Appearance { auto_hide: self.look.auto_hide, ..a }.clamped();
+                    log_line(&format!("customize_save {:?}", self.look));
+                    // Lỗi ghi đã được log; vẫn áp cho phiên này.
+                    let _ = save_appearance(&self.look);
+                    self.island.set_appearance(&self.look);
+                }
+                Action::SetVolume(level) => match self.write_master(level) {
+                    Ok(()) => {
+                        let muted = self.volume.is_some_and(|(_, m)| m);
+                        self.set_volume_icon(level, muted);
+                    }
+                    Err(e) => log_line(&format!("volume_set_failed {e}")),
+                },
+                Action::SetMute(muted) => match self.write_mute(muted) {
+                    Ok(()) => {
+                        let level = self.volume.map_or(0.0, |(l, _)| l);
+                        self.set_volume_icon(level, muted);
+                    }
+                    Err(e) => log_line(&format!("volume_mute_failed {e}")),
+                },
+                Action::SetDefaultOutput(id) => {
+                    // IPolicyConfig gọi dịch vụ âm thanh (có thể vài chục ms): luồng phụ. Thành công thì theo dõi
+                    // thiết bị báo đổi loa → bảng tải lại; lỗi → model ẩn phần chọn loa.
+                    log_line("volume_switch_output");
+                    // Tag gắn thế hệ của model: kết quả muộn không tới bảng đã mở lại/tải lại.
+                    let tag = self.panels.tag(volume::TAG_SWITCH);
+                    run_in_background(self.island.hwnd().0 as isize, tag, move || {
+                        audio::set_default_output(&id).map_err(|e| e.to_string())
+                    });
+                }
+                Action::SetPowerMode(mode) => {
+                    // Gọi dịch vụ nguồn: luồng phụ. Đọc lại chế độ sau khi đặt để bảng hiện đúng điều Windows nhận.
+                    log_line(&format!("power_set_mode {mode:?}"));
+                    let tag = self.panels.tag(battery::TAG_MODE);
+                    run_in_background(self.island.hwnd().0 as isize, tag, move || {
+                        if let Err(e) = power::set_power_mode(mode) {
+                            windypill_core::log::line(&format!("power_set_mode_failed {mode:?} {e}"));
+                        }
+                        power::power_mode()
+                    });
+                }
+                other => log_line(&format!("panel_action_unhandled {other:?}")),
+            }
+        }
+    }
+
+    fn handle(&mut self, ev: Ev, guard: &Guard) {
         match ev {
             Ev::TrayChanged => {
-                let n = self.tray.state().icons.len();
+                self.tray.prune_dead();
+                let snap = self.tray.snapshot();
+                let n = snap.len();
                 if n != self.logged_icon_count {
                     self.logged_icon_count = n;
-                    let owners: Vec<String> =
-                        self.tray.state().icons.iter().map(|i| format!("{:#x}", i.data.owner_hwnd)).collect();
+                    let owners: Vec<String> = snap.iter().map(|e| format!("{:#x}", e.icon.data.owner_hwnd)).collect();
                     log_line(&format!("tray_icons={n} [{}]", owners.join(" ")));
                 }
                 self.refresh_tray();
             }
-            Ev::Hit(Hit::TrayIcon(i), button, x, y) => {
-                if let Some(&k) = self.tray_index.get(i) {
-                    self.tray.click(k, button, x, y);
+            Ev::Hit(Hit::TrayIcon(id), button, x, y) => {
+                if self.tray.prune_dead() {
+                    self.refresh_tray();
                 }
+                if button == MouseButton::Right {
+                    self.begin_tray_menu(id);
+                }
+                self.tray.click(id, button, x, y);
             }
-            Ev::Hit(Hit::System(i), button, x, y) => self.click_system(i, button, x, y),
+            Ev::Hit(Hit::System(i), button, _, _) => self.click_system(i, button),
             Ev::Expanding => {
+                if self.tray.prune_dead() {
+                    self.refresh_tray();
+                }
+                // Có Internet không (WinRT, luồng phụ): giá trị cũ bỏ trước khi vẽ (không chấm than cũ), đổi khi
+                // kết quả về.
+                let seq = self.wifi_internet.expanding(self.panels.wifi_open());
                 let t = std::time::Instant::now();
                 self.refresh_system();
                 log_line(&format!("expand system_read_ms={}", t.elapsed().as_millis()));
+                self.read_bt_state();
+                run_in_background(self.island.hwnd().0 as isize, TAG_NET_INTERNET, move || (seq, net::wifi_internet()));
             }
             Ev::Hit(..) => {}
             Ev::TaskbarCreated => {
@@ -255,30 +723,19 @@ impl App {
             }
             Ev::AppBar(AppBarNotify::PosChanged) => self.place_appbar(),
             Ev::AppBar(AppBarNotify::FullScreen(on)) => {
+                log_line(&format!("appbar_notify fullscreen={on}"));
                 self.fullscreen = on;
-                self.island.show(self.user_visible && !on);
+                // Không ẩn hẳn: island thu về vạch (và về idle khi hết, nếu tự ẩn tắt).
+                self.island.set_fullscreen(on);
                 // Game toàn màn hình hay dùng ` mở console: để phím đi thẳng.
-                if let Some(chord) = &self.chord {
-                    chord.set_enabled(!on);
-                }
+                self.sync_chord();
             }
             Ev::AppBar(AppBarNotify::Other) => {}
-            Ev::Hotkey => {
-                self.user_visible = !self.user_visible;
-                if self.user_visible {
-                    self.register_appbar();
-                    self.island.show(!self.fullscreen);
-                } else {
-                    self.island.show(false);
-                    if let Some(bar) = &mut self.appbar {
-                        bar.unregister();
-                    }
-                    self.appbar = None;
-                }
-            }
+            Ev::Hotkey => self.toggle_visible(),
             Ev::DisplayChanged => {
                 let (monitor, scale) = primary_monitor();
-                // Chỉ đặt lại khi thật sự đổi: set_rect làm đổi work area → WM_SETTINGCHANGE → vòng lặp.
+                // Chỉ đặt lại khi thật sự đổi: tránh WM_SETTINGCHANGE → set_rect → WM_SETTINGCHANGE.
+                log_work_area("display_or_setting_changed");
                 if monitor != self.monitor || scale != self.scale {
                     self.monitor = monitor;
                     self.scale = scale;
@@ -289,13 +746,132 @@ impl App {
                 guard.rehide();
             }
             Ev::ClockTick => self.update_clock(),
+            Ev::KeyboardFocus(on) => {
+                self.text_focus = on;
+                self.sync_chord();
+                // Ô nhập của island nhận phím: hook dịch phím vật lý thẳng vào ô (bộ gõ tiếng Việt không chen vào).
+                if let Some(chord) = &self.chord {
+                    chord.set_text_capture(on.then(|| self.island.hwnd()));
+                }
+                self.panels.on_keyboard_focus(on, &mut self.island);
+            }
+            Ev::Panel(i) => self.panels.input(i, &mut self.island),
+            Ev::Posted(TAG_BT_PRESENT, payload) => {
+                self.bt_present = payload.downcast_ref::<bool>().copied().unwrap_or(false);
+                log_line(&format!("bt_adapter_present={}", self.bt_present));
+                self.read_bt_state();
+            }
+            Ev::Posted(TAG_BT_STATE, payload) => {
+                self.bt_reading = false;
+                match payload.downcast::<(Option<bool>, bool)>() {
+                    Ok(s) => self.set_bt_state(*s),
+                    Err(p) => log_line(&format!("bt_state_failed panicked={}", p.is::<WorkerPanicked>())),
+                }
+                if std::mem::take(&mut self.bt_dirty) {
+                    self.read_bt_state();
+                }
+            }
+            Ev::Posted(TAG_NET_INTERNET, payload) => match payload.downcast::<(u32, Option<bool>)>() {
+                Ok(r) if self.wifi_internet.current(r.0) => self.set_wifi_internet(r.1),
+                Ok(_) => log_line("net_internet_stale"),
+                Err(p) => log_line(&format!("net_internet_failed panicked={}", p.is::<WorkerPanicked>())),
+            },
+            Ev::Posted(tag, payload) => {
+                // Bảng Bluetooth đổi radio / kết nối / ngắt kết nối / quên: icon đọc lại (luồng phụ).
+                let bt_changed = self.panels.is_current(tag)
+                    && self.panels.open_kind() == Some(PanelKind::Bluetooth)
+                    && (tag & 0xFFFF == bt::TAG_RADIO || tag & 0xFFFF == bt::TAG_OP);
+                // Bảng Wi-Fi đọc được có Internet không: icon mạng theo.
+                if tag & 0xFFFF == wifi::TAG_INTERNET && self.panels.is_current(tag) {
+                    if let Some(WifiUpdate::Internet(v)) = payload.downcast_ref::<WifiUpdate>() {
+                        let v = *v;
+                        self.wifi_internet.panel_reading();
+                        self.set_wifi_internet(v);
+                    }
+                }
+                // Phím âm lượng (callback theo dõi): icon theo luôn.
+                // Chỉ kết quả của bảng đang mở (mức của loa cũ xếp trước Reload thì bỏ).
+                if tag & 0xFFFF == volume::TAG_MASTER && self.panels.is_current(tag) {
+                    if let Some(&(level, muted)) = payload.downcast_ref::<(f32, bool)>() {
+                        self.set_volume_icon(level, muted);
+                    }
+                }
+                // Cắm/rút sạc, phần trăm đổi khi bảng pin mở: icon pin theo luôn.
+                if tag & 0xFFFF == battery::TAG_STATE && self.panels.is_current(tag) {
+                    if let Some(info) = payload.downcast_ref::<PowerSnapshot>().and_then(|s| s.info) {
+                        self.set_battery_icon(info.percent, info.on_ac);
+                    }
+                }
+                // Bảng Wi-Fi thấy nối/ngắt: icon mạng theo (sau khi bảng đọc lại danh sách).
+                let wifi_link = tag & 0xFFFF == wifi::TAG_WLAN
+                    && self.panels.is_current(tag)
+                    && self.panels.wifi_open()
+                    && payload
+                        .downcast_ref::<WlanEvent>()
+                        .is_some_and(|e| matches!(e, WlanEvent::Connected { .. } | WlanEvent::Disconnected));
+                let reload = payload.is::<Reload>();
+                self.panels.posted(tag, payload, &mut self.island);
+                if wifi_link {
+                    self.refresh_network_icon();
+                }
+                if bt_changed {
+                    self.read_bt_state();
+                }
+                // Loa mặc định đổi / cắm rút: icon theo loa mới.
+                if reload {
+                    if let Some((level, muted)) = self.read_master() {
+                        self.set_volume_icon(level, muted);
+                    }
+                }
+            }
+            Ev::PanelClosed => self.panels.closed(&self.island),
+            Ev::PanelTick => {
+                // Timer một lần đã bị KillTimer trong WndProc; đặt lại (nếu còn hạn) sau mỗi event.
+                self.panel_timer = None;
+                self.panels.tick(&mut self.island);
+            }
+            Ev::Wheel(Hit::System(i), delta) => {
+                if matches!(self.sys_items.get(i), Some(SysItem::Volume)) {
+                    self.wheel_volume(delta);
+                }
+            }
+            Ev::Wheel(..) => {}
+            Ev::ContextMenu(x, y) => self.context_menu(x, y),
+            Ev::TrayMenuEnded => {
+                log_line("tray_menu_ended");
+                self.end_tray_menu();
+            }
             Ev::TestPanic => panic!("--test-panic"),
         }
     }
 }
 
+/// `windypill.exe --restore`: trả taskbar theo giá trị đã lưu rồi thoát, không mở island.
+/// Phiên bản đang chạy (nếu có) được báo Quit trước để nó không ẩn lại taskbar.
+fn restore_and_exit() -> Result<()> {
+    unsafe {
+        if let Ok(running) = OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, w!("Local\\WindyPill.Spike")) {
+            if let Ok(quit) = OpenEventW(EVENT_MODIFY_STATE, false, w!("Local\\WindyPill.Quit")) {
+                let _ = SetEvent(quit);
+                let _ = CloseHandle(quit);
+            }
+            let _ = WaitForSingleObject(running, RESTORE_WAIT_MS);
+            let _ = CloseHandle(running);
+        }
+    }
+    let original = restore_persisted(&Win32TaskbarOps, &RegistryStateStore);
+    TrayHost::broadcast_taskbar_created();
+    log_line(&format!("restore_command original_autohide={original:?}"));
+    Ok(())
+}
+
 fn main() -> Result<()> {
     log::init();
+    // Crate render/platform/core ghi vào cùng spike.log.
+    windypill_core::log::set_sink(log_line);
+    if std::env::args().any(|a| a == "--restore") {
+        return restore_and_exit();
+    }
     let test_panic = std::env::args().any(|a| a == "--test-panic");
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -307,8 +883,13 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let quit: HANDLE = unsafe { CreateEventW(None, false, false, w!("Local\\WindyPill.Quit"))? };
-    // Cho script kiểm thử mở/thu viên thuốc mà không cần điều khiển chuột của người dùng.
+    // Cho script kiểm thử mở/thu viên thuốc mà không cần điều khiển chuột của người dùng. Chỉ bản debug (Phase0 M7).
+    #[cfg(debug_assertions)]
     let debug_toggle: HANDLE = unsafe { CreateEventW(None, false, false, w!("Local\\WindyPill.DebugToggle"))? };
+    #[cfg(debug_assertions)]
+    let events = [quit, debug_toggle];
+    #[cfg(not(debug_assertions))]
+    let events = [quit];
     unsafe {
         let _ = ResetEvent(quit);
     }
@@ -316,28 +897,32 @@ fn main() -> Result<()> {
     // 2. Hiện island trước (ngân sách < 300 ms tính tới lúc này); ẩn taskbar và AppBar
     //    làm Explorer xếp lại mọi cửa sổ (~1 s) nên làm sau.
     log_line("stage=main");
+    log_work_area("startup");
     let (monitor, scale) = primary_monitor();
     let mut island = Island::create(monitor, scale)?;
+    let look = load_appearance();
+    island.set_appearance(&look);
     let (clock, date, _) = clock_text_and_ms_to_next_minute();
     island.set_clock(&clock, &date);
     island.show(true);
     log_line(&format!("startup_ms={}", ms_since_process_creation()));
 
-    // 3. Ẩn taskbar; panic/crash thì khôi phục.
-    let guard = TaskbarGuard::hide(Win32TaskbarOps);
-    install_crash_restore(guard.original_autohide());
+    // 3. Ẩn taskbar (auto-hide gốc lưu vào registry trước); panic/crash/hết phiên thì khôi phục.
+    let guard = TaskbarGuard::hide(Win32TaskbarOps, RegistryStateStore);
+    install_crash_restore(guard.original_autohide(), guard.restored_flag());
     let watch = watch_taskbar_shows(Box::new(|| push(Ev::TaskbarShown)));
     if watch.is_none() {
         log_line("taskbar_watch_failed");
     }
-    log_line("stage=taskbar_hidden");
+    log_line(&format!("stage=taskbar_hidden hiding={}", guard.is_hiding()));
 
-    let result = run(island, (monitor, scale), &guard, [quit, debug_toggle], test_panic);
+    let result = run(island, look, (monitor, scale), &guard, &events, test_panic);
 
     drop(watch);
     drop(guard);
     unsafe {
         let _ = CloseHandle(quit);
+        #[cfg(debug_assertions)]
         let _ = CloseHandle(debug_toggle);
         let _ = CloseHandle(mutex);
     }
@@ -347,21 +932,39 @@ fn main() -> Result<()> {
 
 fn run(
     mut island: Island,
+    look: Appearance,
     (monitor, scale): (Rect, f32),
-    guard: &TaskbarGuard<Win32TaskbarOps>,
-    events: [HANDLE; 2],
+    guard: &Guard,
+    events: &[HANDLE],
     test_panic: bool,
 ) -> Result<()> {
     // 4. Hook của island.
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     let hwnd = island.hwnd();
+    let restored = guard.restored_flag();
     island.on_hit(Box::new(|hit, button, x, y| push(Ev::Hit(hit, button, x, y))));
     island.on_expand(Box::new(|| push(Ev::Expanding)));
+    island.on_keyboard_focus(Box::new(|on| push(Ev::KeyboardFocus(on))));
+    island.on_context_menu(Box::new(|x, y| push(Ev::ContextMenu(x, y))));
+    island.on_panel_input(Box::new(|i| push(Ev::Panel(i))));
+    island.on_panel_closed(Box::new(|| push(Ev::PanelClosed)));
+    island.on_wheel(Box::new(|hit, delta| push(Ev::Wheel(hit, delta))));
     island.set_message_hook(Box::new(move |msg, wparam: WPARAM, lparam: LPARAM| {
         let handled = Some(LRESULT(0));
         match msg {
             WM_APPBAR => {
                 push(Ev::AppBar(decode_appbar_notify(wparam.0, lparam.0)));
+                handled
+            }
+            WM_APP_HOTKEY => {
+                push(Ev::Hotkey);
+                handled
+            }
+            WM_WORKER => {
+                // Không mang dữ liệu: lấy hết kết quả đang chờ của cửa sổ này.
+                for (tag, payload) in take_posted(hwnd.0 as isize) {
+                    push(Ev::Posted(tag, payload));
+                }
                 handled
             }
             WM_TIMER if wparam.0 == CLOCK_TIMER => {
@@ -370,6 +973,14 @@ fn run(
             }
             WM_TIMER if wparam.0 == PANIC_TIMER => {
                 push(Ev::TestPanic);
+                handled
+            }
+            WM_TIMER if wparam.0 == PANEL_TIMER => {
+                // Timer một lần.
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), PANEL_TIMER);
+                }
+                push(Ev::PanelTick);
                 handled
             }
             WM_TIMER if wparam.0 == REBROADCAST_TIMER => {
@@ -387,6 +998,34 @@ fn run(
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
                 push(Ev::DisplayChanged);
                 None
+            }
+            // Đổi giờ hệ thống / thức dậy sau ngủ: đồng hồ vẽ lại và hẹn lại timer phút ngay (Phase0 M6).
+            WM_TIMECHANGE => {
+                push(Ev::ClockTick);
+                None
+            }
+            WM_POWERBROADCAST if matches!(wparam.0 as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) => {
+                push(Ev::ClockTick);
+                None
+            }
+            // Hết phiên (đăng xuất/tắt máy/Restart Manager): tiến trình có thể bị dừng ngay sau khi
+            // trả lời, vòng lặp chính có thể không chạy nữa — khôi phục đồng bộ ở đây
+            // (hiện taskbar bằng ShowWindowAsync: Explorer treo không giữ chân việc tắt máy).
+            WM_QUERYENDSESSION => {
+                restore_taskbar_for_session_end();
+                log_line("query_end_session restored");
+                Some(LRESULT(1))
+            }
+            WM_ENDSESSION => {
+                if wparam.0 != 0 {
+                    restore_taskbar_for_session_end();
+                    log_line("end_session restored");
+                } else if restored.load(std::sync::atomic::Ordering::SeqCst) {
+                    // Phiên không kết thúc nhưng đã khôi phục ở WM_QUERYENDSESSION: thoát gọn.
+                    log_line("end_session cancelled quit");
+                    unsafe { PostQuitMessage(0) };
+                }
+                handled
             }
             m if m == taskbar_created => {
                 if !SUPPRESS_TASKBAR_CREATED.with(|s| s.get()) {
@@ -408,28 +1047,36 @@ fn run(
         }
     };
     if let Some(bar) = &mut appbar {
-        if let Err(e) = bar.set_rect(appbar_rect(monitor, scale)) {
-            log_line(&format!("appbar_set_rect_failed {e}"));
+        match bar.set_rect(floating_appbar_rect(monitor)) {
+            Ok(r) => log_line(&format!("appbar_rect left={} top={} right={} bottom={}", r.left, r.top, r.right, r.bottom)),
+            Err(e) => log_line(&format!("appbar_set_rect_failed {e}")),
         }
     }
     log_line("stage=appbar_set");
+    log_work_area("after_appbar");
     // TaskbarCreated do chính mình phát tới island (cùng luồng, đồng bộ) không phải Explorer khởi động lại.
     SUPPRESS_TASKBAR_CREATED.with(|s| s.set(true));
-    let tray = TrayHost::start(Box::new(|_| push(Ev::TrayChanged)));
+    let tray = TrayHost::start(Box::new(|| push(Ev::TrayChanged)));
     SUPPRESS_TASKBAR_CREATED.with(|s| s.set(false));
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), tray_index: Vec::new() };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None };
     app.refresh_tray();
     app.refresh_system();
+    // Icon Bluetooth hiện khi luồng phụ báo có adapter và đọc xong trạng thái (WinRT chặn, không làm chậm khởi động).
+    run_in_background(hwnd.0 as isize, TAG_BT_PRESENT, btsys::adapter_present);
     app.update_clock();
     log_line(&format!("ready_ms={}", ms_since_process_creation()));
     unsafe { SetTimer(Some(hwnd), REBROADCAST_TIMER, REBROADCAST_AFTER_MS, None) };
 
-    // 6. Phím tắt ` + Space (hook bàn phím; sống tới hết vòng lặp).
-    let chord = match ChordHook::install(Box::new(|| push(Ev::Hotkey))) {
-        Ok(h) => Some(h),
+    // 6. Phím tắt ` + Space: hook bàn phím trên luồng riêng, post WM_APP_HOTKEY về island
+    //    (sống tới hết vòng lặp; Drop dừng và chờ luồng).
+    let chord = match ChordHook::install(hwnd, WM_APP_HOTKEY) {
+        Ok(h) => {
+            log_line(&format!("hotkey_thread_started tid={}", h.thread_id()));
+            Some(h)
+        }
         Err(e) => {
             log_line(&format!("hotkey_hook_failed {e}"));
             None
@@ -446,12 +1093,19 @@ fn run(
     let (mut anim_start, mut anim_frames) = (None::<std::time::Instant>, 0u32);
     'outer: loop {
         let timeout = if app.island.animating() { 0 } else { INFINITE };
-        let wait = unsafe { MsgWaitForMultipleObjectsEx(Some(&events), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        let wait = unsafe { MsgWaitForMultipleObjectsEx(Some(events), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
         if wait == WAIT_OBJECT_0 {
             log_line("quit_event");
             break;
         }
+        if wait == WAIT_FAILED {
+            // Phase0 M8: không coi là có message (vòng lặp quay rỗng). Thoát theo đường dọn thường (guard trả taskbar).
+            log_line(&format!("wait_failed {:#x}", unsafe { GetLastError() }.0));
+            break;
+        }
+        #[cfg(debug_assertions)]
         if wait.0 == WAIT_OBJECT_0.0 + 1 {
+            use windypill_core::geometry::PillState;
             let next = if app.island.state() == PillState::Idle { PillState::Expanded } else { PillState::Idle };
             app.island.set_state(next);
         }
@@ -467,9 +1121,13 @@ fn run(
         let mut handled_any = false;
         while let Some(ev) = pop() {
             app.handle(ev, guard);
+            // Bảng có thể vừa xem trước/lưu giao diện, hoặc vừa đóng khi chưa áp dụng (trả giao diện đã lưu).
+            app.apply_panel_actions();
             handled_any = true;
         }
         if handled_any {
+            // Bảng có thể vừa có / hết hạn (lỗi, đang nối) hoặc vừa đóng.
+            app.sync_panel_timer();
             // AppBar/hiện-ẩn có thể khiến Explorer đẩy taskbar của nó lên trên cửa sổ khay của mình.
             app.tray.reassert_topmost();
         }
@@ -486,10 +1144,47 @@ fn run(
                 }
             }
         }
+        // Bảng vừa đóng: trả RAM khi hiệu ứng đóng đã xong (không đợi thêm, không timer).
+        if !app.island.animating() && app.panels.take_trim_pending() {
+            trim_working_set();
+            log_line("panel_closed trim_working_set");
+        }
+        // Mất GPU → island đã dựng lại đồ hoạ; đưa lại icon khay từ bản sao HICON của mình.
+        if app.island.take_gfx_rebuilt() {
+            log_line("gfx_rebuilt reload_tray_icons");
+            app.refresh_tray();
+        }
     }
 
     // Thứ tự dọn: AppBar → island → khay; taskbar do guard khôi phục ở main.
+    // Kết quả việc nền chưa lấy (và bảng đang mở) bỏ trước khi huỷ cửa sổ island.
+    discard_posted(hwnd.0 as isize);
     app.appbar = None;
     drop(app);
     Ok(())
+}
+
+#[cfg(test)]
+mod wifi_internet_tests {
+    use super::WifiInternet;
+
+    /// Review M3: giãn lại khi bảng Wi-Fi đóng → không còn chấm than cũ; lượt đọc cũ không đè tin mới hơn.
+    #[test]
+    fn stale_internet_state_is_dropped() {
+        let mut w = WifiInternet { value: Some(false), seq: 0 };
+        let first = w.expanding(false);
+        assert_eq!(w.value, None, "stale '!' dropped before the expand-time draw");
+        assert!(w.current(first));
+        // Tin của bảng Wi-Fi tới trước kết quả đọc lúc giãn: kết quả đó cũ.
+        w.panel_reading();
+        assert!(!w.current(first));
+        // Lượt giãn sau làm lượt trước cũ.
+        let a = w.expanding(false);
+        let b = w.expanding(false);
+        assert!(!w.current(a) && w.current(b));
+        // Bảng Wi-Fi đang mở: giữ giá trị của bảng.
+        w.value = Some(false);
+        w.expanding(true);
+        assert_eq!(w.value, Some(false));
+    }
 }

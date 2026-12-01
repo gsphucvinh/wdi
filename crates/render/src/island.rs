@@ -1,84 +1,324 @@
-//! Cửa sổ island: viên thuốc đen ở mép trên, giãn ra khi rê chuột 300 ms.
+//! Island: viên thuốc (nền màu/độ đục theo `set_appearance`, mặc định đen 80%) ở mép trên; giãn khi rê chuột 300 ms; mở bảng hệ thống dưới hàng 1.
 //!
-//! - Hiệu ứng: spring tính trên CPU, mỗi khung vẽ lại bằng D2D (`tick`, nhịp do vòng lặp chính
-//!   đồng bộ với DWM). Lúc nghỉ không vẽ gì.
-//! - Chuột đi xuyên vùng ngoài viên thuốc nhờ `SetWindowRgn`. Vùng này chỉ để nhận chuột và rộng hơn
-//!   mép vẽ 1 px, nên không cắt vào viền khử răng cưa. Khi mở rộng (và cả lúc đang co giãn)
-//!   bỏ vùng để shadow hiện đủ.
+//! Toạ độ "khung" (`Inner::window`, cỡ `window_size_max`, căn giữa ở mép trên) là gốc của mọi hàm hình học;
+//! hai cửa sổ thật chỉ chiếm phần cần thiết của khung:
+//! - **Cửa sổ vẽ** (`visual`): xuyên chuột (`WS_EX_LAYERED | WS_EX_TRANSPARENT`), giữ target
+//!   DirectComposition và surface duy nhất cỡ khung (tạo một lần theo DPI). Cửa sổ rộng bằng khung, cao
+//!   `window_height_for(from, to)` trong lúc hiệu ứng và `window_height_for(hình, hình)` lúc đứng yên
+//!   (đổi bằng `SWP_NOREDRAW | SWP_NOCOPYBITS`, không tạo lại surface).
+//! - **Cửa sổ nhận chuột** (`hwnd`, cái app thấy): không vẽ gì (`WS_EX_NOREDIRECTIONBITMAP`, không content),
+//!   cửa sổ đúng bằng hình chữ nhật bao viên thuốc đang vẽ (mỗi khung hiệu ứng đặt lại), vùng
+//!   (`SetWindowRgn`) bo góc theo viên thuốc — nên không bao giờ chặn chuột ngoài viên thuốc, kể cả lề
+//!   shadow. Vùng không cắt hình vì cửa sổ này không có hình.
+//!
+//! Hiệu ứng: spring giữa hai `Shape` bất kỳ (`ShapeAnim`), độ đậm nội dung theo tiến độ chuyển trạng thái
+//! (`Fade`, xem `island_anim::alphas`). Vòng lặp chính gọi `tick` mỗi khung (nhịp `DwmFlush`); lúc nghỉ
+//! không vẽ, không timer.
+//!
+//! Tái nhập: WndProc chỉ dịch message thành `WinMsg`. Nếu trạng thái đang được mượn (một hàm của `Island`
+//! đang chạy và gọi Win32 gửi message đồng bộ: `SetWindowRgn`, `SetForegroundWindow`, `SetCapture`…),
+//! message vào hàng đợi và được xử lý ngay khi hàm đó xong, trước khi nhả trạng thái. Callback của app
+//! chỉ được gọi khi đã nhả trạng thái (hàng `outbox`).
 
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::rc::Rc;
 use std::time::Instant;
 
 use windows::core::{w, Result, PCWSTR};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, SetWindowRgn, HRGN};
+use windows::Win32::Foundation::{COLORREF, HGLOBAL, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, CreateRoundRectRgn, SetWindowRgn};
+use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, OpenClipboard};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT};
-use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, KillTimer, RegisterClassW, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_TOPMOST, MA_NOACTIVATE, SWP_NOACTIVATE,
-    SW_HIDE, SW_SHOWNOACTIVATE, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY, WM_RBUTTONUP, WM_TIMER,
-    WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
+    VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT,
 };
-use windypill_core::geometry::{hit_test, idle_region, island_window_rect, max_tray_icons, Hit, PillState, Rect};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetAncestor, GetCursorPos, WindowFromPoint, GA_ROOT, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindow,
+    IsWindowVisible, KillTimer, LoadCursorW, RegisterClassW, SetForegroundWindow, SetLayeredWindowAttributes,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, GWL_EXSTYLE, HTTRANSPARENT, HWND_TOPMOST,
+    IDC_ARROW, LWA_ALPHA, MA_ACTIVATE, MA_NOACTIVATE, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOCOPYBITS,
+    SC_CLOSE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, WM_CLOSE, WM_SYSCOMMAND, SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE,
+    WM_CAPTURECHANGED, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+};
+use windypill_core::appearance::Appearance;
+use windypill_core::auto_hide::{Activity, AutoHide, Cmd, COLLAPSE_MS, REVEAL_MS};
+use windypill_core::geometry::{
+    hit_test, hit_test_shown, idle_region, lerp_shape, max_tray_icons, panel_content_rect,
+    shape_expanded, shape_idle_for, shape_line, shape_panel, window_size_max, Hit, PillState, Rect, Shape,
+};
+use windypill_core::island_anim::{alphas, wheel_scroll, window_plan, Alphas, LIVE_ALPHA};
+use windypill_core::log;
+use windypill_core::panel::layout::{layout_panel, slider_track, slider_value_at, PanelLayout};
+use windypill_core::panel::widgets::Row;
+use windypill_core::panel::{EditKey, PanelInput, PanelKind, WidgetId};
 use windypill_core::spring::{spring_progress, SpringSpec};
 use windypill_core::tray_proto::MouseButton;
 
-use crate::gfx::{Frame, Gfx};
+use crate::gfx::{Frame, Gfx, PanelFrame};
 
 const CLASS_NAME: PCWSTR = w!("WindyPillIsland");
+const VISUAL_CLASS_NAME: PCWSTR = w!("WindyPillIslandVisual");
 /// Nằm trong `Win32_UI_Controls` của windows-rs; khai báo tại chỗ để khỏi bật cả feature đó.
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// `CF_UNICODETEXT`.
+const CF_UNICODETEXT: u32 = 13;
 const HOVER_TIMER: usize = 1;
 const HOVER_MS: u32 = 300;
-/// Giãn: nảy nhẹ. Co: nhanh hơn, gần như không nảy.
+/// Chuột rời bảng: giữ thêm 0,8 giây rồi đóng (timer một lần).
+const LEAVE_TIMER: usize = 2;
+const LEAVE_MS: u32 = 800;
+/// Mở rộng: chuột ở trong cửa sổ nhưng ngoài viên thuốc (viền khử răng cưa, dải sát mép trên) quá lâu → thu.
+const GRACE_TIMER: usize = 3;
+const GRACE_MS: u32 = 150;
+/// Tự ẩn (`auto_hide::AutoHide`): idle 2 s không tương tác → vạch; chuột trên vạch 300 ms → idle. Một lần.
+/// Công khai cho script của demo (gửi `WM_TIMER` thay cho chờ chuột thật).
+pub const COLLAPSE_TIMER: usize = 4;
+pub const REVEAL_TIMER: usize = 5;
+/// Giãn (idle → mở rộng/bảng, bảng cao lên): nảy nhẹ. Thu về idle: nhanh, gần như không nảy.
+/// Bảng thấp xuống / về mở rộng: giữa hai cái.
 const EXPAND_SPRING: SpringSpec = SpringSpec { damping_ratio: 0.72, duration_s: 0.50 };
 const COLLAPSE_SPRING: SpringSpec = SpringSpec { damping_ratio: 0.92, duration_s: 0.34 };
+const SHRINK_SPRING: SpringSpec = SpringSpec { damping_ratio: 0.88, duration_s: 0.38 };
 
 pub type HitCallback = Box<dyn FnMut(Hit, MouseButton, i16, i16)>;
 pub type MessageHook = Box<dyn FnMut(u32, WPARAM, LPARAM) -> Option<LRESULT>>;
 
-/// Một icon khay: `key` ổn định cho cùng một hình, `hicon` chỉ cần sống trong lúc gọi `set_tray_icons`.
+/// Một icon khay: `id` ổn định của icon (click trả về id này), `key` ổn định cho cùng một hình,
+/// `hicon` chỉ cần sống trong lúc gọi `set_tray_icons`.
 #[derive(Clone, Copy, Debug)]
 pub struct IconImage {
+    pub id: u64,
     pub key: u64,
     pub hicon: isize,
 }
 
-struct Anim {
-    from: f32,
-    to: f32,
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug)]
+pub struct IslandDebug {
+    pub state: PillState,
+    pub shape: Shape,
+    pub animating: bool,
+    pub scroll: i32,
+    pub viewport: i32,
+    pub hover: Option<Hit>,
+    pub focus: bool,
+    pub hold_open: bool,
+    pub leave_armed: bool,
+    /// Timer tự ẩn 2 s / hiện lại 300 ms đang chạy.
+    pub collapse_armed: bool,
+    pub reveal_armed: bool,
+    /// Cửa sổ nhận chuột đã đặt (toạ độ khung) và bán kính góc của vùng bo.
+    pub region: Option<(Rect, i32)>,
+    /// Khung (toạ độ màn hình): gốc toạ độ của hình học, cỡ `window_size_max`.
+    pub window: Rect,
+    /// Cửa sổ nhận chuột thật (`GetWindowRect`, toạ độ màn hình).
+    pub input: Rect,
+    /// Cửa sổ vẽ thật (`GetWindowRect`, toạ độ màn hình).
+    pub visual: Rect,
+}
+
+struct ShapeAnim {
+    from: Shape,
+    to: Shape,
     spec: SpringSpec,
     start: Instant,
 }
 
-struct Inner {
-    hwnd: HWND,
-    gfx: Gfx,
-    scale: f32,
-    window: Rect,
-    state: PillState,
-    progress: f32,
-    anim: Option<Anim>,
-    tray: Vec<u64>,
-    sys: Vec<String>,
-    clock: String,
-    date: String,
-    hover: Option<Hit>,
-    tracking: bool,
-    hover_pending: bool,
+/// Chuyển trạng thái đang chạy: độ đậm nội dung theo tiến độ `p` của spring `spec`.
+struct Fade {
+    from: PillState,
+    spec: SpringSpec,
+    start: Instant,
+    p: f32,
+}
+
+struct PanelData {
+    rows: Vec<Row>,
+    layout: PanelLayout,
+    scroll: i32,
+}
+
+/// Message đã dịch từ WndProc. Toạ độ chuột là toạ độ màn hình (cửa sổ nhận chuột dời theo hình viên thuốc,
+/// nên toạ độ client đổi gốc mỗi khung; `Inner::to_frame` đưa về toạ độ khung).
+#[derive(Clone, Copy, Debug)]
+enum WinMsg {
+    Move(i32, i32),
+    Leave,
+    Timer(usize),
+    Down(MouseButton, i32, i32),
+    Up(MouseButton, i32, i32),
+    Wheel(i32, i32, i16),
+    Char(u16),
+    Key(u16),
+    Activate(bool),
+    CaptureLost,
+    /// Alt+F4: `WM_CLOSE` hoặc `WM_SYSCOMMAND(SC_CLOSE)` (đã nuốt, cửa sổ không bị huỷ).
+    Close,
+}
+
+/// Việc cần báo cho app, gọi sau khi đã nhả trạng thái.
+enum Out {
+    Hit(Hit, MouseButton, i16, i16),
+    Expand,
+    Input(PanelInput),
+    Closed,
+    Wheel(Hit, i16),
+    Focus(bool),
+    /// Chuột phải lên thân viên thuốc: toạ độ màn hình.
+    ContextMenu(i32, i32),
+}
+
+#[derive(Default)]
+struct Callbacks {
     on_hit: Option<HitCallback>,
     on_expand: Option<Box<dyn FnMut()>>,
+    on_input: Option<Box<dyn FnMut(PanelInput)>>,
+    on_closed: Option<Box<dyn FnMut()>>,
+    on_wheel: Option<Box<dyn FnMut(Hit, i16)>>,
+    on_focus: Option<Box<dyn FnMut(bool)>>,
+    on_context_menu: Option<Box<dyn FnMut(i32, i32)>>,
     hook: Option<MessageHook>,
 }
 
-pub struct Island {
-    inner: *mut Inner,
+struct Inner {
+    hwnd: HWND,
+    visual: HWND,
+    /// None sau khi mất thiết bị mà dựng lại chưa được: lần vẽ kế tiếp thử lại.
+    gfx: Option<Gfx>,
+    /// Gfx vừa được dựng lại (bitmap icon khay đã mất): app cần đưa lại icon.
+    gfx_rebuilt: bool,
+    /// Nền viên thuốc (màu, độ đục) theo `set_appearance`; đặt lại cho Gfx mới sau khi dựng lại.
+    fill: ((u8, u8, u8), f32),
+    /// Giao diện đã kẹp (vạch: dày, rộng; tự ẩn).
+    look: Appearance,
+    /// Luật tự ẩn / toàn màn hình; lệnh của nó chạy ở `apply`, trạng thái báo lại ở `sync_auto`.
+    auto: AutoHide,
+    /// Menu chuột phải của app đang mở (`set_menu_open`): coi như đang tương tác.
+    menu_open: bool,
+    /// Vừa chuyển chuột phải cho app khay (menu của nó có thể đang mở, `set_tray_menu_open`): cũng là tương tác.
+    /// Island tự thôi khi chuột quay lại (rê tới chỗ khác chỗ đã bấm, nhấn nút, lăn).
+    tray_menu: bool,
+    /// Toạ độ khung của chuột lúc đặt `tray_menu` (WM_MOUSEMOVE giả do Windows phát tại chỗ cũ không tính).
+    tray_menu_at: Option<(i32, i32)>,
+    scale: f32,
+    window: Rect,
+    state: PillState,
+    /// Hình đang vẽ (DIP).
+    shape: Shape,
+    anim: Option<ShapeAnim>,
+    fade: Option<Fade>,
+    /// Bảng của trạng thái `Panel` hiện tại.
+    panel: Option<PanelData>,
+    /// Bảng cũ đang mờ đi (đổi/đóng bảng), bỏ khi hiệu ứng xong.
+    fading: Option<PanelData>,
+    /// Vùng nhận chuột đã đặt (toạ độ khung; tránh đặt lại cùng một vùng). Cửa sổ nhận chuột
+    /// đúng bằng hình chữ nhật của vùng.
+    region: Option<(Rect, i32)>,
+    /// Chiều cao cửa sổ vẽ đã đặt (px); 0 = chưa đặt.
+    visual_h: i32,
+    /// Ô khay theo thứ tự: id icon và khoá bitmap, luôn đi cặp (icon nạp lỗi bỏ cả cặp).
+    tray_ids: Vec<u64>,
+    tray: Vec<u64>,
+    sys: Vec<String>,
+    /// Bảng ứng với từng icon hệ thống (cùng thứ tự `sys`), để tô sáng icon của bảng đang mở.
+    sys_kinds: Vec<Option<PanelKind>>,
+    clock: String,
+    date: String,
+    hover: Option<Hit>,
+    /// Nút chuột đang nhấn và chỗ nhấn: click chỉ phát khi thả trên cùng chỗ.
+    pressed: Option<(MouseButton, Hit)>,
+    /// Thanh trượt đang kéo (đã `SetCapture`).
+    drag: Option<WidgetId>,
+    /// Toạ độ chuột cuối cùng trong cửa sổ (None khi đã rời).
+    cursor: Option<(i32, i32)>,
+    tracking: bool,
+    hover_pending: bool,
+    leave_armed: bool,
+    grace_armed: bool,
+    hold_open: bool,
+    /// Island đang nhận phím (ô nhập mở).
+    focus: bool,
+    /// Cửa sổ foreground trước khi island nhận phím: trả lại khi thôi.
+    prev_foreground: HWND,
+    /// Đã tạm bỏ `WS_EX_NOACTIVATE` vì Windows không cho kích hoạt.
+    dropped_noactivate: bool,
+    /// Nửa đầu của cặp UTF-16 từ `WM_CHAR`.
+    high_surrogate: Option<u16>,
+    /// `WM_MOUSEACTIVATE` đọc ô này: true khi island cần nhận phím.
+    activatable: Rc<Cell<bool>>,
+    outbox: VecDeque<Out>,
 }
 
-fn target_of(s: PillState) -> f32 {
-    match s {
-        PillState::Idle => 0.0,
-        PillState::Expanded => 1.0,
+struct Shared {
+    st: RefCell<Inner>,
+    /// Message tới khi `st` đang được mượn.
+    queue: RefCell<VecDeque<WinMsg>>,
+    cbs: RefCell<Callbacks>,
+    activatable: Rc<Cell<bool>>,
+    flushing: Cell<bool>,
+}
+
+pub struct Island {
+    shared: Box<Shared>,
+}
+
+/// Phím sửa của ô nhập.
+fn edit_key(vk: u16) -> Option<EditKey> {
+    Some(match vk {
+        v if v == VK_LEFT.0 => EditKey::Left,
+        v if v == VK_RIGHT.0 => EditKey::Right,
+        v if v == VK_HOME.0 => EditKey::Home,
+        v if v == VK_END.0 => EditKey::End,
+        v if v == VK_BACK.0 => EditKey::Backspace,
+        v if v == VK_DELETE.0 => EditKey::Delete,
+        v if v == VK_RETURN.0 => EditKey::Enter,
+        v if v == VK_ESCAPE.0 => EditKey::Escape,
+        _ => return None,
+    })
+}
+
+/// Ghép đơn vị UTF-16 của `WM_CHAR` thành ký tự in được (cặp surrogate tới thành hai message).
+fn typed_char(high: &mut Option<u16>, unit: u16) -> Option<char> {
+    let c = match unit {
+        0xD800..=0xDBFF => {
+            *high = Some(unit);
+            return None;
+        }
+        0xDC00..=0xDFFF => {
+            let h = high.take()?;
+            char::decode_utf16([h, unit]).next()?.ok()?
+        }
+        _ => {
+            *high = None;
+            char::from_u32(unit as u32)?
+        }
+    };
+    (!c.is_control()).then_some(c)
+}
+
+/// Cửa sổ gốc dưới con trỏ (`under`, có thể null) có phải một trong các cửa sổ của island (`ours`) không.
+fn cursor_owned(under: HWND, ours: &[HWND]) -> bool {
+    !under.is_invalid() && ours.contains(&under)
+}
+
+/// Lò xo cho một lần đổi hình: về idle / vào vạch thu nhanh; từ vạch hiện lại, to ra thì nảy; nhỏ lại
+/// (không về idle) thì êm.
+fn spring_for(from: Shape, to: Shape, to_state: PillState) -> SpringSpec {
+    if to_state == PillState::Line {
+        COLLAPSE_SPRING
+    } else if to_state == PillState::Idle && from.lift > 0.5 {
+        EXPAND_SPRING
+    } else if to_state == PillState::Idle {
+        COLLAPSE_SPRING
+    } else if to.h >= from.h && to.w >= from.w {
+        EXPAND_SPRING
+    } else {
+        SHRINK_SPRING
     }
 }
 
@@ -87,90 +327,1126 @@ impl Inner {
         self.tray.len().min(max_tray_icons(self.scale))
     }
 
-    fn draw(&mut self) -> Result<()> {
-        let n = self.visible_tray();
+    fn animating(&self) -> bool {
+        self.anim.is_some() || self.fade.is_some()
+    }
+
+    fn alphas(&self) -> Alphas {
+        let (from, p) = self.fade.as_ref().map_or((self.state, 1.0), |f| (f.from, f.p));
+        alphas(from, self.state, p, self.shape)
+    }
+
+    fn layout_rows(&self, rows: &[Row]) -> PanelLayout {
+        layout_panel(rows, panel_content_rect(shape_panel(0.0), self.scale).width(), self.scale)
+    }
+
+    /// Hình đứng yên của trạng thái hiện tại (đúng các hàm mà `Gfx` nhận ra để vẽ nét).
+    fn rest_shape(&self) -> Shape {
+        match self.state {
+            PillState::Idle => self.idle_shape(),
+            PillState::Expanded => shape_expanded(),
+            PillState::Panel(_) => {
+                shape_panel(self.panel.as_ref().map_or(0, |p| p.layout.viewport_height) as f32 / self.scale)
+            }
+            PillState::Line => self.line_shape(),
+        }
+    }
+
+    fn line_shape(&self) -> Shape {
+        shape_line(&self.look, self.scale)
+    }
+
+    /// Viên thuốc idle theo giao diện hiện hành (rộng/cao cấu hình được; Expanded/Panel giữ 380 DIP).
+    fn idle_shape(&self) -> Shape {
+        shape_idle_for(&self.look)
+    }
+
+    /// Tương tác đang diễn ra và chuột có đang trên vạch không (cho `AutoHide::observe`).
+    fn activity(&self) -> (Activity, bool) {
+        let a = Activity {
+            pointer: self.cursor.is_some(),
+            open: matches!(self.state, PillState::Expanded | PillState::Panel(_)),
+            text_focus: self.focus,
+            dragging: self.drag.is_some(),
+            menu_open: self.menu_open || self.tray_menu,
+        };
+        let on_line = self.state == PillState::Line && self.cursor.is_some_and(|(x, y)| self.hit(x, y) != Hit::Transparent);
+        (a, on_line)
+    }
+
+    /// Báo trạng thái hiện tại cho máy tự ẩn và làm theo lệnh của nó tới khi ổn định
+    /// (gọi sau mỗi lần xử lý trong `Shared::run`).
+    fn sync_auto(&mut self) {
+        // Mỗi vòng chỉ có thể vào/rời vạch một lần; 4 vòng là quá đủ.
+        for _ in 0..4 {
+            let (a, on_line) = self.activity();
+            let cmds = self.auto.observe(self.state == PillState::Line, on_line, a);
+            if cmds.is_empty() {
+                return;
+            }
+            self.apply(cmds);
+        }
+    }
+
+    fn apply(&mut self, cmds: Vec<Cmd>) {
+        for c in cmds {
+            match c {
+                Cmd::ArmCollapse => self.set_timer(COLLAPSE_TIMER, COLLAPSE_MS),
+                Cmd::CancelCollapse => self.kill_timer(COLLAPSE_TIMER),
+                Cmd::ArmReveal => self.set_timer(REVEAL_TIMER, REVEAL_MS),
+                Cmd::CancelReveal => self.kill_timer(REVEAL_TIMER),
+                Cmd::EnterLine => {
+                    log::line(&format!(
+                        "line_enter from={:?} auto_hide={} fullscreen={}",
+                        self.state,
+                        self.auto.auto_hide(),
+                        self.auto.fullscreen()
+                    ));
+                    match self.state {
+                        PillState::Line => {}
+                        PillState::Panel(_) => self.close_by_island(PillState::Line),
+                        PillState::Idle | PillState::Expanded => {
+                            let target = self.line_shape();
+                            self.transition(PillState::Line, target);
+                        }
+                    }
+                }
+                Cmd::LeaveLine => {
+                    log::line(&format!(
+                        "line_leave auto_hide={} fullscreen={}",
+                        self.auto.auto_hide(),
+                        self.auto.fullscreen()
+                    ));
+                    if self.state == PillState::Line {
+                        self.transition(PillState::Idle, self.idle_shape());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Giao diện mới (đã kẹp): nền, hình vạch (đang ở vạch thì chạy spring sang hình mới), tự ẩn.
+    fn set_look(&mut self, a: Appearance) {
+        let fill = (a.color.rgb(), a.opacity);
+        let old = std::mem::replace(&mut self.look, a);
+        if self.fill != fill {
+            self.fill = fill;
+            if let Some(gfx) = self.gfx.as_mut() {
+                gfx.set_fill(fill.0, fill.1);
+            }
+            self.redraw();
+        }
+        if (old.line_thickness_px, old.line_width_dip) != (a.line_thickness_px, a.line_width_dip)
+            && self.state == PillState::Line
+        {
+            let target = self.line_shape();
+            self.anim = Some(ShapeAnim { from: self.shape, to: target, spec: SHRINK_SPRING, start: Instant::now() });
+        }
+        if (old.pill_width_dip, old.pill_height_dip) != (a.pill_width_dip, a.pill_height_dip)
+            && self.state == PillState::Idle
+        {
+            let target = self.idle_shape();
+            if unsafe { IsWindowVisible(self.hwnd) }.as_bool() {
+                // Đang idle (hoặc đang thu về idle): chạy tiếp từ hình đang vẽ sang cỡ idle mới; vùng nhận chuột theo.
+                self.anim = Some(ShapeAnim { from: self.shape, to: target, spec: SHRINK_SPRING, start: Instant::now() });
+            } else {
+                // Chưa hiện (lúc khởi động, cỡ đã lưu) hoặc đã ẩn (trả giao diện sau khi ẩn bằng phím tắt): đặt thẳng,
+                // không chạy hiệu ứng cho cửa sổ không ai thấy.
+                self.anim = None;
+                self.fade = None;
+                self.shape = target;
+                self.sync_windows();
+                self.redraw();
+            }
+        }
+        if old.auto_hide != a.auto_hide {
+            let cmds = self.auto.set_auto_hide(a.auto_hide);
+            self.apply(cmds);
+        }
+    }
+
+    fn active_sys(&self) -> Option<usize> {
+        match self.state {
+            PillState::Panel(k) => self.sys_kinds.iter().position(|s| *s == Some(k)),
+            _ => None,
+        }
+    }
+
+    fn draw_once(&mut self) -> Result<()> {
+        let a = self.alphas();
+        let active_sys = self.active_sys();
+        let idle = self.idle_shape();
+        let Some(gfx) = self.gfx.as_mut() else { return Ok(()) };
+        let n = self.tray.len().min(max_tray_icons(self.scale));
+        let panel_hover = match self.hover {
+            Some(Hit::Panel(id)) => Some(id),
+            _ => None,
+        };
+        let panel_pressed = match self.pressed {
+            Some((MouseButton::Left, Hit::Panel(id))) => Some(id),
+            _ => None,
+        };
         let frame = Frame {
             scale: self.scale,
-            progress: self.progress,
+            shape: self.shape,
+            idle,
+            row1_alpha: a.row1,
+            tray_alpha: a.tray,
             clock: &self.clock,
             date: &self.date,
             tray: &self.tray[..n],
+            tray_ids: &self.tray_ids[..n],
             sys: &self.sys,
             hover: self.hover,
+            panel: self.panel.as_ref().map(|p| PanelFrame {
+                rows: &p.rows,
+                layout: &p.layout,
+                scroll: p.scroll,
+                alpha: a.new_panel,
+                hover: panel_hover,
+                pressed: panel_pressed,
+            }),
+            fading: self.fading.as_ref().filter(|_| a.old_panel > 0.0).map(|p| PanelFrame {
+                rows: &p.rows,
+                layout: &p.layout,
+                scroll: p.scroll,
+                alpha: a.old_panel,
+                hover: None,
+                pressed: None,
+            }),
+            active_sys,
         };
-        self.gfx.draw(&frame)
+        gfx.draw(&frame)
+    }
+
+    /// Bỏ Gfx cũ rồi dựng lại (D3D/D2D/DComp + surface). Gfx cũ phải huỷ trước:
+    /// mỗi HWND chỉ có một DComp target.
+    fn rebuild_gfx(&mut self) -> bool {
+        self.gfx = None;
+        let (w, h) = (self.window.width(), self.window.height());
+        match Gfx::new(self.visual).and_then(|mut g| g.resize(w, h).map(|_| g)) {
+            Ok(mut g) => {
+                g.set_fill(self.fill.0, self.fill.1);
+                self.gfx = Some(g);
+                self.gfx_rebuilt = true;
+                log::line("gfx_rebuilt");
+                true
+            }
+            Err(e) => {
+                log::line(&format!("gfx_rebuild_failed {e}"));
+                false
+            }
+        }
+    }
+
+    /// Lỗi đồ hoạ `e` khi làm `what`: ghi log; mất thiết bị thì dựng lại. Trả về true nếu đã dựng lại.
+    fn recover(&mut self, what: &str, e: &windows::core::Error) -> bool {
+        let lost = self.gfx.as_ref().map_or(true, |g| g.device_lost(e));
+        log::line(&format!("{what}_failed {e} device_lost={lost}"));
+        lost && self.rebuild_gfx()
+    }
+
+    /// Vẽ một khung; lỗi thì ghi log, mất thiết bị thì dựng lại và vẽ lại một lần.
+    fn draw(&mut self) {
+        if self.gfx.is_none() && !self.rebuild_gfx() {
+            return;
+        }
+        if let Err(e) = self.draw_once() {
+            if self.recover("draw", &e) {
+                if let Err(e) = self.draw_once() {
+                    log::line(&format!("draw_failed_after_rebuild {e}"));
+                }
+            }
+        }
     }
 
     /// Vẽ lại nếu không có hiệu ứng (đang có thì khung kế tiếp sẽ vẽ).
     fn redraw(&mut self) {
-        if self.anim.is_none() {
-            let _ = self.draw();
+        if !self.animating() {
+            self.draw();
         }
     }
 
-    fn set_region(&self, idle: bool) {
-        unsafe {
-            if idle {
-                let (r, radius) = idle_region(self.scale);
-                let d = radius * 2;
-                let rgn = CreateRoundRectRgn(r.left, r.top, r.right + 1, r.bottom + 1, d, d);
-                // Hệ thống giữ vùng sau khi SetWindowRgn thành công.
-                SetWindowRgn(self.hwnd, Some(rgn), true);
-            } else {
-                SetWindowRgn(self.hwnd, None::<HRGN>, true);
-            }
-        }
-    }
-
-    fn set_state(&mut self, s: PillState) {
-        if s == self.state {
-            return;
-        }
-        self.state = s;
-        let spec = if s == PillState::Expanded { EXPAND_SPRING } else { COLLAPSE_SPRING };
-        self.anim = Some(Anim { from: self.progress, to: target_of(s), spec, start: Instant::now() });
-        self.set_region(false);
-        if s == PillState::Expanded {
-            if let Some(mut f) = self.on_expand.take() {
-                f();
-                if self.on_expand.is_none() {
-                    self.on_expand = Some(f);
+    /// Đặt cỡ hai cửa sổ theo hình đang vẽ (gọi trước khi vẽ mỗi khung), theo `window_plan`:
+    /// cửa sổ nhận chuột = hình chữ nhật bao viên thuốc (idle đứng yên: vùng idle cũ, kéo lên mép màn hình),
+    /// vùng bo góc theo viên thuốc; cửa sổ vẽ rộng bằng khung, cao vừa hiệu ứng / hình đứng yên.
+    fn sync_windows(&mut self) {
+        let flags: SET_WINDOW_POS_FLAGS = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW | SWP_NOCOPYBITS;
+        let rest = (self.state == PillState::Idle && !self.animating()).then(|| idle_region(self.idle_shape(), self.scale));
+        let anim = self.anim.as_ref().map(|a| (a.from, a.to));
+        let plan = window_plan(self.shape, anim, rest, self.scale, self.window.height());
+        if plan.visual_h != self.visual_h {
+            self.visual_h = plan.visual_h;
+            let w = self.window;
+            unsafe {
+                if let Err(e) = SetWindowPos(self.visual, None, w.left, w.top, w.width(), plan.visual_h, flags) {
+                    log::line(&format!("visual_resize_failed {e}"));
                 }
             }
-        } else {
-            self.hover = None;
+        }
+        let want = (plan.input, plan.radius);
+        if self.region == Some(want) {
+            return;
+        }
+        self.region = Some(want);
+        let r = plan.input;
+        let d = plan.radius * 2;
+        unsafe {
+            let (x, y) = (self.window.left + r.left, self.window.top + r.top);
+            if let Err(e) = SetWindowPos(self.hwnd, None, x, y, r.width(), r.height(), flags) {
+                log::line(&format!("input_resize_failed {e}"));
+            }
+            let rgn = CreateRoundRectRgn(0, 0, r.width(), r.height(), d, d);
+            // Hệ thống giữ vùng sau khi SetWindowRgn thành công. Cửa sổ này không vẽ gì: không cần vẽ lại.
+            SetWindowRgn(self.hwnd, Some(rgn), false);
+        }
+    }
+
+    /// Toạ độ màn hình → toạ độ khung.
+    fn to_frame(&self, sx: i32, sy: i32) -> (i32, i32) {
+        (sx - self.window.left, sy - self.window.top)
+    }
+
+    fn set_timer(&self, id: usize, ms: u32) {
+        unsafe {
+            SetTimer(Some(self.hwnd), id, ms, None);
+        }
+    }
+
+    fn kill_timer(&self, id: usize) {
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), id);
+        }
+    }
+
+    fn arm_leave(&mut self) {
+        if !self.leave_armed {
+            self.leave_armed = true;
+            self.set_timer(LEAVE_TIMER, LEAVE_MS);
+        }
+    }
+
+    fn disarm_leave(&mut self) {
+        if self.leave_armed {
+            self.leave_armed = false;
+            self.kill_timer(LEAVE_TIMER);
+        }
+    }
+
+    fn disarm_grace(&mut self) {
+        if self.grace_armed {
+            self.grace_armed = false;
+            self.kill_timer(GRACE_TIMER);
+        }
+    }
+
+    fn disarm_hover(&mut self) {
+        if self.hover_pending {
+            self.hover_pending = false;
+            self.kill_timer(HOVER_TIMER);
+        }
+    }
+
+    /// Thôi kéo thanh trượt (nếu đang kéo): phát `SlideEnd`, nhả chuột.
+    fn end_drag(&mut self) {
+        if let Some(id) = self.drag.take() {
+            self.outbox.push_back(Out::Input(PanelInput::SlideEnd(id)));
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+    }
+
+    /// Bắt đầu chuyển sang `to` với hình đích `target`: spring từ hình đang vẽ, độ đậm nội dung theo tiến độ.
+    fn transition(&mut self, to: PillState, target: Shape) {
+        let from = self.state;
+        let spec = spring_for(self.shape, target, to);
+        let now = Instant::now();
+        self.anim = Some(ShapeAnim { from: self.shape, to: target, spec, start: now });
+        self.fade = Some(Fade { from, spec, start: now, p: 0.0 });
+        self.state = to;
+        self.hover = None;
+        self.pressed = None;
+        self.end_drag();
+        self.disarm_grace();
+        self.disarm_leave();
+        if matches!(to, PillState::Idle | PillState::Line) {
+            self.disarm_hover();
+        }
+        let small = |s: PillState| matches!(s, PillState::Idle | PillState::Line);
+        if small(from) && !small(to) {
+            self.outbox.push_back(Out::Expand);
+        }
+    }
+
+    /// Đổi giữa Idle và Expanded; từ bảng thì đóng bảng (báo `Closed`, như island tự đóng).
+    fn set_state(&mut self, s: PillState) {
+        match (self.state, s) {
+            (a, b) if a == b => {}
+            (_, PillState::Panel(_)) => log::line("set_state_panel_ignored use open_panel"),
+            // Vạch do luật tự ẩn quyết định (`set_auto_hide`, `set_fullscreen`).
+            (_, PillState::Line) => log::line("set_state_line_ignored"),
+            (PillState::Panel(_), to) => self.close_by_island(to),
+            (_, PillState::Idle) => self.transition(PillState::Idle, self.idle_shape()),
+            (_, PillState::Expanded) => self.transition(PillState::Expanded, shape_expanded()),
+        }
+    }
+
+    fn open_panel(&mut self, kind: PanelKind, rows: Vec<Row>) {
+        if self.state == PillState::Panel(kind) {
+            self.set_panel_rows(rows);
+            return;
+        }
+        if matches!(self.state, PillState::Panel(_)) {
+            // Đổi bảng: ô nhập của bảng cũ không còn — thôi nhận phím, thôi giữ mở (như `close_panel`).
+            self.release_focus();
+            self.hold_open = false;
+        }
+        let layout = self.layout_rows(&rows);
+        let target = shape_panel(layout.viewport_height as f32 / self.scale);
+        // Bảng cũ (nếu đang mở) mờ đi; bảng đang mờ dở từ lần trước bị bỏ.
+        self.fading = self.panel.take();
+        self.panel = Some(PanelData { rows, layout, scroll: 0 });
+        self.transition(PillState::Panel(kind), target);
+        if !self.tracking {
+            // Mở khi chuột không ở trên island (vd. app mở bằng phím): đếm giờ rời như thường.
+            self.arm_leave_if_free();
+        }
+    }
+
+    fn set_panel_rows(&mut self, rows: Vec<Row>) {
+        let layout = self.layout_rows(&rows);
+        let scale = self.scale;
+        let Some(p) = self.panel.as_mut() else { return };
+        let old_h = p.layout.viewport_height;
+        p.scroll = layout.clamp_scroll(p.scroll);
+        p.layout = layout;
+        p.rows = rows;
+        let new_h = p.layout.viewport_height;
+        if let Some(id) = self.drag {
+            if p.layout.rect_of(id).is_none() {
+                self.end_drag();
+                self.pressed = None;
+            }
+        }
+        if new_h != old_h && matches!(self.state, PillState::Panel(_)) {
+            // Chỉ đổi chiều cao: hình chạy tiếp từ chỗ đang vẽ, độ đậm (nếu đang mở dở) giữ nhịp cũ.
+            let target = shape_panel(new_h as f32 / scale);
+            let spec = spring_for(self.shape, target, self.state);
+            self.anim = Some(ShapeAnim { from: self.shape, to: target, spec, start: Instant::now() });
+        }
+        self.refresh_hover();
+        self.redraw();
+    }
+
+    fn close_panel(&mut self, to: PillState) {
+        if !matches!(self.state, PillState::Panel(_)) {
+            return;
+        }
+        // Liệt kê đủ: trạng thái mới (vd. `Line`) phải tự chọn hình đích ở đây.
+        let (to, target) = match to {
+            PillState::Idle => (PillState::Idle, self.idle_shape()),
+            PillState::Expanded | PillState::Panel(_) => (PillState::Expanded, shape_expanded()),
+            PillState::Line => (PillState::Line, self.line_shape()),
+        };
+        self.release_focus();
+        self.hold_open = false;
+        self.fading = self.panel.take();
+        self.transition(to, target);
+    }
+
+    /// Island tự đóng bảng (hết giờ rời chuột, mất kích hoạt, ẩn): như `close_panel` và báo app.
+    fn close_by_island(&mut self, to: PillState) {
+        if matches!(self.state, PillState::Panel(_)) {
+            self.close_panel(to);
+            self.outbox.push_back(Out::Closed);
+        }
+    }
+
+    /// Toạ độ khung của con trỏ (đọc thẳng từ hệ thống, không theo WM_MOUSEMOVE), chỉ khi cửa sổ dưới con trỏ là
+    /// của island. Cửa sổ khác (topmost) đè lên bảng mà con trỏ nằm trên nó thì coi như ngoài: không theo dõi lại
+    /// mỗi 0,8 s mãi (không thành timer định kỳ).
+    fn cursor_in_frame(&self) -> Option<(i32, i32)> {
+        let mut pt = POINT::default();
+        unsafe { GetCursorPos(&mut pt) }.ok()?;
+        let under = unsafe { GetAncestor(WindowFromPoint(pt), GA_ROOT) };
+        if !cursor_owned(under, &[self.hwnd, self.visual]) {
+            return None;
+        }
+        Some(self.to_frame(pt.x, pt.y))
+    }
+
+    /// Menu chuột phải của app mở/đóng. Mở: thôi đếm giờ rời (chuột đang trên menu, không phải rời bảng).
+    /// Đóng: chuột đang trên viên thuốc thì theo dõi lại như vừa rê vào; ngoài thì đếm giờ rời như thường.
+    fn set_menu_open(&mut self, open: bool) {
+        self.menu_open = open;
+        if open {
+            self.disarm_leave();
+            return;
+        }
+        if !matches!(self.state, PillState::Panel(_)) {
+            return;
+        }
+        match self.cursor_in_frame() {
+            Some((x, y)) if self.hit(x, y) != Hit::Transparent => self.on_move(x, y),
+            _ => self.arm_leave_if_free(),
+        }
+    }
+
+    fn arm_leave_if_free(&mut self) {
+        if matches!(self.state, PillState::Panel(_)) && !self.hold_open && !self.menu_open {
+            self.arm_leave();
+        }
+    }
+
+    fn set_hold_open(&mut self, hold: bool) {
+        self.hold_open = hold;
+        if !hold && !self.tracking {
+            // Chuột đã ở ngoài trong lúc giữ: bắt đầu đếm từ giờ.
+            self.arm_leave_if_free();
+        }
+    }
+
+    fn set_keyboard_focus(&mut self, on: bool) {
+        if on == self.focus {
+            return;
+        }
+        if !on {
+            self.release_focus();
+            return;
+        }
+        unsafe {
+            let prev = GetForegroundWindow();
+            if prev != self.hwnd {
+                self.prev_foreground = prev;
+            }
+            self.focus = true;
+            self.activatable.set(true);
+            let mut ok = SetForegroundWindow(self.hwnd).as_bool() && GetForegroundWindow() == self.hwnd;
+            if !ok {
+                // Windows từ chối kích hoạt cửa sổ WS_EX_NOACTIVATE: tạm bỏ cờ rồi thử lại.
+                let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+                SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex & !(WS_EX_NOACTIVATE.0 as isize));
+                self.dropped_noactivate = true;
+                ok = SetForegroundWindow(self.hwnd).as_bool() && GetForegroundWindow() == self.hwnd;
+            }
+            log::line(&format!("keyboard_focus on activated={ok} dropped_noactivate={}", self.dropped_noactivate));
+            if !ok {
+                // Windows vẫn từ chối: không có phím nào tới và cũng sẽ không có WM_ACTIVATE để đóng bảng.
+                // Thôi nhận phím, thôi giữ mở (ô nhập vô dụng), báo app; chuột đã ở ngoài thì đếm 0,8 s.
+                self.focus = false;
+                self.activatable.set(false);
+                self.restore_noactivate();
+                self.prev_foreground = HWND::default();
+                self.hold_open = false;
+                if !self.tracking {
+                    self.arm_leave_if_free();
+                }
+                self.outbox.push_back(Out::Focus(false));
+                return;
+            }
+            let _ = SetFocus(Some(self.hwnd));
+        }
+        self.outbox.push_back(Out::Focus(true));
+    }
+
+    /// Thôi nhận phím: trả foreground cho cửa sổ trước đó (nếu island còn đang foreground).
+    fn release_focus(&mut self) {
+        if !self.focus {
+            return;
+        }
+        // Đặt trước: WM_ACTIVATE(WA_INACTIVE) do chính lệnh trả foreground gây ra không được đóng bảng.
+        self.focus = false;
+        self.activatable.set(false);
+        self.high_surrogate = None;
+        unsafe {
+            self.restore_noactivate();
+            let prev = self.prev_foreground;
+            if GetForegroundWindow() == self.hwnd && !prev.is_invalid() && IsWindow(Some(prev)).as_bool() {
+                let _ = SetForegroundWindow(prev);
+            }
+        }
+        self.prev_foreground = HWND::default();
+        self.outbox.push_back(Out::Focus(false));
+    }
+
+    unsafe fn restore_noactivate(&mut self) {
+        if self.dropped_noactivate {
+            self.dropped_noactivate = false;
+            let ex = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE.0 as isize);
         }
     }
 
     /// Một khung hiệu ứng. Trả về `true` nếu còn khung kế tiếp.
     fn tick(&mut self) -> bool {
-        let Some(a) = &self.anim else { return false };
-        let (p, done) = spring_progress(a.spec, a.from, a.to, a.start.elapsed().as_secs_f64());
-        self.progress = p;
-        if done {
-            self.anim = None;
-            if self.state == PillState::Idle {
-                self.set_region(true);
+        if !self.animating() {
+            return false;
+        }
+        let mut running = false;
+        if let Some(a) = &self.anim {
+            let (p, done) = spring_progress(a.spec, 0.0, 1.0, a.start.elapsed().as_secs_f64());
+            self.shape = if done { a.to } else { lerp_shape(a.from, a.to, p) };
+            if done {
+                self.anim = None;
+            } else {
+                running = true;
             }
         }
-        let _ = self.draw();
-        !done
+        if let Some(f) = &mut self.fade {
+            let (p, done) = spring_progress(f.spec, 0.0, 1.0, f.start.elapsed().as_secs_f64());
+            f.p = p;
+            if done {
+                self.fade = None;
+                self.fading = None;
+            } else {
+                running = true;
+            }
+        }
+        self.sync_windows();
+        self.draw();
+        if !running {
+            self.refresh_hover();
+            if matches!(self.state, PillState::Idle | PillState::Line) {
+                // Đã thu về nghỉ: trả bộ nhớ tạm của driver (không timer, chỉ ở cuối hiệu ứng).
+                if let Some(g) = &self.gfx {
+                    g.trim();
+                }
+            }
+        }
+        running
     }
 
+    /// Mọi thứ phụ thuộc DPI: vị trí, cỡ cửa sổ (`window_size_max`), surface (chỉ tạo lại khi đổi cỡ),
+    /// bố cục bảng. Hiệu ứng đang chạy kết thúc ngay ở hình đích.
     fn layout(&mut self, monitor: Rect, scale: f32) -> Result<()> {
         self.scale = scale;
-        self.window = island_window_rect(monitor, scale);
-        let w = self.window;
+        let (w, h) = window_size_max(scale);
+        let left = monitor.left + (monitor.width() - w) / 2;
+        let old = self.window;
+        self.window = Rect { left, top: monitor.top, right: left + w, bottom: monitor.top + h };
         unsafe {
-            SetWindowPos(self.hwnd, Some(HWND_TOPMOST), w.left, w.top, w.width(), w.height(), SWP_NOACTIVATE)?;
+            // Chỉ giữ topmost ở đây; vị trí và cỡ thật do `sync_windows` đặt theo hình bên dưới.
+            for hwnd in [self.hwnd, self.visual] {
+                SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE)?;
+            }
         }
-        self.gfx.resize(w.width(), w.height())?;
-        self.set_region(self.state == PillState::Idle && self.anim.is_none());
-        self.draw()
+        self.visual_h = 0;
+        if old.width() != w || old.height() != h || self.gfx.as_ref().is_some_and(|g| !g.has_surface()) {
+            if let Some(g) = self.gfx.as_mut() {
+                if let Err(e) = g.resize(w, h) {
+                    // Dựng lại đã gồm resize theo cỡ mới; lỗi khác thì báo lên.
+                    if !self.recover("resize", &e) {
+                        return Err(e);
+                    }
+                }
+            }
+        }
+        for p in [&mut self.panel, &mut self.fading].into_iter().flatten() {
+            p.layout = layout_panel(&p.rows, panel_content_rect(shape_panel(0.0), scale).width(), scale);
+            p.scroll = p.layout.clamp_scroll(p.scroll);
+        }
+        self.anim = None;
+        self.fade = None;
+        self.fading = None;
+        self.shape = self.rest_shape();
+        self.region = None;
+        self.sync_windows();
+        self.draw();
+        Ok(())
     }
 
     fn hit(&self, x: i32, y: i32) -> Hit {
-        hit_test(x, y, self.state, self.scale, self.visible_tray(), self.sys.len())
+        let tray = &self.tray_ids[..self.visible_tray()];
+        let panel = self.panel.as_ref().map(|p| (&p.layout, p.scroll));
+        if self.state == PillState::Line {
+            // Vạch (đứng yên hay đang thu/giãn): chỉ chính vạch, theo hình đang vẽ.
+            return hit_test_shown(x, y, self.state, self.shape, self.scale, &[], 0, None);
+        }
+        if !self.animating() {
+            return hit_test(x, y, self.state, self.scale, self.idle_shape(), tray, self.sys.len(), panel);
+        }
+        // Đang hiệu ứng: theo hình đang vẽ; chỉ phần đã hiện hẳn nhận chuột.
+        let a = self.alphas();
+        let live = |v: f32| v >= LIVE_ALPHA;
+        hit_test_shown(
+            x,
+            y,
+            self.state,
+            self.shape,
+            self.scale,
+            if live(a.tray) { tray } else { &[] },
+            if live(a.row1) { self.sys.len() } else { 0 },
+            panel.filter(|_| live(a.new_panel)),
+        )
+    }
+
+    fn slider_value(&self, id: WidgetId, x: i32) -> Option<f32> {
+        let p = self.panel.as_ref()?;
+        let hot = p.layout.rect_of(id)?;
+        let content = panel_content_rect(self.shape, self.scale);
+        Some(slider_value_at(slider_track(hot, self.scale), x - content.left))
+    }
+
+    fn is_slider(&self, id: WidgetId) -> bool {
+        self.panel.as_ref().is_some_and(|p| p.rows.iter().any(|r| matches!(r, Row::Slider { id: s, .. } if *s == id)))
+    }
+
+    fn set_hover(&mut self, hit: Hit) {
+        let hover = matches!(hit, Hit::TrayIcon(_) | Hit::System(_) | Hit::Panel(_)).then_some(hit);
+        let hover = if matches!(self.state, PillState::Idle | PillState::Line) { None } else { hover };
+        if hover != self.hover {
+            self.hover = hover;
+            self.redraw();
+        }
+    }
+
+    /// Hover theo vị trí chuột cuối (sau khi cuộn, đổi hàng, hết hiệu ứng).
+    fn refresh_hover(&mut self) {
+        if let Some((x, y)) = self.cursor {
+            if self.drag.is_none() {
+                let hit = self.hit(x, y);
+                self.set_hover(hit);
+            }
+        }
+    }
+
+    fn on_move(&mut self, x: i32, y: i32) {
+        self.cursor = Some((x, y));
+        if !self.tracking {
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: self.hwnd,
+                dwHoverTime: 0,
+            };
+            self.tracking = unsafe { TrackMouseEvent(&mut tme) }.is_ok();
+        }
+        if let Some(id) = self.drag {
+            if let Some(v) = self.slider_value(id, x) {
+                self.outbox.push_back(Out::Input(PanelInput::Slide(id, v)));
+            }
+            return;
+        }
+        let hit = self.hit(x, y);
+        match self.state {
+            PillState::Idle => {
+                if hit == Hit::Pill {
+                    if !self.hover_pending {
+                        self.hover_pending = true;
+                        self.set_timer(HOVER_TIMER, HOVER_MS);
+                    }
+                } else {
+                    self.disarm_hover();
+                }
+            }
+            PillState::Expanded => {
+                if hit == Hit::Transparent {
+                    if !self.grace_armed {
+                        self.grace_armed = true;
+                        self.set_timer(GRACE_TIMER, GRACE_MS);
+                    }
+                } else {
+                    self.disarm_grace();
+                }
+            }
+            PillState::Panel(_) => {
+                if hit == Hit::Transparent {
+                    self.arm_leave_if_free();
+                } else {
+                    self.disarm_leave();
+                }
+            }
+            // Rê lên vạch: `sync_auto` thấy chuột trên vạch và đặt timer 300 ms.
+            PillState::Line => {}
+        }
+        self.set_hover(hit);
+    }
+
+    /// Kéo thanh trượt vừa xong (thả chuột hoặc mất capture) ở toạ độ khung `x, y`. Trong lúc kéo `on_leave`
+    /// bỏ qua; nếu thả ngoài viên thuốc thì sẽ không còn WM_MOUSEMOVE/WM_MOUSELEAVE nào tới: coi như vừa rời.
+    fn after_drag(&mut self, x: i32, y: i32) {
+        if self.hit(x, y) == Hit::Transparent {
+            self.on_leave();
+        } else {
+            self.cursor = Some((x, y));
+            self.refresh_hover();
+        }
+    }
+
+    fn on_leave(&mut self) {
+        self.tracking = false;
+        if self.drag.is_some() {
+            // Đang kéo (đã capture): chuột vẫn thuộc island tới khi thả.
+            return;
+        }
+        self.cursor = None;
+        self.disarm_hover();
+        self.pressed = None;
+        match self.state {
+            PillState::Idle | PillState::Line => {}
+            PillState::Expanded => self.transition(PillState::Idle, self.idle_shape()),
+            PillState::Panel(_) => self.arm_leave_if_free(),
+        }
+        self.set_hover(Hit::Transparent);
+    }
+
+    fn on_timer(&mut self, id: usize) {
+        self.kill_timer(id);
+        match id {
+            HOVER_TIMER => {
+                self.hover_pending = false;
+                if self.state == PillState::Idle {
+                    self.transition(PillState::Expanded, shape_expanded());
+                }
+            }
+            GRACE_TIMER => {
+                self.grace_armed = false;
+                if self.state == PillState::Expanded {
+                    self.transition(PillState::Idle, self.idle_shape());
+                }
+            }
+            LEAVE_TIMER => {
+                self.leave_armed = false;
+                if self.hold_open || self.menu_open {
+                    return;
+                }
+                // Phòng thủ: WM_MOUSELEAVE có thể tới khi chuột thật ra vẫn trên bảng (vd. bảng giãn dưới con trỏ
+                // đứng yên sau khi menu đóng). Chuột còn trong viên thuốc thì theo dõi lại thay vì đóng.
+                if let Some((x, y)) = self.cursor_in_frame() {
+                    if self.hit(x, y) != Hit::Transparent {
+                        log::line("leave_timer_cursor_inside retrack");
+                        self.on_move(x, y);
+                        return;
+                    }
+                }
+                self.close_by_island(PillState::Idle);
+            }
+            COLLAPSE_TIMER => {
+                let cmds = self.auto.collapse_elapsed();
+                self.apply(cmds);
+            }
+            REVEAL_TIMER => {
+                let cmds = self.auto.reveal_elapsed();
+                self.apply(cmds);
+            }
+            _ => {}
+        }
+    }
+
+    fn on_down(&mut self, button: MouseButton, x: i32, y: i32) {
+        let hit = self.hit(x, y);
+        if button == MouseButton::Left {
+            if let Hit::Panel(id) = hit {
+                if self.is_slider(id) {
+                    unsafe {
+                        SetCapture(self.hwnd);
+                    }
+                    self.drag = Some(id);
+                    self.pressed = Some((button, hit));
+                    if let Some(v) = self.slider_value(id, x) {
+                        self.outbox.push_back(Out::Input(PanelInput::Slide(id, v)));
+                    }
+                    self.redraw();
+                    return;
+                }
+            }
+        }
+        self.pressed = Some((button, hit));
+        if matches!(hit, Hit::Panel(_)) {
+            self.redraw();
+        }
+    }
+
+    fn on_up(&mut self, button: MouseButton, x: i32, y: i32) {
+        if button == MouseButton::Left && self.drag.is_some() {
+            self.end_drag();
+            self.pressed = None;
+            self.redraw();
+            self.after_drag(x, y);
+            return;
+        }
+        let down = self.pressed.take();
+        if matches!(down, Some((_, Hit::Panel(_)))) {
+            self.redraw();
+        }
+        if self.state == PillState::Line {
+            // Vạch không có nút nào: chỉ rê 300 ms mới hiện lại.
+            return;
+        }
+        let hit = self.hit(x, y);
+        // Click chỉ khi nhấn và thả trên cùng một chỗ (kéo từ chỗ khác thả lên icon không phải click).
+        if down != Some((button, hit)) {
+            return;
+        }
+        match hit {
+            Hit::Panel(id) if button == MouseButton::Left => self.outbox.push_back(Out::Input(PanelInput::Click(id))),
+            Hit::Panel(_) => {}
+            // Thân viên thuốc (không phải icon hay widget): menu của island.
+            Hit::Pill | Hit::PanelBody if button == MouseButton::Right => {
+                self.outbox.push_back(Out::ContextMenu(self.window.left + x, self.window.top + y));
+            }
+            _ => {
+                let (sx, sy) = (self.window.left + x, self.window.top + y);
+                self.outbox.push_back(Out::Hit(hit, button, sx as i16, sy as i16));
+            }
+        }
+    }
+
+    /// `sx, sy`: toạ độ màn hình của `WM_MOUSEWHEEL`.
+    fn on_wheel(&mut self, sx: i32, sy: i32, delta: i16) {
+        if self.state == PillState::Line {
+            return;
+        }
+        let (x, y) = self.to_frame(sx, sy);
+        let hit = self.hit(x, y);
+        // Hàng thanh trượt (rãnh, núm, icon bên trái): con lăn đổi giá trị, ưu tiên hơn cuộn bảng.
+        if let (PillState::Panel(_), Hit::Panel(id)) = (self.state, hit) {
+            if let Some(slider) = self.panel.as_ref().and_then(|p| p.layout.wheel_target(id)) {
+                self.outbox.push_back(Out::Input(PanelInput::Wheel(slider, delta)));
+                return;
+            }
+        }
+        if matches!(self.state, PillState::Panel(_)) && !matches!(hit, Hit::System(_) | Hit::Transparent) {
+            let content = panel_content_rect(self.shape, self.scale);
+            let scale = self.scale;
+            if let Some(p) = self.panel.as_mut().filter(|_| content.contains(x, y)) {
+                let s = wheel_scroll(&p.layout, p.scroll, delta, scale);
+                if s != p.scroll {
+                    p.scroll = s;
+                    self.cursor = Some((x, y));
+                    self.refresh_hover();
+                    self.redraw();
+                }
+                return;
+            }
+        }
+        self.outbox.push_back(Out::Wheel(hit, delta));
+    }
+
+    fn on_key(&mut self, vk: u16) {
+        if !self.focus {
+            return;
+        }
+        let ctrl = unsafe { GetKeyState(VK_CONTROL.0 as i32) } < 0;
+        if ctrl && vk == u16::from(b'V') {
+            if let Some(text) = read_clipboard_text(self.hwnd) {
+                self.outbox.push_back(Out::Input(PanelInput::Paste(text)));
+            }
+        } else if let Some(k) = edit_key(vk) {
+            self.outbox.push_back(Out::Input(PanelInput::Key(k)));
+        }
+    }
+
+    fn handle(&mut self, m: WinMsg) {
+        match m {
+            WinMsg::Move(sx, sy) => {
+                let (x, y) = self.to_frame(sx, sy);
+                if self.tray_menu_at != Some((x, y)) {
+                    self.tray_menu = false;
+                }
+                self.on_move(x, y)
+            }
+            WinMsg::Leave => self.on_leave(),
+            WinMsg::Timer(id) => self.on_timer(id),
+            WinMsg::Down(b, sx, sy) => {
+                self.tray_menu = false;
+                let (x, y) = self.to_frame(sx, sy);
+                self.on_down(b, x, y)
+            }
+            WinMsg::Up(b, sx, sy) => {
+                let (x, y) = self.to_frame(sx, sy);
+                self.on_up(b, x, y)
+            }
+            WinMsg::Wheel(x, y, d) => {
+                self.tray_menu = false;
+                self.on_wheel(x, y, d)
+            }
+            WinMsg::Char(u) => {
+                if self.focus {
+                    if let Some(c) = typed_char(&mut self.high_surrogate, u) {
+                        self.outbox.push_back(Out::Input(PanelInput::Char(c)));
+                    }
+                }
+            }
+            WinMsg::Key(vk) => self.on_key(vk),
+            WinMsg::Activate(active) => {
+                if !active && self.focus {
+                    // Bấm ra ngoài khi đang nhập: đóng bảng (cả khi đang giữ), không giành lại foreground.
+                    log::line("island_deactivated close_panel");
+                    self.focus = false;
+                    self.activatable.set(false);
+                    self.high_surrogate = None;
+                    unsafe { self.restore_noactivate() };
+                    self.prev_foreground = HWND::default();
+                    self.outbox.push_back(Out::Focus(false));
+                    self.close_by_island(PillState::Idle);
+                }
+            }
+            WinMsg::CaptureLost => {
+                if let Some(id) = self.drag.take() {
+                    // Mất capture giữa chừng (Alt+Tab, hộp thoại…): kết thúc kéo.
+                    self.outbox.push_back(Out::Input(PanelInput::SlideEnd(id)));
+                    self.pressed = None;
+                    self.redraw();
+                    let mut pt = POINT::default();
+                    if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                        let (x, y) = self.to_frame(pt.x, pt.y);
+                        self.after_drag(x, y);
+                    }
+                }
+            }
+            WinMsg::Close => {
+                // Alt+F4 (WM_SYSCOMMAND SC_CLOSE / WM_CLOSE) chỉ tới khi island đang nhận phím: như Esc, đóng bảng.
+                // Cửa sổ không bao giờ bị huỷ theo đường này (wndproc đã nuốt message).
+                log::line(&format!("island_close_request focus={}", self.focus));
+                if self.focus {
+                    self.close_by_island(PillState::Idle);
+                }
+            }
+        }
+    }
+
+    /// Ẩn island: về idle ngay (không hiệu ứng), đóng bảng (báo app), thôi nhận phím, tắt mọi timer.
+    fn reset_hidden(&mut self) {
+        self.release_focus();
+        self.hold_open = false;
+        if matches!(self.state, PillState::Panel(_)) {
+            self.outbox.push_back(Out::Closed);
+        }
+        self.end_drag();
+        self.disarm_hover();
+        self.disarm_grace();
+        self.disarm_leave();
+        self.state = PillState::Idle;
+        self.anim = None;
+        self.fade = None;
+        self.panel = None;
+        self.fading = None;
+        self.hover = None;
+        self.pressed = None;
+        self.cursor = None;
+        self.shape = self.idle_shape();
+        self.sync_windows();
+        self.draw();
+        if let Some(g) = &self.gfx {
+            g.trim();
+        }
+    }
+}
+
+/// Văn bản trong clipboard (`CF_UNICODETEXT`). Có thể là mật khẩu: bộ đệm tạm được xoá, không ghi log.
+fn read_clipboard_text(hwnd: HWND) -> Option<String> {
+    unsafe {
+        OpenClipboard(Some(hwnd)).ok()?;
+        let text = (|| {
+            let h = GetClipboardData(CF_UNICODETEXT).ok()?;
+            let g = HGLOBAL(h.0);
+            let p = GlobalLock(g) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            let mut len = 0usize;
+            while *p.add(len) != 0 {
+                len += 1;
+            }
+            let mut units = std::slice::from_raw_parts(p, len).to_vec();
+            let _ = GlobalUnlock(g);
+            let s = String::from_utf16_lossy(&units);
+            units.iter_mut().for_each(|u| *u = 0);
+            Some(s)
+        })();
+        let _ = CloseClipboard();
+        text
+    }
+}
+
+impl Shared {
+    /// Chạy `f` trên trạng thái, rồi xử lý message tới trong lúc đó, rồi gọi callback của app.
+    fn run<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
+        let r = {
+            let mut st = self.st.borrow_mut();
+            let r = f(&mut st);
+            loop {
+                let next = self.queue.borrow_mut().pop_front();
+                match next {
+                    Some(m) => st.handle(m),
+                    None => {
+                        // Mọi thay đổi trạng thái đi qua đây: báo máy tự ẩn (có thể vào/rời vạch, gửi thêm
+                        // message đồng bộ vào hàng đợi — xử lý tiếp rồi báo lại).
+                        st.sync_auto();
+                        if self.queue.borrow().is_empty() {
+                            break;
+                        }
+                    }
+                }
+            }
+            r
+        };
+        self.flush();
+        r
+    }
+
+    /// Message từ WndProc: xử lý ngay, hoặc xếp hàng nếu trạng thái đang được mượn (tái nhập).
+    fn dispatch(&self, m: WinMsg) {
+        let busy = self.st.try_borrow_mut().is_err();
+        if busy {
+            self.queue.borrow_mut().push_back(m);
+        } else {
+            self.run(|st| st.handle(m));
+        }
+    }
+
+    /// Gọi callback cho từng việc trong `outbox`, không giữ mượn nào trong lúc gọi
+    /// (callback có thể gọi lại `Island`).
+    fn flush(&self) {
+        if self.flushing.replace(true) {
+            return;
+        }
+        loop {
+            let Ok(mut st) = self.st.try_borrow_mut() else { break };
+            let Some(out) = st.outbox.pop_front() else { break };
+            drop(st);
+            self.call(out);
+        }
+        self.flushing.set(false);
+    }
+
+    fn call(&self, out: Out) {
+        macro_rules! invoke {
+            ($field:ident, |$f:ident| $call:expr) => {{
+                let taken = self.cbs.try_borrow_mut().ok().and_then(|mut c| c.$field.take());
+                if let Some(mut $f) = taken {
+                    $call;
+                    if let Ok(mut c) = self.cbs.try_borrow_mut() {
+                        if c.$field.is_none() {
+                            c.$field = Some($f);
+                        }
+                    }
+                }
+            }};
+        }
+        match out {
+            Out::Hit(hit, b, x, y) => invoke!(on_hit, |f| f(hit, b, x, y)),
+            Out::Expand => invoke!(on_expand, |f| f()),
+            Out::Input(i) => invoke!(on_input, |f| f(i)),
+            Out::Closed => invoke!(on_closed, |f| f()),
+            Out::Wheel(hit, d) => invoke!(on_wheel, |f| f(hit, d)),
+            Out::Focus(on) => invoke!(on_focus, |f| f(on)),
+            Out::ContextMenu(x, y) => invoke!(on_context_menu, |f| f(x, y)),
+        }
+    }
+
+    /// Hook của app cho message island không tự xử lý; không giữ mượn nào trong lúc gọi.
+    fn hook(&self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        let mut hook = self.cbs.try_borrow_mut().ok()?.hook.take()?;
+        let r = hook(msg, wparam, lparam);
+        if let Ok(mut c) = self.cbs.try_borrow_mut() {
+            if c.hook.is_none() {
+                c.hook = Some(hook);
+            }
+        }
+        r
     }
 }
 
@@ -182,234 +1458,573 @@ impl Island {
                 lpfnWndProc: Some(wndproc),
                 hInstance: instance.into(),
                 lpszClassName: CLASS_NAME,
+                hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
                 ..Default::default()
             };
             RegisterClassW(&wc);
-            let r = island_window_rect(monitor, scale);
+            let vc = WNDCLASSW {
+                lpfnWndProc: Some(visual_wndproc),
+                hInstance: instance.into(),
+                lpszClassName: VISUAL_CLASS_NAME,
+                ..Default::default()
+            };
+            RegisterClassW(&vc);
+            let (w, h) = window_size_max(scale);
+            let left = monitor.left + (monitor.width() - w) / 2;
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
                 CLASS_NAME,
                 w!("WindyPill"),
                 WS_POPUP,
-                r.left,
-                r.top,
-                r.width(),
-                r.height(),
+                left,
+                monitor.top,
+                w,
+                h,
                 None,
                 None,
                 Some(instance.into()),
                 None,
             )?;
-            let gfx = match Gfx::new(hwnd) {
-                Ok(g) => g,
+            // Cửa sổ vẽ thuộc (owned) cửa sổ nhận chuột: luôn nằm trên nó, xuyên chuột hoàn toàn.
+            let visual = match CreateWindowExW(
+                WS_EX_TOOLWINDOW
+                    | WS_EX_TOPMOST
+                    | WS_EX_NOACTIVATE
+                    | WS_EX_NOREDIRECTIONBITMAP
+                    | WS_EX_LAYERED
+                    | WS_EX_TRANSPARENT,
+                VISUAL_CLASS_NAME,
+                w!("WindyPill visual"),
+                WS_POPUP,
+                left,
+                monitor.top,
+                w,
+                h,
+                Some(hwnd),
+                None,
+                Some(instance.into()),
+                None,
+            ) {
+                Ok(v) => v,
                 Err(e) => {
                     let _ = DestroyWindow(hwnd);
                     return Err(e);
                 }
             };
-            let inner = Box::into_raw(Box::new(Inner {
-                hwnd,
-                gfx,
-                scale,
-                window: r,
-                state: PillState::Idle,
-                progress: 0.0,
-                anim: None,
-                tray: Vec::new(),
-                sys: Vec::new(),
-                clock: String::new(),
-                date: String::new(),
-                hover: None,
-                tracking: false,
-                hover_pending: false,
-                on_hit: None,
-                on_expand: None,
-                hook: None,
-            }));
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, inner as isize);
-            let island = Island { inner };
-            (*inner).layout(monitor, scale)?;
+            // Cửa sổ layered chỉ hiện sau lần đặt thuộc tính đầu tiên; nội dung vẫn do DComp vẽ.
+            let _ = SetLayeredWindowAttributes(visual, COLORREF(0), 255, LWA_ALPHA);
+            let defaults = Appearance::default();
+            let fill = (defaults.color.rgb(), defaults.opacity);
+            let gfx = match Gfx::new(visual) {
+                Ok(mut g) => {
+                    g.set_fill(fill.0, fill.1);
+                    g
+                }
+                Err(e) => {
+                    let _ = DestroyWindow(visual);
+                    let _ = DestroyWindow(hwnd);
+                    return Err(e);
+                }
+            };
+            let activatable = Rc::new(Cell::new(false));
+            let shared = Box::new(Shared {
+                st: RefCell::new(Inner {
+                    hwnd,
+                    visual,
+                    gfx: Some(gfx),
+                    gfx_rebuilt: false,
+                    fill,
+                    look: defaults,
+                    auto: AutoHide::new(defaults.auto_hide),
+                    menu_open: false,
+                    tray_menu: false,
+                    tray_menu_at: None,
+                    scale,
+                    window: Rect { left: 0, top: 0, right: 0, bottom: 0 },
+                    state: PillState::Idle,
+                    shape: shape_idle_for(&Appearance::default()),
+                    anim: None,
+                    fade: None,
+                    panel: None,
+                    fading: None,
+                    region: None,
+                    visual_h: 0,
+                    tray_ids: Vec::new(),
+                    tray: Vec::new(),
+                    sys: Vec::new(),
+                    sys_kinds: Vec::new(),
+                    clock: String::new(),
+                    date: String::new(),
+                    hover: None,
+                    pressed: None,
+                    drag: None,
+                    cursor: None,
+                    tracking: false,
+                    hover_pending: false,
+                    leave_armed: false,
+                    grace_armed: false,
+                    hold_open: false,
+                    focus: false,
+                    prev_foreground: HWND::default(),
+                    dropped_noactivate: false,
+                    high_surrogate: None,
+                    activatable: activatable.clone(),
+                    outbox: VecDeque::new(),
+                }),
+                queue: RefCell::new(VecDeque::new()),
+                cbs: RefCell::new(Callbacks::default()),
+                activatable,
+                flushing: Cell::new(false),
+            });
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, &*shared as *const Shared as isize);
+            let island = Island { shared };
+            island.shared.run(|st| st.layout(monitor, scale))?;
             Ok(island)
         }
     }
 
-    fn inner(&self) -> &mut Inner {
-        unsafe { &mut *self.inner }
+    fn run<R>(&self, f: impl FnOnce(&mut Inner) -> R) -> R {
+        self.shared.run(f)
     }
 
+    fn read<R>(&self, f: impl FnOnce(&Inner) -> R) -> R {
+        f(&self.shared.st.borrow())
+    }
+
+    /// Cửa sổ nhận chuột (AppBar, message của app, timer đăng ký vào đây).
     pub fn hwnd(&self) -> HWND {
-        self.inner().hwnd
+        self.read(|st| st.hwnd)
     }
 
     pub fn state(&self) -> PillState {
-        self.inner().state
+        self.read(|st| st.state)
     }
 
+    /// Idle ↔ Expanded. Đang mở bảng thì đóng bảng (có báo `on_panel_closed`). `Panel` bị bỏ qua:
+    /// mở bảng bằng `open_panel`.
     pub fn set_state(&mut self, s: PillState) {
-        self.inner().set_state(s);
+        self.run(|st| st.set_state(s));
+    }
+
+    /// Mở bảng `kind` (từ mở rộng, idle hoặc bảng khác): spring sang `shape_panel` theo nội dung, nội dung cũ
+    /// mờ trong 40% đầu, mới hiện trong 60% cuối. Đúng bảng đang mở thì như `set_panel_rows`.
+    pub fn open_panel(&mut self, kind: PanelKind, rows: Vec<Row>) {
+        self.run(|st| st.open_panel(kind, rows));
+    }
+
+    /// Hàng mới cho bảng đang mở: bố cục lại, giữ cuộn (đã kẹp), đổi chiều cao bằng spring nếu khác.
+    pub fn set_panel_rows(&mut self, rows: Vec<Row>) {
+        self.run(|st| st.set_panel_rows(rows));
+    }
+
+    /// Đóng bảng về `to` (`Idle` hoặc `Expanded`); thôi nhận phím. Không gọi `on_panel_closed`
+    /// (app tự đóng thì đã biết).
+    pub fn close_panel(&mut self, to: PillState) {
+        self.run(|st| st.close_panel(to));
+    }
+
+    /// Thao tác trên widget của bảng (click, kéo thanh trượt, phím, dán).
+    pub fn on_panel_input(&mut self, f: Box<dyn FnMut(PanelInput)>) {
+        self.shared.cbs.borrow_mut().on_input = Some(f);
+    }
+
+    /// Island tự đóng bảng: hết giờ sau khi chuột rời, mất kích hoạt khi đang nhập, bị ẩn, `set_state`.
+    pub fn on_panel_closed(&mut self, f: Box<dyn FnMut()>) {
+        self.shared.cbs.borrow_mut().on_closed = Some(f);
+    }
+
+    /// Con lăn ngoài vùng nội dung bảng (icon hệ thống, viên thuốc mở rộng…): `Hit` và delta gốc.
+    pub fn on_wheel(&mut self, f: Box<dyn FnMut(Hit, i16)>) {
+        self.shared.cbs.borrow_mut().on_wheel = Some(f);
+    }
+
+    /// Island bắt đầu/thôi nhận phím (kể cả khi tự thôi vì mất kích hoạt): app tắt phím tắt ` + Space
+    /// trong lúc đó để ` gõ vào ô nhập không bị nuốt.
+    pub fn on_keyboard_focus(&mut self, f: Box<dyn FnMut(bool)>) {
+        self.shared.cbs.borrow_mut().on_focus = Some(f);
+    }
+
+    /// Không đóng bảng khi chuột rời (đang nhập). Thôi giữ khi chuột đã ở ngoài: bắt đầu đếm 0,8 s.
+    pub fn set_hold_open(&mut self, hold: bool) {
+        self.run(|st| st.set_hold_open(hold));
+    }
+
+    /// Bật: nhớ cửa sổ foreground, kích hoạt island để nhận `WM_CHAR`/`WM_KEYDOWN`.
+    /// Tắt: trả foreground về cửa sổ đã nhớ (nếu còn).
+    pub fn set_keyboard_focus(&mut self, on: bool) {
+        self.run(|st| st.set_keyboard_focus(on));
+    }
+
+    pub fn has_keyboard_focus(&self) -> bool {
+        self.read(|st| st.focus)
+    }
+
+    /// Ảnh chụp trạng thái cho demo/kiểm thử (không dùng trong app).
+    #[doc(hidden)]
+    pub fn debug_snapshot(&self) -> IslandDebug {
+        self.read(|st| IslandDebug {
+            state: st.state,
+            shape: st.shape,
+            animating: st.animating(),
+            scroll: st.panel.as_ref().map_or(0, |p| p.scroll),
+            viewport: st.panel.as_ref().map_or(0, |p| p.layout.viewport_height),
+            hover: st.hover,
+            focus: st.focus,
+            hold_open: st.hold_open,
+            leave_armed: st.leave_armed,
+            collapse_armed: st.auto.collapse_armed(),
+            reveal_armed: st.auto.reveal_armed(),
+            region: st.region,
+            window: st.window,
+            input: window_rect(st.hwnd),
+            visual: window_rect(st.visual),
+        })
     }
 
     /// Có hiệu ứng đang chạy: vòng lặp chính gọi `tick` mỗi khung.
     pub fn animating(&self) -> bool {
-        self.inner().anim.is_some()
+        self.read(|st| st.animating())
     }
 
     pub fn tick(&mut self) -> bool {
-        self.inner().tick()
+        self.run(|st| st.tick())
     }
 
     pub fn set_tray_icons(&mut self, icons: &[IconImage]) {
-        let inner = self.inner();
-        let keys: Vec<u64> = icons.iter().filter(|i| inner.gfx.load_icon(i.key, i.hicon)).map(|i| i.key).collect();
-        inner.gfx.retain_icons(&keys);
-        if keys != inner.tray {
-            inner.tray = keys;
-            inner.redraw();
-        }
+        self.run(|inner| {
+            // Icon nạp lỗi bị bỏ cùng id của nó, nên ô sau không nhận nhầm click của ô trước.
+            // Chưa có Gfx (đang chờ dựng lại sau mất thiết bị) thì giữ cả danh sách; nạp sau khi dựng lại.
+            let mut newly_loaded = false;
+            let shown: Vec<&IconImage> = match inner.gfx.as_mut() {
+                Some(gfx) => icons
+                    .iter()
+                    .filter(|i| {
+                        let had = gfx.has_icon(i.key);
+                        let ok = gfx.load_icon(i.key, i.hicon);
+                        newly_loaded |= ok && !had;
+                        ok
+                    })
+                    .collect(),
+                None => icons.iter().collect(),
+            };
+            let keys: Vec<u64> = shown.iter().map(|i| i.key).collect();
+            let ids: Vec<u64> = shown.iter().map(|i| i.id).collect();
+            if let Some(gfx) = inner.gfx.as_mut() {
+                gfx.retain_icons(&keys);
+            }
+            if keys == inner.tray && ids == inner.tray_ids {
+                // Cùng danh sách nhưng bitmap vừa nạp lại (sau khi dựng lại Gfx): vẽ lại.
+                if newly_loaded {
+                    inner.redraw();
+                }
+            } else {
+                inner.tray = keys;
+                inner.tray_ids = ids;
+                // Icon đang hover có thể đã mất.
+                if let Some(Hit::TrayIcon(id)) = inner.hover {
+                    if !inner.tray_ids.contains(&id) {
+                        inner.hover = None;
+                    }
+                }
+                inner.redraw();
+            }
+        });
     }
 
     /// Icon hệ thống dạng SVG (viewBox 24×24), trái sang phải.
     pub fn set_system_icons(&mut self, svgs: Vec<String>) {
-        let inner = self.inner();
-        if svgs != inner.sys {
-            inner.sys = svgs;
-            inner.redraw();
-        }
+        self.run(|inner| {
+            if svgs != inner.sys {
+                inner.sys = svgs;
+                if let Some(Hit::System(i)) = inner.hover {
+                    if i >= inner.sys.len() {
+                        inner.hover = None;
+                    }
+                }
+                inner.redraw();
+            }
+        });
+    }
+
+    /// Bảng ứng với từng icon hệ thống (cùng thứ tự với `set_system_icons`): icon của bảng đang mở được tô sáng.
+    pub fn set_system_kinds(&mut self, kinds: Vec<Option<PanelKind>>) {
+        self.run(|inner| {
+            if kinds != inner.sys_kinds {
+                inner.sys_kinds = kinds;
+                inner.redraw();
+            }
+        });
     }
 
     pub fn set_clock(&mut self, clock: &str, date: &str) {
-        let inner = self.inner();
-        if inner.clock != clock || inner.date != date {
-            inner.clock = clock.to_owned();
-            inner.date = date.to_owned();
-            inner.redraw();
-        }
+        self.run(|inner| {
+            if inner.clock != clock || inner.date != date {
+                inner.clock = clock.to_owned();
+                inner.date = date.to_owned();
+                inner.redraw();
+            }
+        });
+    }
+
+    /// Giao diện đã lưu: nền viên thuốc (và vạch) = `color` với độ đục `opacity` ở mọi trạng thái (chữ/icon vẫn
+    /// đục); hình vạch (`line_thickness_px`, `line_width_dip`); tự ẩn (`auto_hide`, như `set_auto_hide`).
+    /// Kẹp trước khi dùng. Mặc định (trước lần gọi đầu) là `Appearance::default()`. Không đọc registry: app truyền vào.
+    pub fn set_appearance(&mut self, a: &Appearance) {
+        let a = a.clamped();
+        self.run(|inner| inner.set_look(a));
+    }
+
+    /// Tự ẩn: bật thì idle 2 s không tương tác thu về vạch; tắt khi đang ở vạch (và không toàn màn hình) thì
+    /// hiện lại idle ngay.
+    pub fn set_auto_hide(&mut self, on: bool) {
+        self.run(|inner| {
+            let look = Appearance { auto_hide: on, ..inner.look };
+            inner.set_look(look);
+        });
+    }
+
+    /// App toàn màn hình (`ABN_FULLSCREENAPP`): bật → thu về vạch ngay (kể cả tự ẩn tắt; đang mở bảng thì
+    /// đóng bảng, báo `on_panel_closed`); trong lúc đó áp luật tự ẩn. Tắt → tự ẩn tắt thì về idle.
+    /// Không ẩn hẳn island.
+    pub fn set_fullscreen(&mut self, on: bool) {
+        self.run(|inner| {
+            let cmds = inner.auto.set_fullscreen(on);
+            inner.apply(cmds);
+        });
+    }
+
+    /// Menu chuột phải của app đang mở: coi như đang tương tác (không thu về vạch).
+    pub fn set_menu_open(&mut self, open: bool) {
+        self.run(|inner| inner.set_menu_open(open));
+    }
+
+    /// Vừa chuyển chuột phải cho app khay (menu của nó có thể đang mở): coi như đang tương tác. Island tự thôi khi
+    /// chuột quay lại viên thuốc; app thôi khi menu đó đóng hoặc foreground đổi sang app khác.
+    pub fn set_tray_menu_open(&mut self, open: bool) {
+        self.run(|inner| {
+            inner.tray_menu = open;
+            inner.tray_menu_at = if open { inner.cursor } else { None };
+        });
+    }
+
+    /// Chuột phải lên thân viên thuốc (idle, mở rộng, nền bảng; không phải icon hay widget): toạ độ màn hình.
+    /// Vạch không có menu.
+    pub fn on_context_menu(&mut self, f: Box<dyn FnMut(i32, i32)>) {
+        self.shared.cbs.borrow_mut().on_context_menu = Some(f);
     }
 
     pub fn relayout(&mut self, monitor: Rect, scale: f32) {
-        let _ = self.inner().layout(monitor, scale);
+        if let Err(e) = self.run(|st| st.layout(monitor, scale)) {
+            log::line(&format!("relayout_failed {e}"));
+        }
     }
 
-    pub fn show(&self, visible: bool) {
+    /// Đồ hoạ vừa được dựng lại sau khi mất thiết bị (lần gọi đầu sau đó trả true):
+    /// bitmap icon khay đã mất, app cần gọi lại `set_tray_icons`.
+    pub fn take_gfx_rebuilt(&mut self) -> bool {
+        self.run(|st| std::mem::take(&mut st.gfx_rebuilt))
+    }
+
+    /// Ẩn: về idle ngay (cả từ vạch), đóng bảng (báo `on_panel_closed`), thôi nhận phím, tắt timer.
+    /// Hiện: ở idle; luật tự ẩn đếm 2 s như thường.
+    pub fn show(&mut self, visible: bool) {
+        let (hwnd, visual) = self.read(|st| (st.hwnd, st.visual));
+        if !visible {
+            self.run(|st| {
+                let cmds = st.auto.set_visible(false);
+                st.apply(cmds);
+                st.reset_hidden();
+            });
+        }
         unsafe {
-            let _ = ShowWindow(self.hwnd(), if visible { SW_SHOWNOACTIVATE } else { SW_HIDE });
+            let cmd = if visible { SW_SHOWNOACTIVATE } else { SW_HIDE };
+            let _ = ShowWindow(visual, cmd);
+            let _ = ShowWindow(hwnd, cmd);
+        }
+        if visible {
+            self.run(|st| {
+                let cmds = st.auto.set_visible(true);
+                st.apply(cmds);
+            });
         }
     }
 
     pub fn is_visible(&self) -> bool {
-        unsafe { windows::Win32::UI::WindowsAndMessaging::IsWindowVisible(self.hwnd()).as_bool() }
+        unsafe { IsWindowVisible(self.hwnd()).as_bool() }
     }
 
-    /// Click lên viên thuốc: `Hit`, nút chuột, toạ độ màn hình.
+    /// Click lên viên thuốc (ngoài widget bảng): `Hit`, nút chuột, toạ độ màn hình.
     pub fn on_hit(&mut self, f: HitCallback) {
-        self.inner().on_hit = Some(f);
+        self.shared.cbs.borrow_mut().on_hit = Some(f);
     }
 
-    /// Gọi khi viên thuốc bắt đầu giãn (đọc trạng thái hệ thống trước khi nội dung hiện ra).
+    /// Gọi khi viên thuốc bắt đầu giãn từ idle (đọc trạng thái hệ thống trước khi nội dung hiện ra).
     pub fn on_expand(&mut self, f: Box<dyn FnMut()>) {
-        self.inner().on_expand = Some(f);
+        self.shared.cbs.borrow_mut().on_expand = Some(f);
     }
 
     /// Mọi message island không tự xử lý (AppBar, timer của app, TaskbarCreated…).
     pub fn set_message_hook(&mut self, f: MessageHook) {
-        self.inner().hook = Some(f);
+        self.shared.cbs.borrow_mut().hook = Some(f);
     }
 }
 
 impl Drop for Island {
     fn drop(&mut self) {
+        let (hwnd, visual) = self.read(|st| (st.hwnd, st.visual));
         unsafe {
-            let hwnd = (*self.inner).hwnd;
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            // Gfx (target DComp của cửa sổ vẽ) huỷ trước cửa sổ.
+            self.shared.st.borrow_mut().gfx = None;
+            let _ = DestroyWindow(visual);
             let _ = DestroyWindow(hwnd);
-            drop(Box::from_raw(self.inner));
         }
     }
+}
+
+fn window_rect(hwnd: HWND) -> Rect {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+    }
+    Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
 }
 
 fn lparam_xy(lp: LPARAM) -> (i32, i32) {
     ((lp.0 & 0xFFFF) as i16 as i32, ((lp.0 >> 16) & 0xFFFF) as i16 as i32)
 }
 
+/// Cửa sổ vẽ: không nhận chuột (đã `WS_EX_TRANSPARENT`; `HTTRANSPARENT` thêm cho chắc).
+unsafe extern "system" fn visual_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    match msg {
+        WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        // Không bao giờ kích hoạt nên không nhận Alt+F4, nhưng cũng không để ai đóng được.
+        WM_CLOSE => LRESULT(0),
+        WM_SYSCOMMAND if (wparam.0 & 0xFFF0) as u32 == SC_CLOSE => LRESULT(0),
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Chỉ dịch message: mọi thay đổi trạng thái đi qua `Shared::dispatch`.
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Inner;
+    let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Shared;
     if p.is_null() {
         return DefWindowProcW(hwnd, msg, wparam, lparam);
     }
-    match msg {
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_MOUSEMOVE => {
-            if !(*p).tracking {
-                let mut tme = TRACKMOUSEEVENT {
-                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                };
-                (*p).tracking = TrackMouseEvent(&mut tme).is_ok();
-            }
-            let (x, y) = lparam_xy(lparam);
-            let hit = (*p).hit(x, y);
-            match (*p).state {
-                PillState::Idle => {
-                    if !(*p).hover_pending && hit == Hit::Pill {
-                        (*p).hover_pending = true;
-                        SetTimer(Some(hwnd), HOVER_TIMER, HOVER_MS, None);
-                    }
-                }
-                PillState::Expanded => {
-                    let hover = matches!(hit, Hit::TrayIcon(_) | Hit::System(_)).then_some(hit);
-                    if hover != (*p).hover {
-                        (*p).hover = hover;
-                        (*p).redraw();
-                    }
-                }
-            }
-            return LRESULT(0);
+    // Chỉ tham chiếu chung: mọi trạng thái nằm trong RefCell/Cell.
+    let s = &*p;
+    // Chuột (trừ con lăn, vốn đã là toạ độ màn hình): client → màn hình theo vị trí cửa sổ lúc này.
+    let (x, y) = {
+        let (cx, cy) = lparam_xy(lparam);
+        let mut pt = POINT { x: cx, y: cy };
+        if matches!(msg, WM_MOUSEMOVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP) {
+            let _ = ClientToScreen(hwnd, &mut pt);
         }
-        WM_MOUSELEAVE => {
-            (*p).tracking = false;
-            (*p).hover_pending = false;
-            let _ = KillTimer(Some(hwnd), HOVER_TIMER);
-            (*p).set_state(PillState::Idle);
-            return LRESULT(0);
+        (pt.x, pt.y)
+    };
+    let m = match msg {
+        WM_MOUSEACTIVATE => {
+            return LRESULT(if s.activatable.get() { MA_ACTIVATE } else { MA_NOACTIVATE } as isize);
         }
-        WM_TIMER if wparam.0 == HOVER_TIMER => {
-            let _ = KillTimer(Some(hwnd), HOVER_TIMER);
-            (*p).hover_pending = false;
-            (*p).set_state(PillState::Expanded);
-            return LRESULT(0);
+        WM_MOUSEMOVE => WinMsg::Move(x, y),
+        WM_MOUSELEAVE => WinMsg::Leave,
+        WM_TIMER if matches!(wparam.0, HOVER_TIMER | LEAVE_TIMER | GRACE_TIMER | COLLAPSE_TIMER | REVEAL_TIMER) => {
+            WinMsg::Timer(wparam.0)
         }
-        WM_LBUTTONUP | WM_RBUTTONUP => {
-            let (x, y) = lparam_xy(lparam);
-            let hit = (*p).hit(x, y);
-            let button = if msg == WM_LBUTTONUP { MouseButton::Left } else { MouseButton::Right };
-            let (sx, sy) = ((*p).window.left + x, (*p).window.top + y);
-            if let Some(mut f) = (*p).on_hit.take() {
-                f(hit, button, sx as i16, sy as i16);
-                let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Inner;
-                if !p.is_null() && (*p).on_hit.is_none() {
-                    (*p).on_hit = Some(f);
-                }
-            }
-            return LRESULT(0);
+        WM_LBUTTONDOWN => WinMsg::Down(MouseButton::Left, x, y),
+        WM_RBUTTONDOWN => WinMsg::Down(MouseButton::Right, x, y),
+        WM_LBUTTONUP => WinMsg::Up(MouseButton::Left, x, y),
+        WM_RBUTTONUP => WinMsg::Up(MouseButton::Right, x, y),
+        WM_MOUSEWHEEL => WinMsg::Wheel(x, y, ((wparam.0 >> 16) & 0xFFFF) as u16 as i16),
+        WM_CHAR => WinMsg::Char(wparam.0 as u16),
+        WM_KEYDOWN => WinMsg::Key(wparam.0 as u16),
+        WM_ACTIVATE => {
+            s.dispatch(WinMsg::Activate((wparam.0 & 0xFFFF) as u32 != WA_INACTIVE));
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
+        WM_CAPTURECHANGED => {
+            s.dispatch(WinMsg::CaptureLost);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
+        }
+        // Alt+F4 khi island đang nhận phím: DefWindowProc sẽ DestroyWindow cả island lẫn cửa sổ vẽ (app sống
+        // tiếp với hwnd chết). Nuốt và để island đóng bảng như Esc.
+        WM_CLOSE => WinMsg::Close,
+        WM_SYSCOMMAND if (wparam.0 & 0xFFF0) as u32 == SC_CLOSE => WinMsg::Close,
         WM_NCDESTROY => {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
         _ => {
-            // Gọi hook mà không giữ tham chiếu vào Inner: hook có thể gọi lại Island.
-            if let Some(mut hook) = (*p).hook.take() {
-                let r = hook(msg, wparam, lparam);
-                let p = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Inner;
-                if !p.is_null() && (*p).hook.is_none() {
-                    (*p).hook = Some(hook);
-                }
-                if let Some(r) = r {
-                    return r;
-                }
+            if let Some(r) = s.hook(msg, wparam, lparam) {
+                return r;
             }
+            return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
+    };
+    s.dispatch(m);
+    LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cursor_owned, spring_for, typed_char, edit_key, COLLAPSE_SPRING, EXPAND_SPRING, SHRINK_SPRING};
+    use windows::Win32::Foundation::HWND;
+
+    #[test]
+    fn cursor_owned_only_for_island_windows() {
+        let (input, visual, other) = (HWND(10 as *mut _), HWND(20 as *mut _), HWND(30 as *mut _));
+        assert!(cursor_owned(input, &[input, visual]));
+        assert!(cursor_owned(visual, &[input, visual]));
+        assert!(!cursor_owned(other, &[input, visual]), "a window over the panel counts as outside");
+        assert!(!cursor_owned(HWND(std::ptr::null_mut()), &[input, HWND(std::ptr::null_mut())]));
     }
-    DefWindowProcW(hwnd, msg, wparam, lparam)
+    use windypill_core::geometry::{shape_expanded, shape_idle, shape_panel, PillState};
+    use windypill_core::panel::{EditKey, PanelKind};
+
+    #[test]
+    fn typed_char_filters_controls_and_joins_surrogates() {
+        let mut h = None;
+        assert_eq!(typed_char(&mut h, 'a' as u16), Some('a'));
+        assert_eq!(typed_char(&mut h, '`' as u16), Some('`'));
+        assert_eq!(typed_char(&mut h, 0x00E2), Some('â'));
+        // Backspace, Enter, Esc, Ctrl+V (0x16) đi qua WM_KEYDOWN, không thành ký tự.
+        for c in [0x08u16, 0x0D, 0x1B, 0x16, 0x7F] {
+            assert_eq!(typed_char(&mut h, c), None, "{c:#x}");
+        }
+        // 😀 = D83D DE00.
+        assert_eq!(typed_char(&mut h, 0xD83D), None);
+        assert_eq!(typed_char(&mut h, 0xDE00), Some('😀'));
+        // Nửa sau lạc: bỏ.
+        assert_eq!(typed_char(&mut h, 0xDE00), None);
+    }
+
+    #[test]
+    fn edit_keys() {
+        assert_eq!(edit_key(0x25), Some(EditKey::Left));
+        assert_eq!(edit_key(0x27), Some(EditKey::Right));
+        assert_eq!(edit_key(0x24), Some(EditKey::Home));
+        assert_eq!(edit_key(0x23), Some(EditKey::End));
+        assert_eq!(edit_key(0x08), Some(EditKey::Backspace));
+        assert_eq!(edit_key(0x2E), Some(EditKey::Delete));
+        assert_eq!(edit_key(0x0D), Some(EditKey::Enter));
+        assert_eq!(edit_key(0x1B), Some(EditKey::Escape));
+        assert_eq!(edit_key(0x41), None);
+    }
+
+    #[test]
+    fn springs_by_direction() {
+        let p = PillState::Panel(PanelKind::Volume);
+        let eq = |a: windypill_core::spring::SpringSpec, b: windypill_core::spring::SpringSpec| {
+            a.damping_ratio == b.damping_ratio && a.duration_s == b.duration_s
+        };
+        assert!(eq(spring_for(shape_idle(), shape_expanded(), PillState::Expanded), EXPAND_SPRING));
+        assert!(eq(spring_for(shape_expanded(), shape_panel(200.0), p), EXPAND_SPRING));
+        assert!(eq(spring_for(shape_panel(200.0), shape_panel(100.0), p), SHRINK_SPRING));
+        assert!(eq(spring_for(shape_panel(200.0), shape_expanded(), PillState::Expanded), SHRINK_SPRING));
+        assert!(eq(spring_for(shape_panel(200.0), shape_idle(), PillState::Idle), COLLAPSE_SPRING));
+        let line = windypill_core::geometry::shape_line(&windypill_core::appearance::Appearance::default(), 1.0);
+        assert!(eq(spring_for(shape_idle(), line, PillState::Line), COLLAPSE_SPRING));
+        assert!(eq(spring_for(line, shape_idle(), PillState::Idle), EXPAND_SPRING));
+    }
 }

@@ -1,4 +1,5 @@
 use windypill_core::glyphs::*;
+use windypill_core::panel::bluetooth::BtKind;
 
 fn well_formed(s: &str) {
     assert!(s.starts_with("<svg") && s.ends_with("</svg>"));
@@ -23,6 +24,28 @@ fn well_formed(s: &str) {
     let off = network_svg(Net::Offline);
     well_formed(&off);
     assert!(off.contains("M4 4l16 16"));
+    // Không có Internet: cùng quạt sóng, thêm chấm than (một nét + một chấm), không gạch chéo.
+    let ok = network_svg(Net::Wifi(2));
+    let bang = network_svg(Net::WifiNoInternet(2));
+    well_formed(&bang);
+    assert!(bang.contains("M20.5 13.5v3.6") && !ok.contains("M20.5 13.5v3.6"));
+    assert_eq!(bang.matches(r#"opacity="0.32""#).count(), ok.matches(r#"opacity="0.32""#).count());
+    assert!(!bang.contains("M4 4l16 16"));
+}
+#[test] fn leaf_well_formed() {
+    well_formed(&leaf_svg());
+}
+#[test] fn glyph_states() {
+    for g in [BtGlyph::Off, BtGlyph::On, BtGlyph::Connected] {
+        well_formed(&bluetooth_svg(g));
+    }
+    assert!(bluetooth_svg(BtGlyph::Off).contains(r#"opacity="0.32""#));
+    assert!(!bluetooth_svg(BtGlyph::On).contains(r#"opacity="0.32""#));
+    assert_eq!(bluetooth_svg(BtGlyph::Connected).matches("<circle").count(), 1);
+    assert_eq!(bluetooth_svg(BtGlyph::On).matches("<circle").count(), 0);
+    for k in [BtKind::Audio, BtKind::Input, BtKind::Phone, BtKind::Other] {
+        well_formed(&bt_device_svg(k));
+    }
 }
 #[test] fn battery_variants() {
     well_formed(&battery_svg(50, false));

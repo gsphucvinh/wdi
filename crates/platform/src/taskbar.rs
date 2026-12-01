@@ -6,7 +6,7 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABM_SETSTATE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetWindowThreadProcessId, ShowWindow, EVENT_OBJECT_SHOW, OBJID_WINDOW, SW_HIDE,
+    EnumWindows, GetClassNameW, GetWindowThreadProcessId, ShowWindow, ShowWindowAsync, EVENT_OBJECT_SHOW, OBJID_WINDOW, SW_HIDE,
     SW_SHOWNA, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
 };
 use windypill_core::taskbar_guard::TaskbarOps;
@@ -30,19 +30,29 @@ pub(crate) fn window_pid(hwnd: HWND) -> u32 {
 
 /// Mọi cửa sổ top-level có lớp nằm trong `classes` và **không** thuộc tiến trình hiện tại.
 pub(crate) fn foreign_windows_of_class(classes: &[&str]) -> Vec<HWND> {
+    windows_of_class(classes, false)
+}
+
+/// Mọi cửa sổ top-level có lớp nằm trong `classes` và thuộc tiến trình hiện tại.
+pub(crate) fn own_windows_of_class(classes: &[&str]) -> Vec<HWND> {
+    windows_of_class(classes, true)
+}
+
+fn windows_of_class(classes: &[&str], own: bool) -> Vec<HWND> {
     struct Ctx<'a> {
         classes: &'a [&'a str],
         own_pid: u32,
+        own: bool,
         out: Vec<HWND>,
     }
     unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
         let ctx = &mut *(lp.0 as *mut Ctx);
-        if ctx.classes.contains(&class_name(hwnd).as_str()) && window_pid(hwnd) != ctx.own_pid {
+        if ctx.classes.contains(&class_name(hwnd).as_str()) && (window_pid(hwnd) == ctx.own_pid) == ctx.own {
             ctx.out.push(hwnd);
         }
         BOOL(1)
     }
-    let mut ctx = Ctx { classes, own_pid: unsafe { GetCurrentProcessId() }, out: Vec::new() };
+    let mut ctx = Ctx { classes, own_pid: unsafe { GetCurrentProcessId() }, own, out: Vec::new() };
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
     }
@@ -110,6 +120,31 @@ impl Drop for TaskbarShowWatch {
             let _ = UnhookWinEvent(self.hook);
         }
         ON_TASKBAR_SHOWN.with(|f| *f.borrow_mut() = None);
+    }
+}
+
+/// Như `Win32TaskbarOps` nhưng hiện/ẩn bằng `ShowWindowAsync`: dùng khi hết phiên, để Explorer
+/// bị treo không giữ chân việc tắt máy (ShowWindow tới cửa sổ luồng khác chờ luồng đó trả lời).
+pub struct Win32TaskbarOpsAsync;
+
+impl TaskbarOps for Win32TaskbarOpsAsync {
+    fn taskbar_windows(&self) -> Vec<isize> {
+        Win32TaskbarOps.taskbar_windows()
+    }
+
+    fn set_visible(&self, hwnd: isize, visible: bool) {
+        let cmd = if visible { SW_SHOWNA } else { SW_HIDE };
+        unsafe {
+            let _ = ShowWindowAsync(HWND(hwnd as *mut _), cmd);
+        }
+    }
+
+    fn autohide(&self) -> bool {
+        Win32TaskbarOps.autohide()
+    }
+
+    fn set_autohide(&self, on: bool) {
+        Win32TaskbarOps.set_autohide(on)
     }
 }
 

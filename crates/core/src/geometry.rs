@@ -51,13 +51,20 @@ impl RectF {
     }
 }
 
+use crate::appearance::{Appearance, PILL_HEIGHT_RANGE, PILL_WIDTH_RANGE};
+use crate::panel::layout::{PanelLayout, PANEL_MAX_DIP, PANEL_SIDE_PAD_DIP};
+use crate::panel::{PanelKind, WidgetId};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PillState {
     Idle,
     Expanded,
+    /// Bảng hệ thống đang mở: hàng 1 giữ nguyên, hàng khay ẩn, nội dung bảng dưới hàng 1.
+    Panel(PanelKind),
+    /// Tự ẩn: vạch mảnh sát mép trên (`shape_line`), không chữ, không icon.
+    Line,
 }
 
-pub const STRIP_HEIGHT_DIP: f32 = 32.0;
 pub const PILL_TOP_DIP: f32 = 3.0;
 pub const PILL_IDLE_DIP: (f32, f32) = (128.0, 26.0);
 pub const PILL_EXPANDED_DIP: (f32, f32) = (380.0, 74.0);
@@ -79,6 +86,65 @@ pub const SHADOW_OFFSET_DIP: f32 = 4.0;
 pub const SHADOW_MARGIN_DIP: f32 = 30.0;
 /// Spring vượt tối đa ~4,6%: cửa sổ đủ cho 6%.
 pub const OVERSHOOT_MAX: f32 = 1.06;
+/// Bảng: khoảng giữa hàng 1 và nội dung, lề dưới nội dung.
+pub const PANEL_TOP_GAP_DIP: f32 = 6.0;
+pub const PANEL_BOTTOM_PAD_DIP: f32 = 10.0;
+
+/// Hình viên thuốc (DIP): rộng, cao, bán kính góc, độ nâng.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Shape {
+    pub w: f32,
+    pub h: f32,
+    pub radius: f32,
+    /// 0 = mép trên cách mép màn hình `PILL_TOP_DIP` (mọi hình trừ vạch); 1 = sát mép trên (vạch, y = 0).
+    pub lift: f32,
+}
+
+/// Viên thuốc idle mặc định (128×26). Island dùng `shape_idle_for(&look)`.
+pub fn shape_idle() -> Shape {
+    Shape { w: PILL_IDLE_DIP.0, h: PILL_IDLE_DIP.1, radius: PILL_IDLE_RADIUS_DIP, lift: 0.0 }
+}
+
+/// Viên thuốc idle theo cấu hình: rộng `pill_width_dip`, cao `pill_height_dip` (đã kẹp), bán kính nửa chiều cao.
+/// Chỉ hình Idle đổi theo cấu hình; Expanded/Panel (và hàng 1 của chúng) giữ hằng số.
+pub fn shape_idle_for(a: &Appearance) -> Shape {
+    let a = a.clamped();
+    Shape { w: a.pill_width_dip, h: a.pill_height_dip, radius: a.pill_height_dip / 2.0, lift: 0.0 }
+}
+
+/// Hình idle nhỏ nhất cấu hình cho phép: cửa sổ phải đủ cho spring nảy từ hình này (nảy xa nhất).
+fn smallest_idle() -> Shape {
+    let (w, h) = (PILL_WIDTH_RANGE.0, PILL_HEIGHT_RANGE.0);
+    Shape { w, h, radius: h / 2.0, lift: 0.0 }
+}
+
+pub fn shape_expanded() -> Shape {
+    Shape { w: PILL_EXPANDED_DIP.0, h: PILL_EXPANDED_DIP.1, radius: PILL_EXPANDED_RADIUS_DIP, lift: 0.0 }
+}
+
+/// Vạch của trạng thái `Line`: cao `line_thickness_px` pixel vật lý, rộng `line_width_dip`, bán kính = nửa
+/// chiều cao, sát mép trên (y = 0), căn giữa ngang như viên thuốc.
+pub fn shape_line(a: &Appearance, scale: f32) -> Shape {
+    let h = a.line_thickness_px as f32 / scale;
+    Shape { w: a.line_width_dip, h, radius: h / 2.0, lift: 1.0 }
+}
+
+/// Bảng có vùng nội dung cao `content_dip` (đã kẹp theo `PANEL_MAX_DIP` bởi người gọi).
+pub fn shape_panel(content_dip: f32) -> Shape {
+    Shape {
+        w: PILL_EXPANDED_DIP.0,
+        h: PILL_IDLE_DIP.1 + PANEL_TOP_GAP_DIP + content_dip + PANEL_BOTTOM_PAD_DIP,
+        radius: PILL_EXPANDED_RADIUS_DIP,
+        lift: 0.0,
+    }
+}
+
+/// Rộng, cao theo `t` (có thể vượt 1 khi spring nảy); bán kính và độ nâng theo `t` kẹp 0..=1 (vạch không
+/// bao giờ vượt lên trên mép màn hình).
+pub fn lerp_shape(a: Shape, b: Shape, t: f32) -> Shape {
+    let k = t.clamp(0.0, 1.0);
+    Shape { w: lerp(a.w, b.w, t), h: lerp(a.h, b.h, t), radius: lerp(a.radius, b.radius, k), lift: lerp(a.lift, b.lift, k) }
+}
 
 pub fn dip_to_px(dip: f32, scale: f32) -> i32 {
     (dip * scale).round() as i32
@@ -88,20 +154,12 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-/// Dải AppBar ở mép trên màn hình (toạ độ màn hình).
-pub fn appbar_rect(monitor: Rect, scale: f32) -> Rect {
-    Rect {
-        left: monitor.left,
-        top: monitor.top,
-        right: monitor.right,
-        bottom: monitor.top + dip_to_px(STRIP_HEIGHT_DIP, scale),
-    }
-}
-
-/// Kích thước cửa sổ island (px).
+/// Kích thước cửa sổ island (px): đủ cho spring nảy từ hình idle nhỏ nhất cấu hình cho phép (không phụ thuộc
+/// cấu hình hiện hành, để đổi cỡ idle không phải dựng lại cửa sổ).
 pub fn window_size(scale: f32) -> (i32, i32) {
-    let w = lerp(PILL_IDLE_DIP.0, PILL_EXPANDED_DIP.0, OVERSHOOT_MAX) + 2.0 * SHADOW_MARGIN_DIP;
-    let h = PILL_TOP_DIP + lerp(PILL_IDLE_DIP.1, PILL_EXPANDED_DIP.1, OVERSHOOT_MAX) + SHADOW_MARGIN_DIP;
+    let idle = smallest_idle();
+    let w = lerp(idle.w, PILL_EXPANDED_DIP.0, OVERSHOOT_MAX) + 2.0 * SHADOW_MARGIN_DIP;
+    let h = PILL_TOP_DIP + lerp(idle.h, PILL_EXPANDED_DIP.1, OVERSHOOT_MAX) + SHADOW_MARGIN_DIP;
     // Rộng chẵn: tâm rơi đúng pixel, viên thuốc idle đối xứng và thẳng hàng pixel.
     let w = dip_to_px(w, scale);
     (w + (w & 1), dip_to_px(h, scale))
@@ -118,19 +176,36 @@ fn center_x(scale: f32) -> f32 {
     window_size(scale).0 as f32 / 2.0
 }
 
+/// Chiều cao cửa sổ (px) đủ cho hiệu ứng từ `from` sang `to`, gồm cả spring vượt 6% và lề shadow.
+pub fn window_height_for(from: Shape, to: Shape, scale: f32) -> i32 {
+    let h = PILL_TOP_DIP + from.h.max(to.h) + (OVERSHOOT_MAX - 1.0) * (to.h - from.h).abs() + SHADOW_MARGIN_DIP;
+    dip_to_px(h, scale)
+}
+
+/// Cửa sổ lớn nhất cần tới (px): bề ngang như `window_size`, cao đủ cho idle → bảng cao `PANEL_MAX_DIP`.
+pub fn window_size_max(scale: f32) -> (i32, i32) {
+    (window_size(scale).0, window_height_for(smallest_idle(), shape_panel(PANEL_MAX_DIP), scale))
+}
+
+/// Viên thuốc hình `shape` (căn giữa ngang, mép trên ở `PILL_TOP_DIP` × (1 − `lift`)) và bán kính góc (px).
+/// `snap`: làm tròn mép tới pixel nguyên cho nét (dùng khi đứng yên).
+pub fn pill_rect(shape: Shape, scale: f32, snap: bool) -> (RectF, f32) {
+    let w = shape.w * scale;
+    let h = shape.h * scale;
+    let radius = shape.radius * scale;
+    let top = dip_to_px(PILL_TOP_DIP, scale) as f32 * (1.0 - shape.lift);
+    let cx = center_x(scale);
+    let mut r = RectF { left: cx - w / 2.0, top, right: cx + w / 2.0, bottom: top + h };
+    if snap {
+        r = RectF { left: r.left.round(), top: r.top.round(), right: r.right.round(), bottom: r.bottom.round() };
+    }
+    (r, radius.min(h / 2.0))
+}
+
 /// Viên thuốc tại `progress` (0 = Idle, 1 = Expanded, có thể vượt khi spring nảy) và bán kính góc.
 /// Ở đúng 0 hoặc 1, mép được làm tròn tới pixel nguyên cho nét.
 pub fn pill_at(progress: f32, scale: f32) -> (RectF, f32) {
-    let w = lerp(PILL_IDLE_DIP.0, PILL_EXPANDED_DIP.0, progress) * scale;
-    let h = lerp(PILL_IDLE_DIP.1, PILL_EXPANDED_DIP.1, progress) * scale;
-    let radius = lerp(PILL_IDLE_RADIUS_DIP, PILL_EXPANDED_RADIUS_DIP, progress.clamp(0.0, 1.0)) * scale;
-    let top = dip_to_px(PILL_TOP_DIP, scale) as f32;
-    let cx = center_x(scale);
-    let mut r = RectF { left: cx - w / 2.0, top, right: cx + w / 2.0, bottom: top + h };
-    if progress == 0.0 || progress == 1.0 {
-        r = RectF { left: r.left.round(), top: r.top, right: r.right.round(), bottom: r.bottom.round() };
-    }
-    (r, radius.min(h / 2.0))
+    pill_rect(lerp_shape(shape_idle(), shape_expanded(), progress), scale, progress == 0.0 || progress == 1.0)
 }
 
 fn to_rect(r: RectF) -> Rect {
@@ -138,11 +213,33 @@ fn to_rect(r: RectF) -> Rect {
 }
 
 /// Vùng nhận chuột lúc nghỉ: viên thuốc nới 1 px (để viền khử răng cưa không bị cắt), kéo lên tới mép
-/// màn hình (đẩy chuột lên cạnh trên vẫn trúng). Trả về hình chữ nhật và bán kính góc (px).
-pub fn idle_region(scale: f32) -> (Rect, i32) {
-    let (p, radius) = pill_at(0.0, scale);
+/// màn hình (đẩy chuột lên cạnh trên vẫn trúng). `idle`: hình idle hiện hành (`shape_idle_for(&look)`).
+/// Trả về hình chữ nhật và bán kính góc (px).
+pub fn idle_region(idle: Shape, scale: f32) -> (Rect, i32) {
+    let (p, radius) = pill_rect(idle, scale, true);
     let r = to_rect(p);
     (Rect { left: r.left - 1, top: 0, right: r.right + 1, bottom: r.bottom + 1 }, radius.round() as i32 + 1)
+}
+
+/// Hit-test của idle đứng yên với hình idle `idle` (vùng `idle_region`).
+fn hit_test_idle(x: i32, y: i32, idle: Shape, scale: f32) -> Hit {
+    let (r, rad) = idle_region(idle, scale);
+    let rf = RectF { left: r.left as f32, top: r.top as f32, right: r.right as f32, bottom: r.bottom as f32 };
+    if in_rounded(rf, rad as f32, x, y) { Hit::Pill } else { Hit::Transparent }
+}
+
+/// Vùng nhận chuột (toạ độ cửa sổ) khi viên thuốc có hình `shape` (đang hiệu ứng, mở rộng hay bảng):
+/// hình bo góc bao trọn viên thuốc đang vẽ (nới 1 px và làm tròn ra ngoài), kéo lên tới mép trên màn hình
+/// như `idle_region`. Trả về hình chữ nhật và bán kính góc (px). Lúc nghỉ ở idle dùng `idle_region`.
+pub fn input_region(shape: Shape, scale: f32) -> (Rect, i32) {
+    let (p, radius) = pill_rect(shape, scale, false);
+    let r = Rect {
+        left: p.left.floor() as i32 - 1,
+        top: 0,
+        right: p.right.ceil() as i32 + 1,
+        bottom: p.bottom.ceil() as i32 + 1,
+    };
+    (r, radius.round() as i32 + 1)
 }
 
 /// Hàng 1 (đồng hồ, ngày, icon hệ thống): trùng chiều cao viên thuốc idle.
@@ -151,9 +248,34 @@ fn row1(scale: f32) -> (f32, f32) {
     (top, top + dip_to_px(PILL_IDLE_DIP.1, scale) as f32)
 }
 
+/// Vùng nội dung bảng (px) trong viên thuốc hình `shape`: dưới hàng 1 một khoảng `PANEL_TOP_GAP_DIP`,
+/// lề ngang `PANEL_SIDE_PAD_DIP`. Gốc toạ độ của `PanelLayout`.
+/// Chiều cao là phần nội dung của `shape` (cao trừ hàng 1, khoảng trên, lề dưới) làm tròn riêng, nên với
+/// `shape_panel(layout.viewport_height / scale)` đáy đúng bằng `top + viewport_height`: vùng vẽ và vùng
+/// nhận chuột dùng cùng một số (lề dưới có thể lệch 1 px so với `PANEL_BOTTOM_PAD_DIP` do làm tròn).
+pub fn panel_content_rect(shape: Shape, scale: f32) -> Rect {
+    let pill = to_rect(pill_rect(shape, scale, true).0);
+    let side = dip_to_px(PANEL_SIDE_PAD_DIP, scale);
+    let top = row1(scale).1 as i32 + dip_to_px(PANEL_TOP_GAP_DIP, scale);
+    let content_dip = (shape.h - PILL_IDLE_DIP.1 - PANEL_TOP_GAP_DIP - PANEL_BOTTOM_PAD_DIP).max(0.0);
+    let bottom = top + dip_to_px(content_dip, scale);
+    Rect { left: pill.left + side, top, right: pill.right - side, bottom }
+}
+
 /// Ô đồng hồ: đúng bằng viên thuốc idle, nên đồng hồ đứng yên khi viên thuốc giãn.
 pub fn clock_rect(scale: f32) -> RectF {
     pill_at(0.0, scale).0
+}
+
+/// Ô đồng hồ khi viên thuốc có hình `shape` và hình idle hiện hành là `idle`: ngang như `clock_rect`; dọc giữa
+/// viên thuốc idle khi ở idle (hoặc nhỏ hơn idle, như vạch), chuyển dần về hàng 1 (`clock_rect`) khi giãn ra
+/// rộng như mở rộng. Với idle mặc định đúng bằng `clock_rect`.
+pub fn clock_rect_for(idle: Shape, shape: Shape, scale: f32) -> RectF {
+    let row = clock_rect(scale);
+    let span = PILL_EXPANDED_DIP.0 - idle.w;
+    let t = if span > 0.0 { ((shape.w - idle.w) / span).clamp(0.0, 1.0) } else { 1.0 };
+    let at_idle = pill_rect(idle, scale, true).0;
+    RectF { top: lerp(at_idle.top, row.top, t), bottom: lerp(at_idle.bottom, row.bottom, t), ..row }
 }
 
 /// Ô ngày, sát trái hàng 1 của viên thuốc mở rộng.
@@ -200,7 +322,9 @@ pub fn sys_icon_slot(index: usize, count: usize, scale: f32) -> Rect {
     let pitch = size + dip_to_px(SYS_ICON_GAP_DIP, scale);
     let pill = to_rect(pill_at(1.0, scale).0);
     let right_most = pill.right - dip_to_px(CONTENT_PAD_DIP, scale);
-    let from_right = (count - 1 - index.min(count - 1)) as i32;
+    // `count` = 0 không tràn (Phase0 M13): coi như một ô.
+    let last = count.saturating_sub(1);
+    let from_right = (last - index.min(last)) as i32;
     let right = right_most - from_right * pitch;
     let (top, bottom) = row1(scale);
     let top = ((top + bottom) / 2.0 - size as f32 / 2.0).round() as i32;
@@ -211,8 +335,13 @@ pub fn sys_icon_slot(index: usize, count: usize, scale: f32) -> Rect {
 pub enum Hit {
     Transparent,
     Pill,
-    TrayIcon(usize),
+    /// Id ổn định (`tray_proto::TrayIconId`) của icon khay trong ô bị trúng.
+    TrayIcon(u64),
     System(usize),
+    /// Widget của bảng đang mở (theo `PanelLayout::hit`).
+    Panel(WidgetId),
+    /// Trong viên thuốc của bảng nhưng không trúng icon hay widget nào.
+    PanelBody,
 }
 
 /// Điểm (tâm pixel) có nằm trong hình chữ nhật bo góc không.
@@ -222,32 +351,137 @@ fn in_rounded(r: RectF, radius: f32, x: i32, y: i32) -> bool {
         return false;
     }
     let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0);
-    let cx = px.clamp(r.left + rad, r.right - rad);
-    let cy = py.clamp(r.top + rad, r.bottom - rad);
+    // Không dùng f32::clamp: khi rad = nửa cạnh, `top + rad` có thể lớn hơn `bottom - rad` vài ulp
+    // (sai số làm tròn) và clamp panic → crash trong wndproc (vạch thu nhỏ, hiệu ứng).
+    let cx = px.max(r.left + rad).min(r.right - rad);
+    let cy = py.max(r.top + rad).min(r.bottom - rad);
     let (dx, dy) = (px - cx, py - cy);
     dx * dx + dy * dy <= rad * rad
 }
 
 /// `x, y` là toạ độ cửa sổ. Ô icon được nới ra nửa khoảng cách để dễ bấm.
-pub fn hit_test(x: i32, y: i32, state: PillState, scale: f32, tray_count: usize, sys_count: usize) -> Hit {
+/// `tray_ids`: id icon khay theo thứ tự ô (chỉ những icon đang vẽ); ô thứ i trúng → `Hit::TrayIcon(tray_ids[i])`.
+/// `panel`: bố cục bảng đang mở và độ cuộn (px), chỉ dùng ở `PillState::Panel`; hình viên thuốc lấy theo
+/// `viewport_height` của bố cục (`None` = bảng chưa có nội dung). `idle`: hình idle hiện hành (`shape_idle_for(&look)`),
+/// dùng ở `PillState::Idle`.
+#[allow(clippy::too_many_arguments)]
+pub fn hit_test(
+    x: i32,
+    y: i32,
+    state: PillState,
+    scale: f32,
+    idle: Shape,
+    tray_ids: &[u64],
+    sys_count: usize,
+    panel: Option<(&PanelLayout, i32)>,
+) -> Hit {
+    let pad = dip_to_px(TRAY_ICON_GAP_DIP / 2.0, scale);
+    let grow = |r: Rect| Rect { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad };
+    let sys_hit = || (0..sys_count).find(|&i| grow(sys_icon_slot(i, sys_count, scale)).contains(x, y));
     match state {
-        PillState::Idle => {
-            let (r, rad) = idle_region(scale);
-            let rf = RectF { left: r.left as f32, top: r.top as f32, right: r.right as f32, bottom: r.bottom as f32 };
-            if in_rounded(rf, rad as f32, x, y) { Hit::Pill } else { Hit::Transparent }
-        }
+        PillState::Idle => hit_test_idle(x, y, idle, scale),
         PillState::Expanded => {
-            let pad = dip_to_px(TRAY_ICON_GAP_DIP / 2.0, scale);
-            let grow = |r: Rect| Rect { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad };
-            let tray = tray_count.min(max_tray_icons(scale));
+            let tray = tray_ids.len().min(max_tray_icons(scale));
             if let Some(i) = (0..tray).find(|&i| grow(tray_icon_slot(i, scale)).contains(x, y)) {
-                return Hit::TrayIcon(i);
+                return Hit::TrayIcon(tray_ids[i]);
             }
-            if let Some(i) = (0..sys_count).find(|&i| grow(sys_icon_slot(i, sys_count, scale)).contains(x, y)) {
+            if let Some(i) = sys_hit() {
                 return Hit::System(i);
             }
             let (r, rad) = pill_at(1.0, scale);
             if in_rounded(r, rad, x, y) { Hit::Pill } else { Hit::Transparent }
+        }
+        // Hình vạch theo `Appearance`, không có ở đây: người gọi dùng `hit_test_shown(.., shape_line(..), ..)`.
+        PillState::Line => Hit::Transparent,
+        PillState::Panel(_) => {
+            if let Some(i) = sys_hit() {
+                return Hit::System(i);
+            }
+            let content_dip = panel.map_or(0.0, |(l, _)| l.viewport_height as f32 / scale);
+            let shape = shape_panel(content_dip);
+            let content = panel_content_rect(shape, scale);
+            if let Some((layout, scroll)) = panel {
+                if content.contains(x, y) {
+                    if let Some(id) = layout.hit(x - content.left, y - content.top, scroll) {
+                        return Hit::Panel(id);
+                    }
+                }
+            }
+            let (r, rad) = pill_rect(shape, scale, true);
+            if in_rounded(r, rad, x, y) { Hit::PanelBody } else { Hit::Transparent }
+        }
+    }
+}
+
+/// Hit-test trong lúc hiệu ứng, theo hình đang vẽ `shape` chứ không theo hình đích của `state`.
+/// Chỉ phần đã hiện hẳn mới nhận chuột: người gọi truyền `tray_ids` rỗng / `sys_count` 0 / `panel` None
+/// cho phần đang mờ. `panel`: bố cục mới nhất và độ cuộn; widget chỉ trúng trong vùng nội dung của `shape`.
+/// Ngoài viên thuốc → `Transparent`; trong viên thuốc nhưng không trúng gì → `PanelBody` (ở `Panel`)
+/// hoặc `Pill`.
+#[allow(clippy::too_many_arguments)]
+pub fn hit_test_shown(
+    x: i32,
+    y: i32,
+    state: PillState,
+    shape: Shape,
+    scale: f32,
+    tray_ids: &[u64],
+    sys_count: usize,
+    panel: Option<(&PanelLayout, i32)>,
+) -> Hit {
+    if state == PillState::Line {
+        // Vạch (cả lúc đang thu/giãn): đúng vùng bo của cửa sổ nhận chuột (`input_region`: nới 1 px, kéo lên
+        // mép trên), như `idle_region` của idle.
+        let (r, rad) = input_region(shape, scale);
+        let rf = RectF { left: r.left as f32, top: r.top as f32, right: r.right as f32, bottom: r.bottom as f32 };
+        return if in_rounded(rf, rad as f32, x, y) { Hit::Pill } else { Hit::Transparent };
+    }
+    let (r, rad) = pill_rect(shape, scale, false);
+    if !in_rounded(r, rad, x, y) {
+        return Hit::Transparent;
+    }
+    let pad = dip_to_px(TRAY_ICON_GAP_DIP / 2.0, scale);
+    let grow = |r: Rect| Rect { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad };
+    if let Some(i) = (0..sys_count).find(|&i| grow(sys_icon_slot(i, sys_count, scale)).contains(x, y)) {
+        return Hit::System(i);
+    }
+    let tray = tray_ids.len().min(max_tray_icons(scale));
+    if let Some(i) = (0..tray).find(|&i| grow(tray_icon_slot(i, scale)).contains(x, y)) {
+        return Hit::TrayIcon(tray_ids[i]);
+    }
+    if let Some((layout, scroll)) = panel {
+        let content = panel_content_rect(shape, scale);
+        if content.contains(x, y) {
+            if let Some(id) = layout.hit(x - content.left, y - content.top, scroll) {
+                return Hit::Panel(id);
+            }
+        }
+    }
+    match state {
+        PillState::Panel(_) => Hit::PanelBody,
+        PillState::Idle | PillState::Expanded | PillState::Line => Hit::Pill,
+    }
+}
+
+#[cfg(test)]
+mod in_rounded_tests {
+    use super::{in_rounded, RectF};
+
+    /// Hồi quy: rad = nửa chiều cao với toạ độ lẻ làm `top + rad > bottom - rad` vài ulp → f32::clamp panic.
+    #[test]
+    fn half_height_radius_with_rounding_error_does_not_panic() {
+        let r = RectF { left: 900.3, top: 0.1, right: 1020.7, bottom: 6.9058 };
+        let rad = r.height() / 2.0;
+        for x in 895..1025 {
+            for y in -1..9 {
+                let _ = in_rounded(r, rad, x, y);
+            }
+        }
+        // Quét nhiều chiều cao lẻ để chắc chắn gặp trường hợp làm tròn.
+        for i in 0..2000 {
+            let h = 2.0 + i as f32 * 0.00731;
+            let r = RectF { left: 10.0, top: 0.37, right: 90.0, bottom: 0.37 + h };
+            let _ = in_rounded(r, 1e9, 50, 1);
         }
     }
 }
