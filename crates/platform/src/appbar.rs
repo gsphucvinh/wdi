@@ -1,4 +1,5 @@
-//! Dải AppBar ở mép trên: cửa sổ phóng to nằm dưới dải.
+//! Đăng ký AppBar ở mép trên. Rect cao 0 thì không trừ work area nhưng Explorer vẫn
+//! báo `ABN_FULLSCREENAPP` / `ABN_POSCHANGED`.
 
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::Shell::{

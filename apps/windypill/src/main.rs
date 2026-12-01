@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
 use log::log_line;
-use monitor::primary_monitor;
+use monitor::{primary_monitor, primary_work_area};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -22,7 +22,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_APP, WM_DISPLAYCHANGE,
     WM_DPICHANGED, WM_ENDSESSION, WM_QUERYENDSESSION, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER,
 };
-use windypill_core::geometry::{appbar_rect, tray_icon_px, Hit, PillState, Rect};
+use windypill_core::geometry::{tray_icon_px, Hit, PillState, Rect};
 use windypill_core::glyphs::{battery_svg, network_svg, volume_svg};
 use windypill_core::taskbar_guard::{restore_persisted, TaskbarGuard};
 use windypill_core::tray_proto::MouseButton;
@@ -93,6 +93,17 @@ fn clock_text_and_ms_to_next_minute() -> (String, String, u32) {
     )
 }
 
+/// Rect AppBar cao 0 ở mép trên: không trừ work area (island nổi trên màn hình), nhưng vẫn
+/// đăng ký để Explorer báo `ABN_FULLSCREENAPP`. Vị trí cửa sổ island không phụ thuộc rect này.
+fn floating_appbar_rect(monitor: Rect) -> Rect {
+    Rect { left: monitor.left, top: monitor.top, right: monitor.right, bottom: monitor.top }
+}
+
+fn log_work_area(when: &str) {
+    let w = primary_work_area();
+    log_line(&format!("work_area {when} left={} top={} right={} bottom={}", w.left, w.top, w.right, w.bottom));
+}
+
 /// Icon hệ thống đang hiện, theo thứ tự trái sang phải.
 #[derive(Clone, Copy, Debug)]
 enum SysItem {
@@ -144,7 +155,7 @@ impl App {
 
     fn place_appbar(&mut self) {
         if let Some(bar) = &mut self.appbar {
-            if let Err(e) = bar.set_rect(appbar_rect(self.monitor, self.scale)) {
+            if let Err(e) = bar.set_rect(floating_appbar_rect(self.monitor)) {
                 log_line(&format!("appbar_set_rect_failed {e}"));
             }
         }
@@ -278,6 +289,7 @@ impl App {
             }
             Ev::AppBar(AppBarNotify::PosChanged) => self.place_appbar(),
             Ev::AppBar(AppBarNotify::FullScreen(on)) => {
+                log_line(&format!("appbar_notify fullscreen={on}"));
                 self.fullscreen = on;
                 self.island.show(self.user_visible && !on);
                 // Game toàn màn hình hay dùng ` mở console: để phím đi thẳng.
@@ -300,7 +312,8 @@ impl App {
             }
             Ev::DisplayChanged => {
                 let (monitor, scale) = primary_monitor();
-                // Chỉ đặt lại khi thật sự đổi: set_rect làm đổi work area → WM_SETTINGCHANGE → vòng lặp.
+                // Chỉ đặt lại khi thật sự đổi: tránh WM_SETTINGCHANGE → set_rect → WM_SETTINGCHANGE.
+                log_work_area("display_or_setting_changed");
                 if monitor != self.monitor || scale != self.scale {
                     self.monitor = monitor;
                     self.scale = scale;
@@ -366,6 +379,7 @@ fn main() -> Result<()> {
     // 2. Hiện island trước (ngân sách < 300 ms tính tới lúc này); ẩn taskbar và AppBar
     //    làm Explorer xếp lại mọi cửa sổ (~1 s) nên làm sau.
     log_line("stage=main");
+    log_work_area("startup");
     let (monitor, scale) = primary_monitor();
     let mut island = Island::create(monitor, scale)?;
     let (clock, date, _) = clock_text_and_ms_to_next_minute();
@@ -483,11 +497,13 @@ fn run(
         }
     };
     if let Some(bar) = &mut appbar {
-        if let Err(e) = bar.set_rect(appbar_rect(monitor, scale)) {
-            log_line(&format!("appbar_set_rect_failed {e}"));
+        match bar.set_rect(floating_appbar_rect(monitor)) {
+            Ok(r) => log_line(&format!("appbar_rect left={} top={} right={} bottom={}", r.left, r.top, r.right, r.bottom)),
+            Err(e) => log_line(&format!("appbar_set_rect_failed {e}")),
         }
     }
     log_line("stage=appbar_set");
+    log_work_area("after_appbar");
     // TaskbarCreated do chính mình phát tới island (cùng luồng, đồng bộ) không phải Explorer khởi động lại.
     SUPPRESS_TASKBAR_CREATED.with(|s| s.set(true));
     let tray = TrayHost::start(Box::new(|| push(Ev::TrayChanged)));
