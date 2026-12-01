@@ -6,6 +6,7 @@ pub mod geometry;
 pub mod glyphs;
 pub mod island_anim;
 pub mod log;
+pub mod module;
 pub mod panel;
 pub mod spring;
 pub mod taskbar_guard;

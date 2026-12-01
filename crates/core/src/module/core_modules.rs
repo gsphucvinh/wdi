@@ -1,0 +1,225 @@
+//! Năm module lõi: ô trang Điều khiển nhanh (icon, tên, dòng phụ) và lệnh cho tìm kiếm, cùng phép so khớp
+//! không dấu dùng chung cho tìm kiếm đa năng.
+
+use super::registry::{ModuleId, BATTERY, BLUETOOTH, CLOCK, VOLUME, WIFI};
+use crate::glyphs::{battery_svg, bluetooth_svg, volume_svg, wifi_svg, BtGlyph};
+use crate::panel::PowerMode;
+
+/// Dòng phụ chưa đọc xong.
+const PENDING: &str = "…";
+
+/// Trạng thái hệ thống mà ô và lệnh cần. `None` = chưa đọc được.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SysSnapshot {
+    pub wifi_radio: Option<bool>,
+    /// Tên mạng đang nối (`None` = không nối).
+    pub ssid: Option<String>,
+    /// Máy có adapter Bluetooth.
+    pub bt_present: bool,
+    pub bt_radio: Option<bool>,
+    /// Thiết bị âm thanh Bluetooth đang nối.
+    pub bt_device: Option<String>,
+    /// (phần trăm, tắt tiếng).
+    pub volume: Option<(u8, bool)>,
+    /// (phần trăm, đang sạc); `None` = máy không có pin.
+    pub battery: Option<(u8, bool)>,
+    pub power_mode: Option<PowerMode>,
+    /// (thứ 0=CN..6, ngày, tháng).
+    pub date: (u8, u8, u8),
+}
+
+/// Phần đọc ở luồng phụ khi dashboard mở. `apply` ghi đè toàn bộ các trường này (kết quả đọc là đầy đủ:
+/// `ssid: None` nghĩa là không nối).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SnapshotFill {
+    pub wifi_radio: Option<bool>,
+    pub ssid: Option<String>,
+    pub bt_radio: Option<bool>,
+    pub bt_device: Option<String>,
+    pub volume: Option<(u8, bool)>,
+    pub power_mode: Option<PowerMode>,
+}
+
+impl SysSnapshot {
+    pub fn apply(&mut self, f: SnapshotFill) {
+        self.wifi_radio = f.wifi_radio;
+        self.ssid = f.ssid;
+        self.bt_radio = f.bt_radio;
+        self.bt_device = f.bt_device;
+        self.volume = f.volume;
+        self.power_mode = f.power_mode;
+    }
+}
+
+/// Một ô trên trang Điều khiển nhanh. `icon` là SVG.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TileSpec {
+    pub module: ModuleId,
+    pub icon: String,
+    pub title: String,
+    pub subtitle: String,
+}
+
+/// Lệnh chạy được từ tìm kiếm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmd {
+    /// Mở bảng (hoặc trang Settings) của module.
+    Open(ModuleId),
+    WifiRadio(bool),
+    BtRadio(bool),
+    Mute(bool),
+    Power(PowerMode),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommandSpec {
+    pub cmd: Cmd,
+    pub title: String,
+    /// Tên module (dòng phụ của hàng lệnh, cũng dùng để khớp).
+    pub module_title: &'static str,
+}
+
+/// Tên hiển thị của module.
+pub fn title(id: ModuleId) -> &'static str {
+    match id {
+        WIFI => "Wi-Fi",
+        BLUETOOTH => "Bluetooth",
+        VOLUME => "Âm lượng",
+        BATTERY => "Pin",
+        CLOCK => "Đồng hồ",
+        ModuleId(other) => other,
+    }
+}
+
+const CLOCK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>"##;
+
+const WEEKDAYS: [&str; 7] = ["Chủ nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy"];
+
+/// Ô của module; `None` khi máy không có phần cứng (Bluetooth không adapter, Pin không pin) hoặc id lạ.
+pub fn tile(id: ModuleId, s: &SysSnapshot) -> Option<TileSpec> {
+    let (icon, subtitle) = match id {
+        WIFI => {
+            let sub = match (s.wifi_radio, &s.ssid) {
+                (None, _) => PENDING.to_owned(),
+                (Some(false), _) => "Tắt".to_owned(),
+                (Some(true), Some(ssid)) => ssid.clone(),
+                (Some(true), None) => "Chưa kết nối".to_owned(),
+            };
+            (wifi_svg(3, false), sub)
+        }
+        BLUETOOTH => {
+            if !s.bt_present {
+                return None;
+            }
+            let (glyph, sub) = match (s.bt_radio, &s.bt_device) {
+                (Some(false), _) => (BtGlyph::Off, "Tắt".to_owned()),
+                (_, Some(dev)) => (BtGlyph::Connected, dev.clone()),
+                (Some(true), None) => (BtGlyph::On, "Bật".to_owned()),
+                (None, None) => (BtGlyph::On, PENDING.to_owned()),
+            };
+            (bluetooth_svg(glyph), sub)
+        }
+        VOLUME => match s.volume {
+            None => (volume_svg(1.0, false), PENDING.to_owned()),
+            Some((v, true)) => (volume_svg(f32::from(v) / 100.0, true), "Tắt tiếng".to_owned()),
+            Some((v, false)) => (volume_svg(f32::from(v) / 100.0, false), format!("{v}%")),
+        },
+        BATTERY => {
+            let (pct, charging) = s.battery?;
+            let sub = if charging { format!("{pct}% · Đang sạc") } else { format!("{pct}%") };
+            (battery_svg(pct, charging), sub)
+        }
+        CLOCK => {
+            let (wd, day, month) = s.date;
+            let sub = match WEEKDAYS.get(usize::from(wd)) {
+                Some(name) if day > 0 => format!("{name}, {day}/{month}"),
+                _ => PENDING.to_owned(),
+            };
+            (CLOCK_SVG.to_owned(), sub)
+        }
+        _ => return None,
+    };
+    Some(TileSpec { module: id, icon, title: title(id).to_owned(), subtitle })
+}
+
+/// Lệnh của module theo trạng thái hiện tại: luôn có `Mở <tên>` (khi module có ô), rồi các lệnh hợp trạng thái.
+/// Bật/tắt chưa rõ trạng thái thì không đưa ra; chế độ pin chưa rõ thì đưa cả ba.
+pub fn commands(id: ModuleId, s: &SysSnapshot) -> Vec<CommandSpec> {
+    if tile(id, s).is_none() {
+        return Vec::new();
+    }
+    let module_title = title(id);
+    let spec = |cmd: Cmd, t: &str| CommandSpec { cmd, title: t.to_owned(), module_title };
+    let mut out = vec![CommandSpec { cmd: Cmd::Open(id), title: format!("Mở {module_title}"), module_title }];
+    match id {
+        WIFI => match s.wifi_radio {
+            Some(true) => out.push(spec(Cmd::WifiRadio(false), "Tắt Wi-Fi")),
+            Some(false) => out.push(spec(Cmd::WifiRadio(true), "Bật Wi-Fi")),
+            None => {}
+        },
+        BLUETOOTH => match s.bt_radio {
+            Some(true) => out.push(spec(Cmd::BtRadio(false), "Tắt Bluetooth")),
+            Some(false) => out.push(spec(Cmd::BtRadio(true), "Bật Bluetooth")),
+            None => {}
+        },
+        VOLUME => match s.volume {
+            Some((_, false)) => out.push(spec(Cmd::Mute(true), "Tắt tiếng")),
+            Some((_, true)) => out.push(spec(Cmd::Mute(false), "Bật tiếng")),
+            None => {}
+        },
+        BATTERY => {
+            for (mode, t) in [
+                (PowerMode::Saver, "Chế độ pin: Tiết kiệm"),
+                (PowerMode::Balanced, "Chế độ pin: Cân bằng"),
+                (PowerMode::Performance, "Chế độ pin: Hiệu năng cao"),
+            ] {
+                if s.power_mode != Some(mode) {
+                    out.push(spec(Cmd::Power(mode), t));
+                }
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Chữ cái gốc của một ký tự thường (bỏ dấu tiếng Việt, `đ` → `d`).
+fn base(c: char) -> char {
+    const GROUPS: [(&str, char); 7] = [
+        ("àáảãạăằắẳẵặâầấẩẫậ", 'a'),
+        ("èéẻẽẹêềếểễệ", 'e'),
+        ("ìíỉĩị", 'i'),
+        ("òóỏõọôồốổỗộơờớởỡợ", 'o'),
+        ("ùúủũụưừứửữự", 'u'),
+        ("ỳýỷỹỵ", 'y'),
+        ("đ", 'd'),
+    ];
+    GROUPS.iter().find(|(set, _)| set.contains(c)).map_or(c, |(_, b)| *b)
+}
+
+/// Dạng so khớp: chữ thường, bỏ dấu tiếng Việt, bỏ `-` và khoảng trắng.
+pub fn fold(s: &str) -> String {
+    s.chars()
+        .flat_map(char::to_lowercase)
+        .filter(|c| *c != '-' && !c.is_whitespace())
+        .map(base)
+        .collect()
+}
+
+/// Hạng khớp: 0 khớp đầu tên, 1 chứa trong tên, 2 chứa trong chữ phụ (từ khoá, tên app…); `None` không khớp
+/// (kể cả khi chuỗi tìm rỗng). `query_folded` đã qua `fold`.
+pub fn rank(query_folded: &str, title: &str, secondary: &str) -> Option<u8> {
+    if query_folded.is_empty() {
+        return None;
+    }
+    let t = fold(title);
+    if t.starts_with(query_folded) {
+        Some(0)
+    } else if t.contains(query_folded) {
+        Some(1)
+    } else if fold(secondary).contains(query_folded) {
+        Some(2)
+    } else {
+        None
+    }
+}
