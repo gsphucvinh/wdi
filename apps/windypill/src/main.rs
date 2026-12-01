@@ -901,6 +901,8 @@ impl App {
             self.hotkey_ok = register_dashboard_hotkey(self.island.hwnd());
         }
         let hotkey_failed = !self.hotkey_ok;
+        // Cửa sổ của desktop ảo khác (bị cloak) hay đã chết: liệt kê lại (kết quả về sau, model nhận `Windows`).
+        self.purge_stale_windows(false);
         // Cờ thu nhỏ có thể cũ (shell hook không báo thu nhỏ): đọc lại một lượt khi mở.
         self.refresh_minimized();
         let (snapshot, layout, apps, footer) =
@@ -939,6 +941,28 @@ impl App {
         run_in_background(self.island.hwnd().0 as isize, TAG_SEED, windows_watch::enum_switchable);
     }
 
+    /// Có cửa sổ trong danh sách không còn "chuyển được" (cloak sau khi đổi desktop ảo, mất tiêu đề, đã đóng)? Thì
+    /// liệt kê lại để bỏ chúng. Rẻ (cờ cửa sổ, không IO), không gửi message tới cửa sổ đích.
+    fn purge_stale_windows(&mut self, throttle: bool) {
+        if !self.seeded_once {
+            return;
+        }
+        let flags: Vec<_> = self
+            .list
+            .windows()
+            .into_iter()
+            .map(|(w, _, _)| {
+                let h = HWND(w as *mut _);
+                (unsafe { IsWindow(Some(h)) }.as_bool(), windows_watch::switch_flags(h))
+            })
+            .collect();
+        if has_stale(&flags)
+            && (!throttle || self.last_seed.is_none_or(|t| t.elapsed().as_millis() >= RESEED_MIN_MS))
+        {
+            self.start_seed();
+        }
+    }
+
     /// Kết quả liệt kê: đặt lại danh sách, báo `seeded` để shell hook không báo trùng, rồi cờ thu nhỏ và cửa sổ
     /// đang active (Seed xoá active).
     fn apply_seed(&mut self, list: Vec<WinInfo>) {
@@ -975,6 +999,10 @@ impl App {
         }
         if reseed && self.seeded_once && self.last_seed.is_none_or(|t| t.elapsed().as_millis() >= RESEED_MIN_MS) {
             self.start_seed();
+        }
+        // Đổi desktop ảo: cửa sổ mới tới dạng `Created` rồi `Activated` nên nhánh trên không chạy; kiểm cờ cả danh sách.
+        if active.is_some() && !reseed {
+            self.purge_stale_windows(true);
         }
         self.windows_dirty = true;
     }
@@ -1337,6 +1365,30 @@ fn sys_panel_of(kind: PanelKind) -> Option<SysPanel> {
         PanelKind::Network => Some(SysPanel::Network),
         PanelKind::Bluetooth => Some(SysPanel::Bluetooth),
         PanelKind::Customize | PanelKind::Dashboard => None,
+    }
+}
+
+/// Một cửa sổ trong danh sách đã chết hoặc không còn chuyển được (`is_switchable`).
+fn has_stale(flags: &[(bool, windows_watch::SwitchFlags)]) -> bool {
+    flags.iter().any(|(alive, f)| !alive || !windows_watch::is_switchable(*f))
+}
+
+#[cfg(test)]
+mod stale_tests {
+    use super::has_stale;
+    use windypill_platform::windows_watch::SwitchFlags;
+
+    fn ok() -> SwitchFlags {
+        SwitchFlags { visible: true, has_title: true, ..SwitchFlags::default() }
+    }
+
+    #[test]
+    fn cloaked_or_dead_windows_are_stale() {
+        assert!(!has_stale(&[]));
+        assert!(!has_stale(&[(true, ok()), (true, ok())]));
+        // Cửa sổ của desktop ảo trước: bị cloak.
+        assert!(has_stale(&[(true, ok()), (true, SwitchFlags { cloaked: true, ..ok() })]));
+        assert!(has_stale(&[(false, ok())]));
     }
 }
 

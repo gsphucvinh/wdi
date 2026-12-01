@@ -122,6 +122,8 @@ pub struct IconBook {
     /// Khoá → nguồn cho icon nạp ở luồng phụ (app đã cài theo `InstalledApps`).
     sources: HashMap<u64, String>,
     pending: HashSet<u64>,
+    /// Khoá nạp thất bại (không có icon): không thử lại tới khi dashboard đóng.
+    failed: HashSet<u64>,
     /// Khoá đã đã gửi cho island lần gần nhất.
     sent: Vec<u64>,
 }
@@ -134,6 +136,7 @@ impl IconBook {
             loaded: HashMap::new(),
             sources: HashMap::new(),
             pending: HashSet::new(),
+            failed: HashSet::new(),
             sent: Vec::new(),
         }
     }
@@ -183,7 +186,7 @@ impl IconBook {
             // Không có icon exe (app vỏ như File Explorer) hoặc app đã cài: nạp ở luồng phụ.
             let source = by_key.get(&key).map(|a| icon_source(&a.app_key)).or_else(|| self.sources.get(&key).cloned());
             if let Some(src) = source {
-                if self.pending.insert(key) {
+                if !self.failed.contains(&key) && self.pending.insert(key) {
                     load.push((key, src));
                 }
             }
@@ -201,6 +204,9 @@ impl IconBook {
     /// Icon nạp xong ở luồng phụ (`None` = không có). Trả `true` khi có icon mới cần gửi cho island.
     pub fn loaded(&mut self, key: u64, hicon: Option<isize>) -> bool {
         self.pending.remove(&key);
+        if hicon.is_none() {
+            self.failed.insert(key);
+        }
         match hicon {
             Some(h) => {
                 if let Some(old) = self.loaded.insert(key, h) {
@@ -220,12 +226,13 @@ impl IconBook {
         self.open.retain_owners(&[], self.px);
         self.sources.clear();
         self.pending.clear();
+        self.failed.clear();
         self.sent.clear();
     }
 
     /// Còn giữ gì không (để app biết có cần `set_app_icons(&[])`).
     pub fn is_idle(&self) -> bool {
-        self.loaded.is_empty() && self.sent.is_empty() && self.sources.is_empty() && self.pending.is_empty()
+        self.loaded.is_empty() && self.sent.is_empty() && self.sources.is_empty() && self.pending.is_empty() && self.failed.is_empty()
     }
 }
 
@@ -241,6 +248,21 @@ mod tests {
 
     fn dev(name: &str, kind: BtKind, connected: bool) -> BtDevice {
         BtDevice { id: name.to_owned(), name: name.to_owned(), kind, connected }
+    }
+
+    #[test]
+    fn failed_icon_load_is_not_retried_until_clear() {
+        let mut b = IconBook::new();
+        let app = InstalledApp { name: "A".into(), launch: "a!b".into() };
+        b.note_installed(std::slice::from_ref(&app));
+        let key = icon_key("a!b");
+        assert_eq!(b.plan(&[key], &[], 44).load.len(), 1);
+        assert!(b.plan(&[key], &[], 44).load.is_empty(), "load in flight");
+        b.loaded(key, None);
+        assert!(b.plan(&[key], &[], 44).load.is_empty(), "failed: no new thread");
+        b.clear();
+        b.note_installed(std::slice::from_ref(&app));
+        assert_eq!(b.plan(&[key], &[], 44).load.len(), 1, "retry after the dashboard reopens");
     }
 
     #[test]
