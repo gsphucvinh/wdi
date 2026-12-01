@@ -174,7 +174,7 @@ fn submit_password() {
     let mut m = model();
     m.input(PanelInput::Click(net_id(2)));
     type_str(&mut m, "1234567");
-    assert_eq!(input_row(&m.rows()).unwrap().2, false, "7 chars: Nối disabled");
+    assert!(!input_row(&m.rows()).unwrap().2, "7 chars: Nối disabled");
     assert!(m.input(PanelInput::Key(EditKey::Enter)).is_empty());
     assert!(m.input(PanelInput::Click(SUBMIT)).is_empty());
     type_str(&mut m, "8");
@@ -368,11 +368,29 @@ fn updates_via_posted() {
     m.posted(TAG_UPDATE, Box::new(WifiUpdate::Radio(Some(true))));
     m.posted(TAG_UPDATE, Box::new(WifiUpdate::Networks(vec![net(b"Q", 10, WifiAuth::Open, false, None)])));
     assert_eq!(titles(&m.rows()), vec!["Q"]);
+    assert_eq!(m.rows()[0], Row::Header { title: "Wi-Fi".into(), toggle: Some((TOGGLE, true)) });
+    let has_disconnect = |m: &WifiModel| {
+        m.rows().iter().any(|r| matches!(r, Row::Item { trailing: Some(b), .. } if b.id == DISCONNECT))
+    };
+    assert!(!has_disconnect(&m));
     m.posted(TAG_UPDATE, Box::new(WifiUpdate::Scanning(true)));
+    // Có danh sách: đang quét không thêm hàng.
+    assert!(statuses(&m.rows()).is_empty());
+    // Bấm nối Q (mở), rồi Windows báo nối được: dấu "Đã kết nối" + nút "Ngắt", hết "Đang nối…".
+    assert_eq!(m.input(PanelInput::Click(net_id(0))).len(), 1);
+    assert!(statuses(&m.rows()).contains(&("Đang nối…".into(), Tone::Busy)));
     m.posted(TAG_UPDATE, Box::new(WifiUpdate::Connect(b"Q".to_vec(), ConnectOutcome::Connected)));
+    assert!(has_disconnect(&m));
+    assert!(statuses(&m.rows()).is_empty());
+    assert!(matches!(&m.rows()[1], Row::Item { subtitle: Some(s), .. } if s == "Đã kết nối"));
     m.posted(TAG_UPDATE, Box::new(WifiUpdate::Disconnected));
-    // Payload lạ: bỏ qua.
+    assert!(!has_disconnect(&m));
+    assert!(m.input(PanelInput::Click(DISCONNECT)).is_empty());
+    // Payload lạ / tag lạ: bỏ qua, không đổi gì.
+    let before = format!("{:?}", m.rows());
     assert!(m.posted(TAG_UPDATE, Box::new(5u8)).is_empty());
+    assert!(m.posted(0x0999, Box::new(WifiUpdate::Radio(Some(false)))).is_empty());
+    assert_eq!(format!("{:?}", m.rows()), before);
 }
 
 #[test]

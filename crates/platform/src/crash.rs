@@ -75,8 +75,9 @@ pub fn install_crash_restore(original_autohide: bool, restored: Arc<AtomicBool>)
     std::panic::set_hook(Box::new(move |info| {
         // App GUI không có stderr: ghi panic (vị trí + thông điệp) vào spike.log để còn dấu vết.
         windypill_core::log::line(&format!("panic {info}"));
-        // Việc ở luồng phụ panic: `run_in_background` bắt lại, app vẫn chạy — không trả taskbar.
-        if !crate::worker::is_worker_thread() {
+        // Việc ở luồng phụ / callback hệ thống panic: `run_in_background` / `guard_callback` bắt lại, app vẫn chạy —
+        // không trả taskbar.
+        if !crate::worker::is_worker_thread() && !crate::worker::in_system_callback() {
             restore_taskbar_now();
         }
         previous(info);

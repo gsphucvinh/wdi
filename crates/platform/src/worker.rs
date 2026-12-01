@@ -40,6 +40,22 @@ static QUEUE: Mutex<Queue> = Mutex::new(Queue { next_seq: 1, items: Vec::new() }
 
 thread_local! {
     static IS_WORKER: Cell<bool> = const { Cell::new(false) };
+    /// Đang chạy trong callback của hệ thống đã bọc `guard_callback` (panic sẽ bị bắt lại).
+    static IN_SYS_CALLBACK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Chạy `f` trong callback của hệ thống (WLAN, Core Audio, thông báo nguồn): panic bị bắt lại (không vượt FFI) và
+/// hook panic biết là không cần trả taskbar (`in_system_callback`). `None` nếu `f` panic.
+pub fn guard_callback<R>(f: impl FnOnce() -> R) -> Option<R> {
+    let was = IN_SYS_CALLBACK.with(|c| c.replace(true));
+    let r = catch_unwind(AssertUnwindSafe(f)).ok();
+    IN_SYS_CALLBACK.with(|c| c.set(was));
+    r
+}
+
+/// Luồng hiện tại đang ở trong `guard_callback`.
+pub fn in_system_callback() -> bool {
+    IN_SYS_CALLBACK.with(|c| c.get())
 }
 
 fn queue() -> std::sync::MutexGuard<'static, Queue> {

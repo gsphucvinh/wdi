@@ -13,6 +13,7 @@ use windypill_core::panel::volume::{self, VolumeModel};
 use windypill_core::panel::wifi::{self, classify_reason, merge_networks, ConnectOutcome, WifiModel, WifiUpdate};
 use windypill_core::panel::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
 use windypill_platform::radios::{self, RadioKind};
+use windypill_platform::secret::wipe;
 use windypill_platform::wlan::{WlanEvent, WlanSession};
 use windypill_platform::{audio, post_to, power, run_in_background, sysstatus, WorkerPanicked};
 use windypill_render::Island;
@@ -266,13 +267,6 @@ fn open_wifi(hwnd: isize, gen: u32) -> Opened {
     run_in_background(hwnd, stamp(wifi::TAG_RADIO, gen), || WifiUpdate::Radio(radios::radio_state(RadioKind::Wifi)));
     log_line(&format!("wifi_open gen={gen} ms={} networks={n}", t.elapsed().as_millis()));
     Opened { model: Box::new(model), keep: Some(Box::new(WifiKeep { session, hwnd })) }
-}
-
-/// Ghi đè 0 mật khẩu đã đưa cho Windows.
-fn wipe(s: &mut String) {
-    // SAFETY: toàn 0 là UTF-8 hợp lệ.
-    unsafe { s.as_bytes_mut().fill(0) };
-    std::hint::black_box(s);
 }
 
 /// Dựng bảng thật cho app (cửa sổ island `hwnd` nhận kết quả theo dõi).
