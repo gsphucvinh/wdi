@@ -1,5 +1,5 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-02 00:21
+Updated: 2026-12-02 01:17
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
@@ -7,7 +7,7 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 
 ## Status
 Giai đoạn 1a xong và đã merge vào `main` (44b65eb); báo cáo `docs/spike/system-panels-results.md`.
-Giai đoạn 1b trên nhánh `feat/dashboard-modules`: thiết kế lại thành dashboard nhiều trang + trình chuyển app (spec Bill duyệt 2026-12-02); spec và plan 11 task (gồm Task 7b nguồn tìm kiếm) Bill đã duyệt; chưa có code.
+Giai đoạn 1b trên nhánh `feat/dashboard-modules`: thiết kế lại thành dashboard nhiều trang + trình chuyển app (spec Bill duyệt 2026-12-02); spec và plan 11 task Bill đã duyệt; Task 1 (spike) xong, commit d5ac841; task 2–10 chưa làm.
 
 ## Decisions
 **Sản phẩm**
@@ -26,6 +26,8 @@ Giai đoạn 1b trên nhánh `feat/dashboard-modules`: thiết kế lại thành
 - Dashboard (1b): rê viên thuốc chỉ kéo dài (đồng hồ + icon hệ thống, bỏ hàng khay); bấm hoặc Alt+Space mới mở dashboard (not rê để mở: dễ bật nhầm)
 - Dashboard nhiều trang lật bằng con lăn, cột chấm mép phải; trang 1 = ô tìm + dải icon app đang mở (gom theo app, thứ tự cố định theo lúc mở, tối đa 2 hàng rồi `⋯ +N` ra danh sách, rê 400 ms hiện thumbnail DWM sống); trang 2 = ô Điều khiển nhanh; footer chỉ icon ⚙ ⌃ ⏻ ⊞, tắt được
 - Dashboard là bảng trong cửa sổ island (not cửa sổ riêng; not thumbnail bằng PrintWindow); danh sách cửa sổ kéo từ Giai đoạn 2 lên 1b
+- Chuyển app (spike Task 1): `SetForegroundWindow`, foreground ≠ đích thì thử lại một lần với tiêm Alt; thu nhỏ thì `ShowWindowAsync(SW_RESTORE)` trước
+- Thumbnail DWM đăng ký trên HWND cửa sổ vẽ (DComp target) của `Island` (not cửa sổ nhận chuột: bị nền DComp che)
 - Ô tìm đa năng như search taskbar (Bill chọn 2026-12-02, kéo từ Giai đoạn 4 lên): cửa sổ đang mở · app đã cài · trang Settings · lệnh · file (chỉ mục Windows Search) · web (mở trình duyệt, WindyPill không tự gọi mạng); tuỳ biến ô bằng menu chuột phải + ô "+" (not kéo thả)
 - Thông tin chọn theo cài đặt ở viên thuốc mở rộng (RAM, nhiệt độ CPU, thời tiết) để 1c
 - Thay hẳn PowerToys, giữ phím tắt quen (Alt+Space = dashboard); dùng cá nhân, gói cài offline Inno Setup, không ký số
@@ -45,7 +47,7 @@ Giai đoạn 1b trên nhánh `feat/dashboard-modules`: thiết kế lại thành
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn kiểm tra tay 7–15 của Task 11, Shift+`, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn (O1–O6)
 3. [x] Giai đoạn 1a · Bảng hệ thống
-4. [~] Giai đoạn 1b · Dashboard nhiều trang + chuyển app + tìm đa năng — spec, plan đã duyệt; còn spike, build (SDD), thử tay, merge
+4. [~] Giai đoạn 1b · Dashboard nhiều trang + chuyển app + tìm đa năng — spec, plan duyệt, spike xong; còn build task 2–9 + 7b (SDD), thử tay Task 10, merge
 5. [ ] Giai đoạn 1c · Phần còn lại của MVP lõi (nhạc đang phát, timer, lịch…)
 6. [ ] Giai đoạn 2 · Thay taskbar
 7. [ ] Giai đoạn 3 · Tiện ích Windows (thông báo, chụp/quay, ghi âm, OCR…)
@@ -54,9 +56,9 @@ Giai đoạn 1b trên nhánh `feat/dashboard-modules`: thiết kế lại thành
 10. [ ] Giai đoạn 6 · Nâng cao và phát hành
 
 ## Next session
-1. Làm Task 1 của `docs/superpowers/plans/2026-12-01-dashboard-modules.md` (spike `crates/platform/examples/switch_spike.rs`: đưa cửa sổ lên trước từ cửa sổ NOACTIVATE + thumbnail DWM), build, nhờ Bill thử tay; không ổn thì dừng báo Bill
-2. Sau spike: Save handoff, phiên mới chạy SDD các task 2–9 + 7b trong `.superpowers/sdd/2026-12-01-dashboard-modules/` (2, 3, 6, 7b song song được bằng worktree; 4→5→8→9 nối tiếp; 7 sau spike)
-3. Task 10: gom thử tay cho Bill (gọn nhất có thể), rồi `docs/spike/dashboard-modules-results.md`
+1. Chạy SDD task 2–9 + 7b của `docs/superpowers/plans/2026-12-01-dashboard-modules.md`, sổ ở `.superpowers/sdd/2026-12-01-dashboard-modules/progress.md` (đã có Ruling Task 1): 2, 3, 6, 7, 7b song song được bằng worktree; 4→5→8→9 nối tiếp
+2. Task 7 `activate_window` và Task 8 thumbnail theo `spike-report.md` cùng thư mục
+3. Task 10: gom thử tay cho Bill (gọn nhất có thể), thêm các ca spike chưa thử (app thu nhỏ, Explorer, VS Code, Settings đang hiện), rồi `docs/spike/dashboard-modules-results.md`
 
 ## Open
 - Khay thiếu app không đăng ký lại khi nhận TaskbarCreated (NVDisplay.Container, PowerToys.Awake…); đề xuất đọc toolbar khay của Explorer lúc khởi động — chờ Bill duyệt.
@@ -73,6 +75,8 @@ Giai đoạn 1b trên nhánh `feat/dashboard-modules`: thiết kế lại thành
 - windows-rs 0.62: `CreateBitmap`/`DrawText` trùng tên — ép về `&ID2D1DeviceContext` / `&ID2D1RenderTarget`
 - Agent trong worktree không ghi được vào checkout chính: report nằm trong worktree, controller chép sang
 - Giới hạn dùng 5 giờ có thể cắt agent giữa chừng: việc đã làm còn trong working tree, resume agent bằng SendMessage
+- Không gọi `ShowWindow` đồng bộ lên cửa sổ app khác từ luồng UI (spike từng treo): dùng `ShowWindowAsync`
+- Khi nhờ Bill thử tay một danh sách app: dặn mở app trước rồi mới bấm Làm mới (spike thử 4 lần chỉ có Chrome và Claude)
 - Không bao giờ gọi `BluetoothSetServiceState` (từng làm AW-V80 mất dịch vụ âm thanh)
 
 ## Pointers
@@ -82,4 +86,4 @@ Giai đoạn 1b trên nhánh `feat/dashboard-modules`: thiết kế lại thành
 - `.superpowers/brainstorm/layout-v2.html` (git-ignored) — mockup dashboard Bill đã chọn
 - `docs/spike/system-panels-results.md` — kết quả 1a, Minor còn mở; `docs/spike/phase0-results.md` — báo cáo Cổng A
 - `WDI — Overall Plan.md` (gốc repo, chưa commit) — kế hoạch tổng; bản gốc https://claude.ai/artifact/LMBUP8b41M1w2DgpveyoiJ
-- `tools/perf/measure.ps1` — đo RAM/CPU; `crates/platform/examples/bt_spike.rs` — thử nối/ngắt BT
+- `tools/perf/measure.ps1` — đo RAM/CPU; `crates/platform/examples/bt_spike.rs` — thử nối/ngắt BT; `crates/platform/examples/switch_spike.rs` — thử chuyển app + thumbnail (log và `spike-report.md` trong `.superpowers/sdd/2026-12-01-dashboard-modules/`)
