@@ -4,8 +4,10 @@
 pub mod customize;
 pub mod layout;
 pub mod text_field;
+pub mod volume;
 pub mod widgets;
 
+use std::any::Any;
 use std::fmt;
 
 use crate::appearance::Appearance;
@@ -155,6 +157,15 @@ pub trait PanelModel {
     /// Bảng sắp đóng (mọi đường: bấm lại, đổi bảng, rời chuột, Esc, ẩn…): lệnh dọn dẹp cuối cùng
     /// (vd. Tuỳ chỉnh nhanh trả giao diện đã lưu khi chưa áp dụng). Mặc định không có.
     fn on_close(&mut self) -> Vec<Action> {
+        Vec::new()
+    }
+    /// Kết quả việc nền hay callback hệ thống (đã chuyển về luồng island) gửi cho bảng đang mở, theo `tag`.
+    /// Payload sai kiểu hay tag lạ: bỏ qua. Mặc định bỏ qua tất cả.
+    fn posted(&mut self, _tag: u32, _payload: Box<dyn Any + Send>) -> Vec<Action> {
+        Vec::new()
+    }
+    /// Việc nền `tag` panic hoặc không chạy được (thay cho kết quả). Mặc định bỏ qua.
+    fn worker_failed(&mut self, _tag: u32) -> Vec<Action> {
         Vec::new()
     }
 }

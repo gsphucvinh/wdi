@@ -1,9 +1,7 @@
-//! Trạng thái âm lượng, mạng, pin — đọc theo yêu cầu (lúc island giãn), không theo dõi nền.
+//! Trạng thái mạng, pin (âm lượng: udio) — đọc theo yêu cầu (lúc island giãn), không theo dõi nền.
 //! Và các thao tác mở flyout/cài đặt tương ứng của Windows.
 
 use windows::core::{w, PCWSTR};
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{eConsole, eRender, IMMDeviceEnumerator, MMDeviceEnumerator};
 use windows::Win32::NetworkManagement::IpHelper::{
     GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER,
     GAA_FLAG_SKIP_MULTICAST, IP_ADAPTER_ADDRESSES_LH,
@@ -14,21 +12,11 @@ use windows::Win32::NetworkManagement::WiFi::{
     WlanFreeMemory, WlanOpenHandle, WlanQueryInterface, WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST,
 };
 use windows::Win32::Networking::WinSock::AF_UNSPEC;
-use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_ALL};
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windypill_core::glyphs::Net;
 
-/// Mức âm lượng 0–1 và tắt tiếng của loa mặc định.
-pub fn volume() -> Option<(f32, bool)> {
-    unsafe {
-        let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).ok()?;
-        let dev = en.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
-        let vol: IAudioEndpointVolume = dev.Activate(CLSCTX_ALL, None).ok()?;
-        Some((vol.GetMasterVolumeLevelScalar().ok()?, vol.GetMute().ok()?.as_bool()))
-    }
-}
 
 const IF_TYPE_IEEE80211: u32 = 71;
 

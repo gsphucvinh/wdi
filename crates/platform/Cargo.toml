@@ -7,3 +7,4 @@ publish.workspace = true
 [dependencies]
 windypill-core.workspace = true
 windows.workspace = true
+windows-core.workspace = true

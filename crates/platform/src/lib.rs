@@ -1,4 +1,5 @@
 pub mod app_icon;
+pub mod audio;
 pub mod appbar;
 pub mod context_menu;
 pub mod crash;

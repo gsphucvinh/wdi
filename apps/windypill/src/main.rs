@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 
 use log::log_line;
 use monitor::{primary_monitor, primary_work_area};
-use panels::{trim_working_set, Panels, SysPanel};
+use panels::{system_opener, trim_working_set, Panels, Reload, SysPanel};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -30,6 +30,7 @@ use windypill_core::context_menu::{MenuCmd, MenuState};
 use windypill_core::geometry::{tray_icon_px, Hit, PillState, Rect};
 use windypill_core::glyphs::{battery_svg, network_svg, volume_svg};
 use windypill_core::panel::customize::CustomizeModel;
+use windypill_core::panel::volume::{self, wheel_level};
 use windypill_core::panel::{Action, PanelInput, PanelKind};
 use windypill_core::taskbar_guard::{restore_persisted, TaskbarGuard};
 use windypill_core::tray_proto::MouseButton;
@@ -38,7 +39,7 @@ use windypill_platform::{
     load_appearance, open_task_manager, owner_pid, save_appearance, show_island_menu, watch_tray_menu, AppBarNotify, AppIcons,
     ChordHook, RegistryStateStore, TrayEntry, TrayHost, TrayMenuWatch, Win32TaskbarOps,
 };
-use windypill_platform::{discard_posted, take_posted, WM_WORKER};
+use windypill_platform::{audio, discard_posted, run_in_background, take_posted, WM_WORKER};
 
 type Guard = TaskbarGuard<Win32TaskbarOps, RegistryStateStore>;
 
@@ -80,8 +81,7 @@ enum Ev {
     Posted(u32, Box<dyn Any + Send>),
     /// Island tự đóng bảng.
     PanelClosed,
-    /// Con lăn ngoài vùng nội dung bảng (Task 8 dùng cho âm lượng trên icon).
-    #[allow(dead_code)]
+    /// Con lăn ngoài vùng nội dung bảng (trên icon âm lượng: đổi mức).
     Wheel(Hit, i16),
     TestPanic,
 }
@@ -177,6 +177,10 @@ struct App {
     chord: Option<ChordHook>,
     app_icons: AppIcons,
     sys_items: Vec<SysItem>,
+    /// SVG đang hiện của từng icon hệ thống (cùng thứ tự `sys_items`).
+    sys_svgs: Vec<String>,
+    /// Mức/tắt tiếng đã biết gần nhất (vẽ icon âm lượng mà không đọc lại hệ thống).
+    volume: Option<(f32, bool)>,
     /// Giao diện đã lưu (đọc lúc khởi động; menu đổi `auto_hide`, "Áp dụng" của Tuỳ chỉnh nhanh đổi phần còn lại).
     /// Cả hai nơi ghi registry đều ghi đúng giá trị này, nên không đè nhau; xem trước không đổi nó.
     look: Appearance,
@@ -241,7 +245,8 @@ impl App {
     fn refresh_system(&mut self) {
         let mut items = vec![SysItem::Network];
         let mut svgs = vec![network_svg(sysstatus::network())];
-        if let Some((level, muted)) = sysstatus::volume() {
+        self.volume = audio::master();
+        if let Some((level, muted)) = self.volume {
             items.push(SysItem::Volume);
             svgs.push(volume_svg(level, muted));
         }
@@ -251,7 +256,42 @@ impl App {
         }
         self.island.set_system_kinds(items.iter().map(|s| Some(s.panel().kind())).collect());
         self.sys_items = items;
+        self.sys_svgs = svgs.clone();
         self.island.set_system_icons(svgs);
+    }
+
+    /// Vẽ lại icon âm lượng theo mức mới (island bỏ qua nếu hình không đổi).
+    fn set_volume_icon(&mut self, level: f32, muted: bool) {
+        self.volume = Some((level, muted));
+        let Some(i) = self.sys_items.iter().position(|s| matches!(s, SysItem::Volume)) else { return };
+        if let Some(svg) = self.sys_svgs.get_mut(i) {
+            *svg = volume_svg(level, muted);
+            self.island.set_system_icons(self.sys_svgs.clone());
+        }
+    }
+
+    /// Con lăn trên icon âm lượng: ±2% mỗi nấc; lăn lên khi đang tắt tiếng thì bật tiếng (như kéo thanh trượt).
+    /// Đọc mức thật (không theo dõi khi bảng đóng: phím âm lượng có thể đã đổi nó).
+    fn wheel_volume(&mut self, delta: i16) {
+        let Some((level, mut muted)) = audio::master() else { return };
+        let next = wheel_level(level, delta);
+        if muted && delta > 0 {
+            match audio::set_mute(false) {
+                Ok(()) => muted = false,
+                Err(e) => log_line(&format!("volume_unmute_failed {e}")),
+            }
+        }
+        if next != level {
+            if let Err(e) = audio::set_master(next) {
+                log_line(&format!("volume_set_failed {e}"));
+                return;
+            }
+        }
+        self.set_volume_icon(next, muted);
+        // Lệnh của chính mình không qua callback theo dõi: đưa thẳng cho bảng âm lượng nếu đang mở.
+        if self.panels.open_kind() == Some(PanelKind::Volume) {
+            self.panels.posted(volume::TAG_MASTER, Box::new((next, muted)), &mut self.island);
+        }
     }
 
     /// Chuột trái: mở/đổi/đóng bảng của icon. Chuột phải: mở thẳng Settings như trước.
@@ -371,6 +411,28 @@ impl App {
                     let _ = save_appearance(&self.look);
                     self.island.set_appearance(&self.look);
                 }
+                Action::SetVolume(level) => match audio::set_master(level) {
+                    Ok(()) => {
+                        let muted = self.volume.is_some_and(|(_, m)| m);
+                        self.set_volume_icon(level, muted);
+                    }
+                    Err(e) => log_line(&format!("volume_set_failed {e}")),
+                },
+                Action::SetMute(muted) => match audio::set_mute(muted) {
+                    Ok(()) => {
+                        let level = self.volume.map_or(0.0, |(l, _)| l);
+                        self.set_volume_icon(level, muted);
+                    }
+                    Err(e) => log_line(&format!("volume_mute_failed {e}")),
+                },
+                Action::SetDefaultOutput(id) => {
+                    // IPolicyConfig gọi dịch vụ âm thanh (có thể vài chục ms): luồng phụ. Thành công thì theo dõi
+                    // thiết bị báo đổi loa → bảng tải lại; lỗi → model ẩn phần chọn loa.
+                    log_line("volume_switch_output");
+                    run_in_background(self.island.hwnd().0 as isize, volume::TAG_SWITCH, move || {
+                        audio::set_default_output(&id).map_err(|e| e.to_string())
+                    });
+                }
                 other => log_line(&format!("panel_action_unhandled {other:?}")),
             }
         }
@@ -466,9 +528,28 @@ impl App {
                 self.panels.on_keyboard_focus(on, &mut self.island);
             }
             Ev::Panel(i) => self.panels.input(i, &mut self.island),
-            Ev::Posted(tag, payload) => self.panels.posted(tag, payload, &mut self.island),
+            Ev::Posted(tag, payload) => {
+                // Phím âm lượng (callback theo dõi): icon theo luôn.
+                if tag == volume::TAG_MASTER {
+                    if let Some(&(level, muted)) = payload.downcast_ref::<(f32, bool)>() {
+                        self.set_volume_icon(level, muted);
+                    }
+                }
+                let reload = payload.is::<Reload>();
+                self.panels.posted(tag, payload, &mut self.island);
+                // Loa mặc định đổi / cắm rút: icon theo loa mới.
+                if reload {
+                    if let Some((level, muted)) = audio::master() {
+                        self.set_volume_icon(level, muted);
+                    }
+                }
+            }
             Ev::PanelClosed => self.panels.closed(&self.island),
-            // Task 8: con lăn trên icon âm lượng.
+            Ev::Wheel(Hit::System(i), delta) => {
+                if matches!(self.sys_items.get(i), Some(SysItem::Volume)) {
+                    self.wheel_volume(delta);
+                }
+            }
             Ev::Wheel(..) => {}
             Ev::ContextMenu(x, y) => self.context_menu(x, y),
             Ev::TrayMenuEnded => {
@@ -672,7 +753,7 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), look, tray_menu_watch: None, panels: Panels::new() };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)) };
     app.refresh_tray();
     app.refresh_system();
     app.update_clock();
