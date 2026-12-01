@@ -124,6 +124,10 @@ pub enum Action {
     BtSetRadio(bool),
     BtConnect(String),
     BtDisconnect(String),
+    /// Quên (bỏ ghép đôi) thiết bị `id`; kết quả về `bluetooth::TAG_OP` như nối/ngắt.
+    BtForget(String),
+    /// Đọc lại danh sách đã ghép đôi (sau khi nối / ngắt / quên xong).
+    BtRefreshPaired,
     BtStartDiscovery,
     BtStopDiscovery,
     BtPair(String),
@@ -164,6 +168,8 @@ impl fmt::Debug for Action {
             Self::BtSetRadio(on) => f.debug_tuple("BtSetRadio").field(on).finish(),
             Self::BtConnect(id) => f.debug_tuple("BtConnect").field(id).finish(),
             Self::BtDisconnect(id) => f.debug_tuple("BtDisconnect").field(id).finish(),
+            Self::BtForget(id) => f.debug_tuple("BtForget").field(id).finish(),
+            Self::BtRefreshPaired => f.write_str("BtRefreshPaired"),
             Self::BtStartDiscovery => f.write_str("BtStartDiscovery"),
             Self::BtStopDiscovery => f.write_str("BtStopDiscovery"),
             Self::BtPair(id) => f.debug_tuple("BtPair").field(id).finish(),

@@ -681,10 +681,11 @@ impl App {
                 }
             }
             Ev::Posted(tag, payload) => {
-                // Bảng Bluetooth đổi radio / ghép đôi xong: icon đọc lại (luồng phụ).
+                // Bảng Bluetooth đổi radio / kết nối / ngắt kết nối / quên / ghép đôi xong: icon đọc lại (luồng phụ).
                 let bt_changed = self.panels.is_current(tag)
                     && self.panels.open_kind() == Some(PanelKind::Bluetooth)
                     && (tag & 0xFFFF == bt::TAG_RADIO
+                        || tag & 0xFFFF == bt::TAG_OP
                         || payload
                             .downcast_ref::<BtPairEvent>()
                             .is_some_and(|e| matches!(e.ev, BtPairEv::Done(PairOutcome::Paired))));

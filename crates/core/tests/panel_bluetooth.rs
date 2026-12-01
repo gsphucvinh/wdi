@@ -1,6 +1,6 @@
 use windypill_core::panel::bluetooth::{
     kind_from_cod, BluetoothModel, BtDevice, BtKind, PairOutcome, PairPrompt, ADD, BACK, PIN_INPUT, RADIO, SETTINGS,
-    SETTINGS_URI, TAG_FOUND, TAG_PAIR_RESULT, TAG_RADIO,
+    SETTINGS_URI, TAG_FOUND, TAG_OP, TAG_PAIR_RESULT, TAG_RADIO,
 };
 use windypill_core::panel::widgets::{Button, Row, Tone};
 use windypill_core::panel::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
@@ -35,8 +35,10 @@ fn item(rows: &[Row], title: &str) -> (WidgetId, Option<String>, Option<Button>,
         .unwrap_or_else(|| panic!("no item {title}: {rows:?}"))
 }
 
-fn trailing(m: &BluetoothModel, title: &str) -> Button {
-    item(&m.rows(), title).2.unwrap_or_else(|| panic!("{title} has no button"))
+/// Bấm nút `label` đang hiện (dải nút / hàng nút).
+fn press(m: &mut BluetoothModel, label: &str) -> Vec<Action> {
+    let id = button(&m.rows(), label);
+    click(m, id)
 }
 
 fn click(m: &mut BluetoothModel, id: WidgetId) -> Vec<Action> {
@@ -81,12 +83,12 @@ fn rows_paired() {
     let rows = m.rows();
     assert_eq!(rows[0], Row::Header { title: "Bluetooth".into(), toggle: Some((RADIO, true)) });
     let (_, sub, btn, _) = item(&rows, "WH-1000XM4");
-    assert_eq!(btn.unwrap().label, "Ngắt");
+    // Không còn nút "Nối"/"Ngắt" cuối hàng: thao tác nằm trong dải nút.
+    assert_eq!(btn, None);
     assert_eq!(sub.as_deref(), Some("Đã kết nối"));
     assert_eq!(item(&rows, "Pixel 7").2, None);
-    let buds = item(&rows, "Galaxy Buds").2.unwrap();
-    assert_eq!(buds.label, "Nối");
-    assert!(buds.enabled);
+    assert_eq!(item(&rows, "Galaxy Buds").2, None);
+    assert!(action_buttons(&rows).is_empty(), "no strip until a row is clicked");
     let n = rows.len();
     assert!(matches!(&rows[n - 2], Row::Link { id, title, .. } if *id == ADD && title == "＋ Thêm thiết bị"), "{rows:?}");
     assert!(matches!(&rows[n - 1], Row::Link { id, title, .. } if *id == SETTINGS && title == "Cài đặt Bluetooth"));
@@ -94,44 +96,192 @@ fn rows_paired() {
     assert_eq!(m.focused_input(), None);
 }
 
+fn row_id(m: &BluetoothModel, title: &str) -> WidgetId {
+    item(&m.rows(), title).0
+}
+
+fn selected(rows: &[Row]) -> Vec<String> {
+    rows.iter()
+        .filter_map(|r| match r {
+            Row::Item { title, selected: true, .. } => Some(title.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Nhãn dải nút ngay dưới hàng `title` (rỗng nếu không có).
+fn strip_under(rows: &[Row], title: &str) -> Vec<(String, bool)> {
+    let i = rows.iter().position(|r| matches!(r, Row::Item { title: t, .. } if t == title)).unwrap();
+    for r in &rows[i + 1..] {
+        match r {
+            Row::Actions(b) => return b.iter().map(|b| (b.label.clone(), b.enabled)).collect(),
+            Row::Status { .. } => continue,
+            _ => return Vec::new(),
+        }
+    }
+    Vec::new()
+}
+
+/// Mở dải của `title` rồi bấm nút `label` trong dải.
+fn strip_click(m: &mut BluetoothModel, title: &str, label: &str) -> Vec<Action> {
+    let id = row_id(m, title);
+    if !selected(&m.rows()).contains(&title.to_owned()) {
+        assert_eq!(click(m, id), vec![], "row click never acts");
+    }
+    let b = button(&m.rows(), label);
+    click(m, b)
+}
+
+fn labels(v: &[(&str, bool)]) -> Vec<(String, bool)> {
+    v.iter().map(|(l, e)| ((*l).to_owned(), *e)).collect()
+}
+
+#[test]
+fn row_click_opens_one_strip_per_kind() {
+    let mut m = ready(true);
+    let h = row_id(&m, "WH-1000XM4");
+    assert_eq!(click(&mut m, h), vec![]);
+    let rows = m.rows();
+    assert_eq!(selected(&rows), vec!["WH-1000XM4".to_owned()]);
+    assert_eq!(strip_under(&rows, "WH-1000XM4"), labels(&[("Ngắt kết nối", true), ("Quên thiết bị", true)]));
+    // Hàng khác: dải chuyển sang (chỉ một dải).
+    let b = row_id(&m, "Galaxy Buds");
+    click(&mut m, b);
+    let rows = m.rows();
+    assert_eq!(selected(&rows), vec!["Galaxy Buds".to_owned()]);
+    assert_eq!(action_buttons(&rows).len(), 2);
+    assert_eq!(strip_under(&rows, "Galaxy Buds"), labels(&[("Kết nối", true), ("Quên thiết bị", true)]));
+    // Thiết bị khác (điện thoại) chưa nối: Quên + Cài đặt.
+    let p = row_id(&m, "Pixel 7");
+    click(&mut m, p);
+    assert_eq!(strip_under(&m.rows(), "Pixel 7"), labels(&[("Quên thiết bị", true), ("Cài đặt Bluetooth", true)]));
+    // Bấm lại → đóng.
+    click(&mut m, p);
+    assert!(selected(&m.rows()).is_empty());
+    assert!(action_buttons(&m.rows()).is_empty());
+}
+
+#[test]
+fn connected_non_audio_only_forget() {
+    let mut m = BluetoothModel::new(true);
+    m.set_radio(Some(true));
+    m.set_paired(vec![dev("bt#kb", "MX Keys", BtKind::Input, true)]);
+    let id = row_id(&m, "MX Keys");
+    click(&mut m, id);
+    assert_eq!(strip_under(&m.rows(), "MX Keys"), labels(&[("Quên thiết bị", true)]));
+}
+
+#[test]
+fn non_audio_settings_button_opens_settings() {
+    let mut m = ready(true);
+    assert_eq!(strip_click(&mut m, "Pixel 7", "Cài đặt Bluetooth"), vec![Action::OpenSettings(SETTINGS_URI)]);
+}
+
 #[test]
 fn audio_connect_disconnect() {
     let mut m = ready(true);
-    let b = trailing(&m, "Galaxy Buds");
-    assert_eq!(click(&mut m, b.id), vec![Action::BtConnect("bt#buds".into())]);
-    m.op_done("bt#buds", true);
-    assert_eq!(trailing(&m, "Galaxy Buds").label, "Ngắt");
-    let h = trailing(&m, "WH-1000XM4");
-    assert_eq!(click(&mut m, h.id), vec![Action::BtDisconnect("bt#headset".into())]);
-    m.op_done("bt#headset", true);
-    assert_eq!(trailing(&m, "WH-1000XM4").label, "Nối");
+    assert_eq!(strip_click(&mut m, "Galaxy Buds", "Kết nối"), vec![Action::BtConnect("bt#buds".into())]);
+    assert!(status_texts(&m.rows()).contains(&"Đang kết nối…".to_owned()));
+    assert!(strip_under(&m.rows(), "Galaxy Buds").is_empty(), "busy line replaces the strip");
+    // Xong: đánh dấu nối, đóng dải, xin đọc lại danh sách (trạng thái thật).
+    assert_eq!(m.posted(TAG_OP, Box::new(("bt#buds".to_owned(), true))), vec![Action::BtRefreshPaired]);
+    let rows = m.rows();
+    assert_eq!(item(&rows, "Galaxy Buds").1.as_deref(), Some("Đã kết nối"));
+    assert!(selected(&rows).is_empty());
+    assert!(!status_texts(&rows).iter().any(|t| t.starts_with("Đang")));
 
+    assert_eq!(strip_click(&mut m, "WH-1000XM4", "Ngắt kết nối"), vec![Action::BtDisconnect("bt#headset".into())]);
+    assert!(status_texts(&m.rows()).contains(&"Đang ngắt kết nối…".to_owned()));
+    assert_eq!(m.posted(TAG_OP, Box::new(("bt#headset".to_owned(), true))), vec![Action::BtRefreshPaired]);
+    assert_eq!(item(&m.rows(), "WH-1000XM4").1, None);
+
+    // Lớp hệ thống không nối được: "Kết nối" mở Settings.
     let mut s = ready(false);
-    let b = trailing(&s, "Galaxy Buds");
-    assert_eq!(click(&mut s, b.id), vec![Action::OpenSettings("ms-settings:bluetooth")]);
+    assert_eq!(strip_click(&mut s, "Galaxy Buds", "Kết nối"), vec![Action::OpenSettings("ms-settings:bluetooth")]);
     assert_eq!(click(&mut s, SETTINGS), vec![Action::OpenSettings(SETTINGS_URI)]);
     assert_eq!(SETTINGS_URI, "ms-settings:bluetooth");
 }
 
 #[test]
+fn forget_device() {
+    let mut m = ready(true);
+    assert_eq!(strip_click(&mut m, "Pixel 7", "Quên thiết bị"), vec![Action::BtForget("bt#phone".into())]);
+    assert!(status_texts(&m.rows()).contains(&"Đang quên thiết bị…".to_owned()));
+    assert_eq!(m.posted(TAG_OP, Box::new(("bt#phone".to_owned(), true))), vec![Action::BtRefreshPaired]);
+    let rows = m.rows();
+    assert!(!rows.iter().any(|r| matches!(r, Row::Item { title, .. } if title == "Pixel 7")), "{rows:?}");
+    assert!(action_buttons(&rows).is_empty());
+    // Tai nghe đang nối cũng quên được (không hỏi xác nhận).
+    assert_eq!(strip_click(&mut m, "WH-1000XM4", "Quên thiết bị"), vec![Action::BtForget("bt#headset".into())]);
+    // Lỗi: dòng đỏ, dải mở lại, thiết bị còn.
+    assert_eq!(m.posted(TAG_OP, Box::new(("bt#headset".to_owned(), false))), vec![]);
+    let rows = m.rows();
+    assert!(rows.contains(&Row::Status { text: "Không quên được thiết bị".into(), tone: Tone::Error }), "{rows:?}");
+    assert_eq!(strip_under(&rows, "WH-1000XM4"), labels(&[("Ngắt kết nối", true), ("Quên thiết bị", true)]));
+    // Danh sách đọc lại không còn hàng đang mở: dải và lỗi bỏ.
+    m.set_paired(vec![dev("bt#buds", "Galaxy Buds", BtKind::Audio, false)]);
+    let rows = m.rows();
+    assert!(action_buttons(&rows).is_empty() && selected(&rows).is_empty());
+    assert!(!status_texts(&rows).iter().any(|t| t.starts_with("Không")));
+}
+
+#[test]
 fn busy_ignores_repeat() {
     let mut m = ready(true);
-    let b = trailing(&m, "Galaxy Buds");
-    assert_eq!(click(&mut m, b.id), vec![Action::BtConnect("bt#buds".into())]);
-    assert_eq!(click(&mut m, b.id), vec![]);
-    let busy = item(&m.rows(), "Galaxy Buds");
-    assert_eq!(busy.1.as_deref(), Some("Đang nối…"));
-    assert!(!busy.2.unwrap().enabled);
-    // Một thao tác một lúc: ngắt thiết bị khác cũng bị bỏ qua.
-    let h = trailing(&m, "WH-1000XM4");
-    assert_eq!(click(&mut m, h.id), vec![]);
-    // op_done của id khác không gỡ trạng thái bận.
-    m.op_done("bt#phone", true);
-    assert_eq!(click(&mut m, b.id), vec![]);
+    assert_eq!(strip_click(&mut m, "Galaxy Buds", "Kết nối"), vec![Action::BtConnect("bt#buds".into())]);
+    // Một thao tác một lúc: dải của thiết bị khác bị khoá, bấm không làm gì.
+    let h = row_id(&m, "WH-1000XM4");
+    click(&mut m, h);
+    assert_eq!(strip_under(&m.rows(), "WH-1000XM4"), labels(&[("Ngắt kết nối", false), ("Quên thiết bị", false)]));
+    assert_eq!(press(&mut m, "Ngắt kết nối"), vec![]);
+    assert_eq!(press(&mut m, "Quên thiết bị"), vec![]);
+    // Dòng bận của thiết bị đang chạy vẫn hiện.
+    assert!(status_texts(&m.rows()).contains(&"Đang kết nối…".to_owned()));
+    // Kết quả của id khác không gỡ trạng thái bận.
+    assert_eq!(m.posted(TAG_OP, Box::new(("bt#phone".to_owned(), true))), vec![]);
+    assert_eq!(press(&mut m, "Ngắt kết nối"), vec![]);
+    // Thất bại: dòng lỗi đỏ ngắn dưới thiết bị, dải của nó mở lại, hết bận.
     m.op_done("bt#buds", false);
-    assert!(status_texts(&m.rows()).iter().any(|t| t.contains("Galaxy Buds")), "error status");
-    assert_eq!(trailing(&m, "Galaxy Buds").label, "Nối");
-    assert_eq!(click(&mut m, b.id), vec![Action::BtConnect("bt#buds".into())]);
+    let rows = m.rows();
+    assert!(rows.contains(&Row::Status { text: "Không kết nối được".into(), tone: Tone::Error }), "{rows:?}");
+    assert_eq!(selected(&rows), vec!["Galaxy Buds".to_owned()]);
+    assert_eq!(strip_under(&rows, "Galaxy Buds"), labels(&[("Kết nối", true), ("Quên thiết bị", true)]));
+    assert_eq!(press(&mut m, "Kết nối"), vec![Action::BtConnect("bt#buds".into())]);
+    assert!(!status_texts(&m.rows()).iter().any(|t| t.starts_with("Không")), "new attempt clears the error");
+    // Ngắt thất bại.
+    m.op_done("bt#buds", true);
+    strip_click(&mut m, "Galaxy Buds", "Ngắt kết nối");
+    m.op_done("bt#buds", false);
+    assert!(m.rows().contains(&Row::Status { text: "Không ngắt kết nối được".into(), tone: Tone::Error }));
+}
+
+#[test]
+fn op_worker_failure_ends_busy() {
+    let mut m = ready(true);
+    strip_click(&mut m, "Pixel 7", "Quên thiết bị");
+    assert_eq!(m.worker_failed(TAG_OP), vec![]);
+    let rows = m.rows();
+    assert!(rows.contains(&Row::Status { text: "Không quên được thiết bị".into(), tone: Tone::Error }), "{rows:?}");
+    item(&rows, "Pixel 7");
+}
+
+#[test]
+fn no_old_wording() {
+    let mut text = String::new();
+    for (title, label) in [("Galaxy Buds", "Kết nối"), ("WH-1000XM4", "Ngắt kết nối")] {
+        let mut m = ready(true);
+        strip_click(&mut m, title, label);
+        text += &format!("{:?}", m.rows());
+        let id = match label {
+            "Kết nối" => "bt#buds",
+            _ => "bt#headset",
+        };
+        m.op_done(id, false);
+        text += &format!("{:?}", m.rows());
+    }
+    for old in ["Đang nối", "Đang ngắt…", "\"Ngắt\"", "\"Nối\"", "Không nối được", "Không ngắt được"] {
+        assert!(!text.contains(old), "old wording {old}: {text}");
+    }
 }
 
 #[test]
@@ -290,19 +440,22 @@ fn pair_worker_failure_ends_pairing() {
 #[test]
 fn radio_off_keeps_busy_until_op_done() {
     let mut m = ready(true);
-    let b = trailing(&m, "Galaxy Buds");
-    assert_eq!(click(&mut m, b.id), vec![Action::BtConnect("bt#buds".into())]);
+    assert_eq!(strip_click(&mut m, "Galaxy Buds", "Kết nối"), vec![Action::BtConnect("bt#buds".into())]);
     m.posted(TAG_RADIO, Box::new(Some(false)));
     m.posted(TAG_RADIO, Box::new(Some(true)));
     // Việc nối vẫn chạy: không cho thao tác khác.
-    assert_eq!(click(&mut m, b.id), vec![]);
-    assert!(!trailing(&m, "Galaxy Buds").enabled);
+    assert!(status_texts(&m.rows()).contains(&"Đang kết nối…".to_owned()));
+    let h = row_id(&m, "WH-1000XM4");
+    click(&mut m, h);
+    assert_eq!(press(&mut m, "Quên thiết bị"), vec![]);
     // Bấm tắt radio cũng không gỡ bận.
     assert_eq!(click(&mut m, RADIO), vec![Action::BtSetRadio(false)]);
     assert_eq!(click(&mut m, RADIO), vec![Action::BtSetRadio(true)]);
-    assert_eq!(click(&mut m, b.id), vec![]);
+    let b = row_id(&m, "Galaxy Buds");
+    click(&mut m, b);
+    assert!(strip_under(&m.rows(), "Galaxy Buds").is_empty(), "still busy");
     m.op_done("bt#buds", false);
-    assert_eq!(click(&mut m, b.id), vec![Action::BtConnect("bt#buds".into())]);
+    assert_eq!(press(&mut m, "Kết nối"), vec![Action::BtConnect("bt#buds".into())]);
 }
 
 #[test]

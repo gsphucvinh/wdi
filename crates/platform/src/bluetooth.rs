@@ -15,7 +15,7 @@ use windows::Devices::Bluetooth::{BluetoothAdapter, BluetoothConnectionStatus, B
 use windows::Devices::Enumeration::{
     DeviceInformation, DeviceInformationCustomPairing, DeviceInformationKind, DeviceInformationUpdate,
     DevicePairingKinds, DevicePairingRequestedEventArgs, DevicePairingResult, DevicePairingResultStatus,
-    DeviceWatcher, DeviceWatcherStatus,
+    DeviceUnpairingResultStatus, DeviceWatcher, DeviceWatcherStatus,
 };
 use windows::Foundation::{Deferral, IReference, TypedEventHandler};
 use windows_collections::IIterable;
@@ -140,6 +140,21 @@ pub fn connect_audio(id: &str) -> Result<()> {
 pub fn disconnect_audio(id: &str) -> Result<()> {
     ks_audio(id, false)
 }
+
+/// Quên (bỏ ghép đôi) thiết bị `id` (id WinRT từ `paired_devices`, Classic hoặc LE):
+/// `DeviceInformation::CreateFromIdAsync(id).Pairing().UnpairAsync()` (Ruling spike BT 2). `Unpaired` /
+/// `AlreadyUnpaired` = được. Chặn: gọi ở luồng phụ.
+pub fn forget(id: &str) -> Result<()> {
+    let di = DeviceInformation::CreateFromIdAsync(&HSTRING::from(id))?.join()?;
+    let status = di.Pairing()?.UnpairAsync()?.join()?.Status()?;
+    match status {
+        DeviceUnpairingResultStatus::Unpaired | DeviceUnpairingResultStatus::AlreadyUnpaired => Ok(()),
+        s => Err(Error::new(E_BT_UNPAIR, format!("unpair status {}", s.0))),
+    }
+}
+
+/// `E_FAIL`: bỏ ghép đôi trả trạng thái lỗi.
+const E_BT_UNPAIR: HRESULT = HRESULT(0x8000_4005_u32 as i32);
 
 /// `ERROR_TIMEOUT` (1460) dạng HRESULT.
 const E_BT_TIMEOUT: HRESULT = HRESULT(0x8007_05B4_u32 as i32);
@@ -601,6 +616,8 @@ mod tests {
             .unwrap();
         assert!(connect_audio("not-a-device").is_err());
         assert!(disconnect_audio("not-a-device").is_err());
+        // Id không tồn tại: không bỏ ghép đôi được gì, báo lỗi.
+        assert!(forget("not-a-device").is_err());
         // Không có filter nào trùng địa chỉ không tồn tại.
         assert!(ks::device_filters("000000000000").is_empty());
     }

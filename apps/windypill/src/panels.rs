@@ -277,7 +277,7 @@ fn open_wifi(hwnd: isize, gen: u32) -> Opened {
     Opened { model: Box::new(model), keep: Some(Box::new(WifiKeep { session, hwnd })) }
 }
 
-/// Tag (gốc) của `BtStarted` khi luồng phụ dựng xong `Discovery` / `Pairing` (ngoài dải 0x0D01–0x0D07 của model).
+/// Tag (gốc) của `BtStarted` khi luồng phụ dựng xong `Discovery` / `Pairing` (ngoài dải tag của model, 0x0D01–0x0D07).
 pub const TAG_BT_DISCOVERY: u32 = 0x0D10;
 pub const TAG_BT_PAIRING: u32 = 0x0D11;
 
@@ -340,14 +340,15 @@ impl BtKeep {
     }
 }
 
-/// Bảng Bluetooth: model `new(false)` (Ruling Task 12: "Nối"/"Ngắt" mở Settings); radio và danh sách đã ghép đôi
-/// đọc ở luồng phụ (WinRT chặn), bảng hiện "Đang đọc Bluetooth…" tới khi kết quả về.
+/// Bảng Bluetooth: model `new(true)` (Ruling spike BT 2: Kết nối / Ngắt kết nối tai nghe bằng KS one-shot trên mọi
+/// filter); radio và danh sách đã ghép đôi đọc ở luồng phụ (WinRT chặn), bảng hiện "Đang đọc Bluetooth…" tới khi
+/// kết quả về.
 fn open_bluetooth(hwnd: isize, gen: u32) -> Opened {
     run_in_background(hwnd, stamp(bt::TAG_RADIO, gen), || radios::radio_state(RadioKind::Bluetooth));
     run_in_background(hwnd, stamp(bt::TAG_PAIRED, gen), btsys::paired_devices);
     log_line(&format!("bluetooth_open gen={gen}"));
     let keep = BtKeep::new(hwnd);
-    Opened { model: Box::new(BluetoothModel::new(false)), keep: Some(Box::new(keep)) }
+    Opened { model: Box::new(BluetoothModel::new(true)), keep: Some(Box::new(keep)) }
 }
 
 /// Dựng bảng thật cho app (cửa sổ island `hwnd` nhận kết quả theo dõi).
@@ -650,6 +651,7 @@ impl Panels {
             (tag(bt::TAG_RADIO), tag(bt::TAG_OP), tag(TAG_BT_DISCOVERY), tag(TAG_BT_PAIRING));
         let (found_tag, lost_tag, prompt_tag, result_tag) =
             (tag(bt::TAG_FOUND), tag(bt::TAG_LOST), tag(bt::TAG_PROMPT), tag(bt::TAG_PAIR_RESULT));
+        let paired_tag = tag(bt::TAG_PAIRED);
         let Some(k) = self.keep_mut::<BtKeep>() else {
             log_line("bt_action_no_panel");
             if let Action::BtPairRespond { pin: Some(mut p), .. } = a {
@@ -674,15 +676,40 @@ impl Panels {
                     Action::BtDisconnect(id) => (id, false),
                     _ => return,
                 };
-                // Không xảy ra với `new(false)` (nút mở Settings); giữ đường đi cho khi có cách nối đã kiểm chứng.
+                // KS one-shot trên mọi filter âm thanh của thiết bị rồi chờ ConnectionStatus (Ruling spike BT 2);
+                // chặn tới ~10 s nên chạy ở luồng phụ, kết quả `(id, được)` về `TAG_OP`.
                 log_line(&format!("bt_audio connect={connect}"));
                 k.spawn(op_tag, move || {
+                    let t = std::time::Instant::now();
                     let r = if connect { btsys::connect_audio(&id) } else { btsys::disconnect_audio(&id) };
-                    if let Err(e) = &r {
-                        windypill_core::log::line(&format!("bt_audio_failed connect={connect} {:#x}", e.code().0));
+                    match &r {
+                        Ok(()) => windypill_core::log::line(&format!(
+                            "bt_audio_ok connect={connect} ms={}",
+                            t.elapsed().as_millis()
+                        )),
+                        Err(e) => {
+                            windypill_core::log::line(&format!("bt_audio_failed connect={connect} {:#x}", e.code().0))
+                        }
                     }
                     (id, r.is_ok())
                 });
+            }
+            Action::BtForget(id) => {
+                // UnpairAsync (WinRT, chặn): luồng phụ; kết quả về `TAG_OP` như nối/ngắt.
+                log_line("bt_forget");
+                k.spawn(op_tag, move || {
+                    let r = btsys::forget(&id);
+                    match &r {
+                        Ok(()) => windypill_core::log::line("bt_forget_ok"),
+                        Err(e) => windypill_core::log::line(&format!("bt_forget_failed {:#x}", e.code().0)),
+                    }
+                    (id, r.is_ok())
+                });
+            }
+            Action::BtRefreshPaired => {
+                // Sau nối / ngắt / quên: trạng thái thật (WinRT) đọc lại một lần ở luồng phụ, không timer.
+                log_line("bt_refresh_paired");
+                k.spawn(paired_tag, btsys::paired_devices);
             }
             Action::BtStartDiscovery => {
                 k.want_discovery = true;
@@ -913,6 +940,8 @@ impl Panels {
                 a @ (Action::BtSetRadio(_)
                 | Action::BtConnect(_)
                 | Action::BtDisconnect(_)
+                | Action::BtForget(_)
+                | Action::BtRefreshPaired
                 | Action::BtStartDiscovery
                 | Action::BtStopDiscovery
                 | Action::BtPair(_)
@@ -1740,8 +1769,8 @@ mod tests {
         assert!(v.take().is_empty());
     }
 
-    /// Bảng Bluetooth giả: model thật (`new(false)`), radio bật, một tai nghe; không có `BtKeep` nên lệnh Bt* chỉ
-    /// được log (không tìm/ghép đôi thật).
+    /// Bảng Bluetooth giả: model thật (`new(true)` như app), radio bật, một tai nghe và một bàn phím; `BtKeep` với
+    /// `live: false` nên lệnh Bt* chỉ được theo dõi (không tìm / ghép đôi / nối / quên thật).
     fn bt_panels() -> Panels {
         use windypill_core::panel::bluetooth::{BtDevice, BtKind};
         Panels::with(
@@ -1749,9 +1778,12 @@ mod tests {
                 if panel != SysPanel::Bluetooth {
                     return placeholder(panel);
                 }
-                let mut m = BluetoothModel::new(false);
+                let mut m = BluetoothModel::new(true);
                 m.set_radio(Some(true));
-                m.set_paired(vec![BtDevice { id: "h".into(), name: "Tai nghe".into(), kind: BtKind::Audio, connected: false }]);
+                m.set_paired(vec![
+                    BtDevice { id: "h".into(), name: "Tai nghe".into(), kind: BtKind::Audio, connected: false },
+                    BtDevice { id: "k".into(), name: "Bàn phím".into(), kind: BtKind::Input, connected: false },
+                ]);
                 Opened { model: Box::new(m), keep: Some(Box::new(BtKeep { live: false, ..BtKeep::new(0) })) }
             }),
             record_uri,
@@ -1883,14 +1915,71 @@ mod tests {
         assert!(!rows.iter().any(|r| matches!(r, Row::Input { .. })));
     }
 
+    /// Nhãn các nút của dải nút đang hiện.
+    fn bt_strip(p: &Panels) -> Vec<String> {
+        rows_of(p)
+            .iter()
+            .filter_map(|r| match r {
+                Row::Actions(b) => Some(b.iter().map(|b| b.label.clone()).collect::<Vec<_>>()),
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    }
+
     #[test]
-    fn bluetooth_connect_opens_settings() {
-        use windypill_core::panel::bluetooth::TOGGLE_BASE;
+    fn bluetooth_connect_then_refresh() {
+        use windypill_core::panel::bluetooth::{BtDevice, BtKind, CONNECT, PAIRED_BASE};
+        let (mut p, mut v) = (bt_panels(), FakeView::new());
+        p.toggle(SysPanel::Bluetooth, &mut v);
+        p.input(PanelInput::Click(WidgetId(PAIRED_BASE)), &mut v);
+        assert_eq!(bt_strip(&p), vec!["Kết nối".to_owned(), "Quên thiết bị".to_owned()]);
+        p.input(PanelInput::Click(CONNECT), &mut v);
+        assert!(has_status(&p, "Đang kết nối…"));
+        assert!(bt_strip(&p).is_empty());
+        // Kết quả của bảng cũ (thế hệ khác) bị bỏ.
+        p.posted(stamp(bt::TAG_OP, p.gen.wrapping_sub(1) & 0xFFFF), Box::new(("h".to_owned(), true)), &mut v);
+        assert!(has_status(&p, "Đang kết nối…"));
+        // Kết quả đúng: hết bận, "Đã kết nối" ngay; đọc lại danh sách (không chạy thật vì live=false).
+        p.posted(p.tag(bt::TAG_OP), Box::new(("h".to_owned(), true)), &mut v);
+        assert!(!has_status(&p, "Đang"));
+        assert!(rows_of(&p).iter().any(|r| matches!(r, Row::Item { title, subtitle: Some(s), .. } if title == "Tai nghe" && s == "Đã kết nối")));
+        // Danh sách đọc lại về.
+        let fresh = vec![BtDevice { id: "h".into(), name: "Tai nghe".into(), kind: BtKind::Audio, connected: true }];
+        p.posted(p.tag(bt::TAG_PAIRED), Box::new(fresh), &mut v);
+        assert!(!rows_of(&p).iter().any(|r| matches!(r, Row::Item { title, .. } if title == "Bàn phím")));
+        // Việc nối panic ở luồng phụ: lỗi đỏ, hết bận.
+        p.input(PanelInput::Click(WidgetId(PAIRED_BASE)), &mut v);
+        p.input(PanelInput::Click(bt::DISCONNECT), &mut v);
+        assert!(has_status(&p, "Đang ngắt kết nối…"));
+        p.posted(p.tag(bt::TAG_OP), Box::new(WorkerPanicked), &mut v);
+        assert!(has_status(&p, "Không ngắt kết nối được"));
+        assert_eq!(bt_strip(&p), vec!["Ngắt kết nối".to_owned(), "Quên thiết bị".to_owned()]);
+    }
+
+    #[test]
+    fn bluetooth_forget_and_settings() {
+        use windypill_core::panel::bluetooth::{FORGET, OPEN_SETTINGS, PAIRED_BASE};
+        let (mut p, mut v) = (bt_panels(), FakeView::new());
+        p.toggle(SysPanel::Bluetooth, &mut v);
+        p.input(PanelInput::Click(WidgetId(PAIRED_BASE + 1)), &mut v);
+        assert_eq!(bt_strip(&p), vec!["Quên thiết bị".to_owned(), "Cài đặt Bluetooth".to_owned()]);
+        p.input(PanelInput::Click(FORGET), &mut v);
+        assert!(has_status(&p, "Đang quên thiết bị…"));
+        p.posted(p.tag(bt::TAG_OP), Box::new(("k".to_owned(), false)), &mut v);
+        assert!(has_status(&p, "Không quên được thiết bị"));
+        p.input(PanelInput::Click(FORGET), &mut v);
+        p.posted(p.tag(bt::TAG_OP), Box::new(("k".to_owned(), true)), &mut v);
+        assert!(!rows_of(&p).iter().any(|r| matches!(r, Row::Item { title, .. } if title == "Bàn phím")));
+        assert_eq!(p.open_kind(), Some(PanelKind::Bluetooth));
+
+        // "Cài đặt Bluetooth" trong dải: mở Settings, bảng đóng.
         OPENED.with(|o| o.borrow_mut().clear());
         let (mut p, mut v) = (bt_panels(), FakeView::new());
         p.toggle(SysPanel::Bluetooth, &mut v);
+        p.input(PanelInput::Click(WidgetId(PAIRED_BASE + 1)), &mut v);
         v.take();
-        p.input(PanelInput::Click(WidgetId(TOGGLE_BASE)), &mut v);
+        p.input(PanelInput::Click(OPEN_SETTINGS), &mut v);
         assert_eq!(v.take(), vec![Call::Close(PillState::Idle)]);
         assert_eq!(OPENED.with(|o| o.borrow().clone()), vec!["ms-settings:bluetooth"]);
     }
