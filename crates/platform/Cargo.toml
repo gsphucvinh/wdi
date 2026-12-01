@@ -15,6 +15,8 @@ windows = { workspace = true, features = [
   "Win32_System_Shutdown",
   # AUMID của tiến trình app đóng gói (windows_watch: danh tính app, mở cửa sổ mới).
   "Win32_Storage_Packaging_Appx",
+  # Tìm kiếm đa năng (Task 7b): OLE DB + ISearchManager của Windows Search; PIDL cho SHOpenFolderAndSelectItems.
+  "Win32_System_Search", "Win32_UI_Shell_Common",
 ] }
 windows-core.workspace = true
 
