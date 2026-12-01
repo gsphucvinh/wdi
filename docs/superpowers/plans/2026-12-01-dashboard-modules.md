@@ -1,200 +1,246 @@
-# WindyPill — Khung dashboard module (Giai đoạn 1b) Implementation Plan
+# WindyPill — Dashboard nhiều trang và trình chuyển app (Giai đoạn 1b) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Bấm thân viên thuốc hoặc Alt+Space mở dashboard trong island: ô tìm lọc ô + lệnh, lưới ô 5 module lõi (Wi-Fi, Bluetooth, Âm lượng, Pin, Đồng hồ), tuỳ biến ghim/bỏ ghim/dời bằng chuột phải, lưu bền trong registry.
+**Goal:** Bấm viên thuốc (hoặc Alt+Space) mở dashboard nhiều trang: trang 1 là ô tìm + dải icon các app đang mở (bấm để chuyển, rê để xem thumbnail sống), trang 2 là ô Điều khiển nhanh; footer chỉ icon (Cài đặt, khay, nguồn, Start); rê viên thuốc chỉ kéo dài với đồng hồ + icon hệ thống.
 
-**Architecture:** `windypill-core` thêm `module/` (kiểu module, registry thứ tự/mức, tìm kiếm bỏ dấu, 5 module lõi dựng ô + lệnh từ `SysSnapshot`) và `panel/dashboard.rs` (`DashboardModel: PanelModel`, `PanelKind::Dashboard`) cùng `panel/back.rs` (bọc bảng con thêm nút ←). `windypill-render` vẽ ba hàng mới (`Search`, `TileGrid`, `Result`) và phân biệt vùng hàng 1 khi bảng mở. `windypill-platform` thêm lưu/đọc registry module, `RegisterHotKey` Alt+Space, `wlan::current_ssid`, menu chuột phải ô. `apps/windypill` nối: click/hotkey → dashboard, đọc snapshot ở luồng phụ, chạy lệnh nhanh, mở bảng con từ ô.
+**Architecture:** `windypill-core` thêm `module/` (registry ô, tìm kiếm bỏ dấu, 5 module lõi), `app_list.rs` (danh sách app thuần: gom cửa sổ, thứ tự cố định, MRU, quyết định khi bấm) và `panel/dashboard.rs` (`DashboardModel`, trang, màn phụ) cùng các hàng mới. `windypill-platform` thêm theo dõi cửa sổ (`RegisterShellHookWindow` + liệt kê kiểu Alt+Tab), thao tác cửa sổ (đưa lên trước, thu nhỏ, đóng, mở mới), hotkey, lưu cài đặt, menu, lệnh nguồn. `windypill-render` vẽ hàng mới, lật trang, vùng `PanelHead`, viên thuốc mở rộng không còn hàng khay, và dải thumbnail DWM. `apps/windypill` nối tất cả.
 
-**Tech Stack:** Rust stable MSVC, `windows` 0.62, Direct2D/DirectWrite/DirectComposition.
+**Tech Stack:** Rust stable MSVC, `windows` 0.62 (Win32 + DWM), Direct2D/DirectWrite/DirectComposition.
 
-**Spec:** `docs/superpowers/specs/2026-12-01-dashboard-modules-design.md` (đọc trọn). Nền 1a: `docs/superpowers/specs/2026-12-01-system-panels-design.md`.
+**Spec:** `docs/superpowers/specs/2026-12-01-dashboard-modules-design.md` (đọc trọn). Mockup: `.superpowers/brainstorm/layout-v2.html`.
 
 ## Global Constraints
 
-- Mọi ràng buộc 1a vẫn áp dụng: `.superpowers/sdd/2026-12-01-system-panels/global-constraints.md` (lúc nghỉ 0 timer, CPU < 0,1%, RAM ≤ `explorer.exe`, vòng lặp chính không chặn, việc chặn ở luồng phụ rồi `PostMessage`, `windypill-core` không phụ thuộc crate `windows`).
-- Dashboard đóng: không timer, không watcher, không luồng phụ. Alt+Space đăng ký một lần lúc khởi động (thử lại khi mở dashboard nếu lần trước thất bại).
-- Dashboard dùng khung bảng: rộng 380 DIP (`PANEL_WIDTH_DIP`), cao theo nội dung, tối đa 360 DIP (`PANEL_MAX_DIP`), dài hơn thì cuộn; hàng 1 (đồng hồ + icon hệ thống) giữ nguyên.
-- Lưới: 4 cột, ô cao 72 DIP, rộng = (380 − 2 × `PANEL_SIDE_PAD_DIP` − 3 × 8) / 4, khe 8 DIP, bo góc 10 DIP, nền trắng 8%, hover trắng 14%; tên 13 DIP; dòng phụ 11 DIP trắng 62%.
-- Ô tìm cao 36 DIP, chữ gợi ý `Tìm ô hoặc lệnh…`; hàng kết quả cao 36 DIP (`ROW_DIP`); không có kết quả: hàng `Không tìm thấy`.
-- Chuột rời island đóng sau 800 ms như bảng; không đóng khi ô tìm có chữ hoặc lệnh nhanh đang chạy.
-- Lưu bền: `HKCU\Software\WindyPill\Modules`, mỗi module một DWORD (0 Off, 1 Ẩn, 2 Ghim), thứ tự ô trong `Order` (REG_SZ, id cách nhau dấu phẩy). Id module: `wifi`, `bluetooth`, `volume`, `battery`, `clock`; thứ tự mặc định đúng như vậy.
-- Cả 5 module 1b thuộc nhóm Lõi: chỉ Ẩn / Ghim (giá trị 0 đọc thành Ghim).
-- Chữ hiển thị đúng như spec (bảng "Ô trong 1b", danh sách lệnh, menu `Bỏ ghim` · `Dời sang trái` · `Dời sang phải`, lỗi `Alt+Space đang bị app khác dùng`).
-- Mỗi quyết định người build tự đưa ra: ghi một dòng `Ruling:` trong `.superpowers/sdd/2026-12-01-dashboard-modules/progress.md`.
-- Shell: PowerShell (Git Bash lỗi fork). Không thoát WindyPill bằng `Stop-Process` (dùng event `Local\WindyPill.Quit`); không `cargo clean`; kiểm cảnh báo bằng `cargo check --release --all-targets`.
-- Callback hệ thống bọc `worker::guard_callback`; không `f32::clamp` với cận tính ra (dùng `max().min()`).
+- Mọi ràng buộc 1a vẫn áp dụng (`.superpowers/sdd/2026-12-01-system-panels/global-constraints.md`): lúc nghỉ 0 timer, CPU < 0,1%, RAM ≤ `explorer.exe`, vòng lặp chính không chặn, việc chặn ở luồng phụ rồi `PostMessage`, `windypill-core` không phụ thuộc crate `windows`, mọi callback trong `worker::guard_callback`, không `f32::clamp` với cận tính ra.
+- Shell hook (`RegisterShellHookWindow`) được chạy cả lúc nghỉ (chỉ có sự kiện khi cửa sổ đổi). Timer chỉ khi dashboard mở (rê icon 400 ms, đếm ngược lỗi). Thumbnail DWM chỉ đăng ký khi dải thumbnail đang hiện.
+- Rê viên thuốc 300 ms → mở rộng (đồng hồ + icon hệ thống, **không còn hàng khay**). Chỉ **bấm** (hoặc Alt+Space) mới mở dashboard.
+- Dashboard: rộng 540 DIP, nổi đè (overlay), cao tối đa 60% vùng làm việc của màn hình chứa island; hàng 1 giữ nguyên; vùng trang; footer cao 30 DIP.
+- Trang cố định: (1) App, (2) Điều khiển nhanh. Lăn chuột trên vùng trang: một nấc một trang, không vòng; cột chấm mép phải (chấm hiện tại dài, `#0A84FF`), bấm chấm nhảy trang. Hiệu ứng đổi trang ≤ 200 ms. Mở dashboard luôn ở trang 1.
+- Trang 1: ô tìm 36 DIP gợi ý `Tìm app, ô hoặc lệnh…`; icon app 44 DIP + tên 11 DIP; tối đa 2 hàng; tràn thì ô cuối `⋯ +N` mở danh sách. Số đếm khi nhiều cửa sổ; gạch xanh dưới app foreground; chấm cam khi app nháy.
+- Thumbnail: rê icon 400 ms; rộng 160 DIP giữ tỉ lệ; tối đa 3 mỗi hàng, 2 hàng, hơn nữa hàng cuối là danh sách tiêu đề; cửa sổ thu nhỏ hiện icon + `Đã thu nhỏ`; rê thumbnail hiện `×`.
+- Trang 2: lưới 5 cột, ô cao 72 DIP, khe 8, bo 10, nền trắng 8%, hover 14%; chữ đúng bảng "Trang 2" của spec.
+- Footer chỉ icon (rê hiện tên): trái ⚙ · ⌃ · ⏻, phải ⊞. Bật/tắt trong bảng Tuỳ chỉnh nhanh, lưu `HKCU\Software\WindyPill\Footer` (DWORD, mặc định 1).
+- Lưu module: `HKCU\Software\WindyPill\Modules` (DWORD mỗi module: 0 Off, 1 Ẩn, 2 Ghim; `Order` REG_SZ, id cách dấu phẩy). Id: `wifi`, `bluetooth`, `volume`, `battery`, `clock` (thứ tự mặc định). Lõi: giá trị 0 đọc thành Ghim.
+- Chữ hiển thị đúng như spec (menu ô `Bỏ ghim` · `Dời sang trái` · `Dời sang phải`; menu app `Mở cửa sổ mới` · `Đóng tất cả cửa sổ`; menu nguồn `Khoá` · `Ngủ` · `Đăng xuất` · `Khởi động lại` · `Tắt máy`; lỗi `Alt+Space đang bị app khác dùng`, `Không thực hiện được`, `Không tìm thấy`, `Đang thực hiện…`).
+- Không UIAccess, không ký số. Không đụng `BluetoothSetServiceState`.
+- Mỗi quyết định người build tự đưa ra: một dòng `Ruling:` trong `.superpowers/sdd/2026-12-01-dashboard-modules/progress.md`.
+- Shell: PowerShell (Git Bash lỗi fork). Không thoát WindyPill bằng `Stop-Process` (event `Local\WindyPill.Quit`); không `cargo clean`; kiểm cảnh báo bằng `cargo check --release --all-targets`.
 - Chỗ spec không trả lời mà câu trả lời đổi thứ được build: dừng và hỏi Bill.
 
 ## Review Focus
 
-1. **Gõ tiếng Việt có dấu với EVKey Telex vào ô tìm** ("âm lượng" gõ thành chuỗi phím Telex có Backspace tiêm). Người dùng kỳ vọng thấy đúng chữ có dấu và kết quả khớp. → Ô tìm dùng `TextField` + text capture của 1a; test Task 3 `search_field_takes_telex_backspace`.
-2. **Alt+Space khi ô tìm đang nhận phím** (hook bàn phím đang bắt phím). Kỳ vọng: đóng dashboard, không gõ ký tự cách vào ô. → Hook text capture đã để tổ hợp có Alt đi qua (`keyhook.rs:371`), nên `WM_HOTKEY` vẫn tới; người build kiểm lại đoạn đó và ghi `Ruling:`; Bill thử tay (Task 7).
-3. **Snapshot về sau khi dashboard đã đóng hoặc đã mở lại** (luồng phụ chậm). Kỳ vọng: không vẽ đè dữ liệu cũ. → Tag đóng dấu thế hệ `Panels::tag` (panels.rs:344); test Task 6 `stale_fill_is_dropped`.
-4. **Giá trị registry hỏng** (`Order` có id lạ, trùng id, chuỗi rỗng, DWORD ngoài 0..=2). Kỳ vọng: vẫn mở được, về mặc định phần hỏng. → Test Task 1 `from_store_*`.
-5. **Danh sách kết quả ngắn lại khi đang chọn hàng cuối** (gõ thêm chữ). Kỳ vọng: chọn về hàng đầu, Enter không chạy lệnh đã biến mất. → Test Task 3 `selection_resets_when_results_change`.
+1. **Cửa sổ không lên trước khi bấm icon** (khoá foreground của Windows, island là `WS_EX_NOACTIVATE`). Kỳ vọng: luôn lên, kể cả khi app đích bị thu nhỏ hay đang treo nhẹ. → Spike Task 1 chốt cách; Task 7 `activate_window` dùng đúng cách đó; thử tay Task 10.
+2. **Cửa sổ "ma" lọt vào danh sách** (cửa sổ UWP bị cloak, cửa sổ ẩn của app khay, `ApplicationFrameHost`, cửa sổ con có owner, cửa sổ ở desktop ảo khác). Kỳ vọng: đúng như Alt+Tab. → `is_switchable` Task 7 có test với cờ giả; thử tay Task 10.
+3. **Thứ tự app nhảy** khi cửa sổ đầu tiên của app đóng, đổi tiêu đề, hay app mở cửa sổ mới. Kỳ vọng: app giữ chỗ. → Test Task 3 `order_kept_when_first_window_closes`, `rename_keeps_order`.
+4. **Thumbnail sai chỗ hoặc còn sót** khi dashboard đổi trang, đổi chiều cao có hiệu ứng, đóng, hoặc cửa sổ đích đóng giữa chừng. Kỳ vọng: không có ảnh trôi ngoài dashboard. → Task 8 huỷ mọi thumbnail ở mọi đường đóng/đổi trang/đổi app; test `Island` không cần màn hình qua `thumb_layout` thuần ở Task 4.
+5. **Snapshot hoặc kết quả lệnh về muộn** sau khi dashboard đóng/mở lại. Kỳ vọng: bỏ. → Tag đóng dấu thế hệ (`Panels::tag`, `panels.rs:344`); test Task 9 `stale_fill_is_dropped`.
 
 ---
 
-### Task 1: Kiểu module và registry thứ tự/mức
+### Task 1: Spike — đưa cửa sổ lên trước và thumbnail DWM từ cửa sổ kiểu island
 
 **Files:**
-- Create: `crates/core/src/module/mod.rs`, `crates/core/src/module/registry.rs`
-- Modify: `crates/core/src/lib.rs` (thêm `pub mod module;`)
-- Test: `crates/core/tests/module_registry.rs`
+- Create: `crates/platform/examples/switch_spike.rs`; báo cáo `.superpowers/sdd/2026-12-01-dashboard-modules/spike-report.md`
+
+Spike, không test, không vào sản phẩm. Cửa sổ thử dùng đúng kiểu island: `WS_POPUP`, `WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP`, nền vẽ bằng DirectComposition như `crates/render/examples/island_demo.rs`.
+
+- [ ] **Step 1:** Liệt kê cửa sổ kiểu Alt+Tab (in ra console), vẽ một hàng ô chữ tên app trên cửa sổ thử.
+- [ ] **Step 2:** Bấm ô → thử lần lượt (mỗi cách một phím số chọn trước): (a) `SetForegroundWindow`; (b) `AllowSetForegroundWindow(ASFW_ANY)` + `SetForegroundWindow`; (c) tiêm `VK_MENU` xuống/lên bằng `SendInput` rồi `SetForegroundWindow`; (d) `SwitchToThisWindow`. Cửa sổ thu nhỏ: `ShowWindow(SW_RESTORE)` trước. Log `GetForegroundWindow() == đích` sau 100 ms.
+- [ ] **Step 3:** Rê ô 400 ms → `DwmRegisterThumbnail(dest=cửa sổ thử, src)`, `DwmUpdateThumbnailProperties` với `rcDestination` dưới hàng ô, `fVisible`, `opacity 255`; rời → `DwmUnregisterThumbnail`. Ghi lại: thumbnail có hiện trên nền DirectComposition không, có nằm trên hay dưới nội dung DComp, cửa sổ thu nhỏ hiện gì.
+- [ ] **Step 4:** Build `cargo build -p windypill-platform --example switch_spike`, mở cho Bill bằng `& explorer.exe <exe>`; Bill thử với Chrome, VS Code, Explorer, một app UWP (Settings), một app đang thu nhỏ, và khi foreground đang là app khác.
+- [ ] **Step 5:** Ghi `spike-report.md`: cách nào chạy ổn (chọn một), thumbnail chạy hay không. **Không có cách nào ổn, hoặc thumbnail không hiện trên cửa sổ DComp → dừng, báo Bill** (spec "Để lại cho người build").
+- [ ] **Step 6: Commit** `chore: switch and thumbnail spike`
+
+### Task 2: Module, registry ô, snapshot và tìm kiếm
+
+**Files:**
+- Create: `crates/core/src/module/mod.rs`, `crates/core/src/module/registry.rs`, `crates/core/src/module/core_modules.rs`, `crates/core/src/module/search.rs`
+- Modify: `crates/core/src/lib.rs` (`pub mod module;`)
+- Test: `crates/core/tests/module_registry.rs`, `crates/core/tests/module_search.rs`
 
 **Interfaces:**
+- Consumes: `PowerMode` (`panel/mod.rs:76`); glyph `wifi_svg`, `bluetooth_svg`, `volume_svg`, `battery_svg` (`glyphs.rs`).
 - Produces (`windypill_core::module`):
-  - `pub struct ModuleId(pub &'static str);` (Copy, Eq, Hash, Debug) với hằng `WIFI`, `BLUETOOTH`, `VOLUME`, `BATTERY`, `CLOCK` và `pub const CORE: [ModuleId; 5]` theo thứ tự mặc định.
-  - `pub enum ModuleLevel { Off, Hidden, Pinned }` với `fn to_dword(self) -> u32` (0/1/2) và `fn from_dword(v: u32) -> Option<Self>`.
-  - `pub enum Group { Core, Optional }`; `pub fn group(id: ModuleId) -> Group` (cả 5 là `Core`).
-  - `pub struct ModuleLayout` (Clone, PartialEq, Debug): `pub fn default_core() -> Self`; `pub fn from_store(values: &[(String, u32)], order: Option<&str>, known: &[ModuleId]) -> Self`; `pub fn to_store(&self) -> (Vec<(String, u32)>, String)`; `pub fn pinned(&self) -> Vec<ModuleId>`; `pub fn hidden(&self) -> Vec<ModuleId>`; `pub fn level(&self, id: ModuleId) -> ModuleLevel`; `pub fn pin(&mut self, id: ModuleId)` (về cuối danh sách ghim); `pub fn unpin(&mut self, id: ModuleId)`; `pub fn move_left(&mut self, id: ModuleId) -> bool`; `pub fn move_right(&mut self, id: ModuleId) -> bool`; `pub fn can_move(&self, id: ModuleId) -> (bool, bool)` (trái, phải, chỉ trong các ô đang ghim).
+  - `pub struct ModuleId(pub &'static str)` (Copy, Eq, Hash, Debug); hằng `WIFI`, `BLUETOOTH`, `VOLUME`, `BATTERY`, `CLOCK`; `pub const CORE: [ModuleId; 5]`.
+  - `pub enum ModuleLevel { Off, Hidden, Pinned }` (`to_dword`/`from_dword`).
+  - `pub struct ModuleLayout`: `default_core()`, `from_store(values: &[(String, u32)], order: Option<&str>, known: &[ModuleId])`, `to_store() -> (Vec<(String, u32)>, String)`, `pinned()`, `hidden()`, `level(id)`, `pin(id)` (về cuối), `unpin(id)`, `move_left(id) -> bool`, `move_right(id) -> bool`, `can_move(id) -> (bool, bool)`.
+  - `pub struct SysSnapshot { wifi_radio: Option<bool>, ssid: Option<String>, bt_present: bool, bt_radio: Option<bool>, bt_device: Option<String>, volume: Option<(u8, bool)>, battery: Option<(u8, bool)>, power_mode: Option<PowerMode>, date: (u8, u8, u8) }` (pub fields, Clone, Default; `date` = (thứ 0=CN..6, ngày, tháng)); `pub struct SnapshotFill` cùng các trường `Option` trừ `bt_present`, `battery`, `date`; `SysSnapshot::apply(&mut self, f: SnapshotFill)`.
+  - `pub struct TileSpec { module: ModuleId, icon: String, title: String, subtitle: String }`.
+  - `pub enum Cmd { Open(ModuleId), WifiRadio(bool), BtRadio(bool), Mute(bool), Power(PowerMode) }`; `pub struct CommandSpec { cmd: Cmd, title: String, module_title: &'static str }`.
+  - `pub fn title(id) -> &'static str`; `pub fn tile(id, s: &SysSnapshot) -> Option<TileSpec>`; `pub fn commands(id, s: &SysSnapshot) -> Vec<CommandSpec>`.
+  - `pub fn fold(s: &str) -> String`; `pub fn rank(query_folded: &str, title: &str, secondary: &str) -> Option<u8>` (0 đầu tên, 1 chứa trong tên, 2 chứa trong phụ; `None` không khớp).
 
-- [ ] **Step 1: Viết test thất bại** trong `crates/core/tests/module_registry.rs`:
-  - `default_pins_core_in_order`: `pinned() == CORE`, `hidden()` rỗng.
-  - `unpin_then_pin_goes_last`: bỏ ghim `VOLUME` → `pinned() == [WIFI, BLUETOOTH, BATTERY, CLOCK]`, `hidden() == [VOLUME]`; ghim lại → `[WIFI, BLUETOOTH, BATTERY, CLOCK, VOLUME]`.
-  - `move_left_right_edges`: `move_left(WIFI) == false`, `move_right(CLOCK) == false`, `move_right(WIFI)` → `[BLUETOOTH, WIFI, …]`; `can_move(WIFI) == (false, true)`.
-  - `store_roundtrip`: `to_store()` rồi `from_store` ra lại bằng nhau; `to_store().1 == "wifi,bluetooth,volume,battery,clock"`.
-  - `from_store_unknown_and_duplicate_ids`: `order = "clock,zzz,clock,wifi"` → ghim `[CLOCK, WIFI, BLUETOOTH, VOLUME, BATTERY]` (id lạ và trùng bỏ, id thiếu thêm cuối theo `CORE`).
-  - `from_store_bad_dword_and_off_for_core`: `("volume", 7)` → Ghim; `("battery", 0)` → Ghim (Lõi không có Off); `("wifi", 1)` → Ẩn.
-  - `from_store_empty_order`: `Some("")` và `None` → `default_core()` cho thứ tự.
-- [ ] **Step 2: Chạy** `cargo test -p windypill-core --test module_registry` — Expected: FAIL (module chưa có).
-- [ ] **Step 3: Cài** các kiểu ở `module/mod.rs`, `ModuleLayout` ở `module/registry.rs`. Lưu nội bộ là `Vec<(ModuleId, ModuleLevel)>` theo thứ tự; `from_store` khớp id theo `known`, giá trị không đọc được → Ghim.
-- [ ] **Step 4: Chạy** lại — Expected: PASS; `cargo test -p windypill-core` vẫn PASS.
-- [ ] **Step 5: Commit** `feat(core): module ids, levels and dashboard layout registry`
+- [ ] **Step 1: Viết test thất bại** `module_registry.rs`: `default_pins_core_in_order`; `unpin_then_pin_goes_last` (bỏ ghim `VOLUME` → `[WIFI, BLUETOOTH, BATTERY, CLOCK]`, ghim lại → `VOLUME` cuối); `move_left_right_edges` (`can_move(WIFI) == (false, true)`); `store_roundtrip` (`to_store().1 == "wifi,bluetooth,volume,battery,clock"`); `from_store_unknown_and_duplicate_ids` (`"clock,zzz,clock,wifi"` → `[CLOCK, WIFI, BLUETOOTH, VOLUME, BATTERY]`); `from_store_bad_dword_and_off_for_core` (`("volume",7)` → Ghim, `("battery",0)` → Ghim, `("wifi",1)` → Ẩn); `from_store_empty_order`.
+- [ ] **Step 2: Viết test thất bại** `module_search.rs`: `fold_strips_diacritics` (`"Âm lượng"`→`"amluong"`, `"Wi-Fi"`→`"wifi"`, `"Đồng hồ"`→`"dongho"`); `tile_subtitles` (Wi-Fi: ssid → tên, radio tắt → `Tắt`, radio bật không ssid → `Chưa kết nối`, radio `None` → `…`; Âm lượng `65%` / `Tắt tiếng`; Pin `82% · Đang sạc` / `82%`; Đồng hồ `(2,1,12)` → `Thứ Ba, 1/12`, `(0,7,12)` → `Chủ nhật, 7/12`; Bluetooth thiết bị / `Bật` / `Tắt`); `tiles_absent_without_hardware`; `commands_follow_state` (chỉ lệnh đúng trạng thái; mỗi module có `Mở <tên>`; pin không có chế độ đang dùng); `rank_prefix_contains_secondary` (`rank(fold("mo wi"), "Mở Wi-Fi", "Wi-Fi") == Some(0)`, `rank(fold("wifi"), "Tắt Wi-Fi", "Wi-Fi") == Some(1)`, `rank(fold("am luong"), "Tắt tiếng", "Âm lượng") == Some(2)`, không khớp → `None`).
+- [ ] **Step 3: Chạy** `cargo test -p windypill-core --test module_registry --test module_search` — Expected: FAIL.
+- [ ] **Step 4: Cài.** Bảng bỏ dấu viết tay (nguyên âm tiếng Việt, `đ`→`d`), không thêm crate.
+- [ ] **Step 5: Chạy** — Expected: PASS.
+- [ ] **Step 6: Commit** `feat(core): module registry, core tiles, commands and search folding`
 
-### Task 2: Snapshot, 5 module lõi và tìm kiếm
+### Task 3: Danh sách app thuần
 
 **Files:**
-- Create: `crates/core/src/module/core_modules.rs`, `crates/core/src/module/search.rs`
-- Test: `crates/core/tests/module_search.rs`
+- Create: `crates/core/src/app_list.rs`
+- Modify: `crates/core/src/lib.rs`
+- Test: `crates/core/tests/app_list.rs`
 
 **Interfaces:**
-- Consumes: Task 1 (`ModuleId`, `CORE`); `PowerMode` (`panel/mod.rs:76`); glyph `wifi_svg`, `bluetooth_svg`, `volume_svg`, `battery_svg` (`glyphs.rs`).
-- Produces:
-  - `pub struct SysSnapshot { pub wifi_radio: Option<bool>, pub ssid: Option<String>, pub bt_present: bool, pub bt_radio: Option<bool>, pub bt_device: Option<String>, pub volume: Option<(u8, bool)>, pub battery: Option<(u8, bool)>, pub power_mode: Option<PowerMode>, pub date: (u8, u8, u8) }` (Clone, Default, Debug; `date` = (thứ 0=CN..6, ngày, tháng); `None` = chưa đọc xong).
-  - `pub struct TileSpec { pub module: ModuleId, pub icon: String, pub title: String, pub subtitle: String }`.
-  - `pub enum Cmd { Open(ModuleId), WifiRadio(bool), BtRadio(bool), Mute(bool), Power(PowerMode) }` (Clone, Copy, PartialEq, Debug).
-  - `pub struct CommandSpec { pub cmd: Cmd, pub title: String, pub module_title: &'static str }`.
-  - `pub fn tile(id: ModuleId, s: &SysSnapshot) -> Option<TileSpec>`; `pub fn commands(id: ModuleId, s: &SysSnapshot) -> Vec<CommandSpec>`; `pub fn title(id: ModuleId) -> &'static str` (`Wi-Fi`, `Bluetooth`, `Âm lượng`, `Pin`, `Đồng hồ`).
-  - `pub fn fold(s: &str) -> String` (thường hoá, bỏ dấu tiếng Việt kể cả `đ`→`d`, bỏ `-` và khoảng trắng); `pub fn search(query: &str, cmds: &[CommandSpec]) -> Vec<CommandSpec>`.
+- Produces (`windypill_core::app_list`):
+  - `pub type Wid = isize` (HWND dạng số).
+  - `pub struct WinInfo { pub wid: Wid, pub app_key: String, pub app_name: String, pub title: String }`.
+  - `pub enum WinEvent { Seed(Vec<WinInfo>) /* theo z-order, trên cùng trước */, Created(WinInfo), Destroyed(Wid), Renamed(Wid, String), Activated(Option<Wid>), Flash(Wid), Minimized(Wid, bool) }`.
+  - `pub struct AppEntry { pub app_key: String, pub app_name: String, pub windows: Vec<WinView>, pub active: bool, pub flashing: bool }`, `pub struct WinView { pub wid: Wid, pub title: String, pub minimized: bool }` (`windows` theo MRU, gần nhất trước).
+  - `pub struct AppList`: `new()`, `apply(&mut self, e: WinEvent)`, `apps(&self) -> Vec<AppEntry>` (thứ tự cố định), `click(&self, app_key: &str) -> Option<SwitchCmd>`, `windows(&self) -> Vec<(Wid, String /*title*/, String /*app_name*/)>` (cho tìm kiếm).
+  - `pub enum SwitchCmd { Activate(Wid), Minimize(Wid) }`.
 
-- [ ] **Step 1: Viết test thất bại** `crates/core/tests/module_search.rs`:
-  - `fold_strips_diacritics`: `fold("Âm lượng") == "amluong"`, `fold("Wi-Fi") == "wifi"`, `fold("Đồng hồ") == "dongho"`.
-  - `tile_subtitles`: Wi-Fi `ssid=Some("NhaBill")` → `"NhaBill"`; `wifi_radio=Some(false)` → `"Tắt"`; radio bật, ssid `None` sau khi đọc xong (`wifi_radio=Some(true)`) → `"Chưa kết nối"`; `wifi_radio=None` → `"…"`. Âm lượng `(65,false)` → `"65%"`, `(65,true)` → `"Tắt tiếng"`. Pin `(82,true)` → `"82% · Đang sạc"`, `(82,false)` → `"82%"`. Đồng hồ `date=(2,1,12)` → `"Thứ Ba, 1/12"`, `(0,7,12)` → `"Chủ nhật, 7/12"`. Bluetooth: `bt_device=Some("AW-V80")` → tên; radio bật không thiết bị → `"Bật"`; tắt → `"Tắt"`.
-  - `tiles_absent_without_hardware`: `bt_present=false` → `tile(BLUETOOTH) == None`; `battery=None` → `tile(BATTERY) == None`.
-  - `commands_follow_state`: Wi-Fi radio bật → có `Tắt Wi-Fi`, không có `Bật Wi-Fi`; radio `None` → không có lệnh bật/tắt; mỗi module có `Mở <tên>`; Âm lượng không tắt tiếng → `Tắt tiếng`; Pin có `Chế độ pin: Tiết kiệm`, `Chế độ pin: Cân bằng`, `Chế độ pin: Hiệu năng cao` trừ chế độ đang dùng; `battery=None` → không có lệnh pin.
-  - `search_ranks_prefix_first`: với danh sách `["Tắt Wi-Fi", "Mở Wi-Fi"]`, query `"mo wi"` → chỉ `"Mở Wi-Fi"`; query `"tat"` → `"Tắt Wi-Fi"` đứng đầu; query `"wifi"` → cả hai, giữ thứ tự gốc (cùng hạng "chứa giữa").
-  - `search_matches_module_title`: query `"am luong"` khớp `Tắt tiếng` (khớp theo `module_title`), xếp sau lệnh khớp theo tên.
-  - `search_empty_query_returns_empty`, `search_no_match_returns_empty`.
-- [ ] **Step 2: Chạy** `cargo test -p windypill-core --test module_search` — Expected: FAIL.
-- [ ] **Step 3: Cài.** Hạng: 0 = `fold(title)` bắt đầu bằng `fold(query)`; 1 = `fold(title)` chứa; 2 = `fold(module_title)` chứa; không khớp thì bỏ; sắp xếp ổn định theo hạng. Bảng bỏ dấu viết tay cho nguyên âm tiếng Việt (không thêm crate).
+Quy tắc (spec "Trang 1"): thứ tự app theo cửa sổ cũ nhất còn sống (số thứ tự mở tăng dần; `Seed` gán theo z-order ngược, dưới cùng = cũ nhất); `Activated` cập nhật MRU và `active`, xoá `flashing` của app đó; `click`: một cửa sổ và app đang active → `Minimize`, còn lại → `Activate(cửa sổ MRU đầu)`.
+
+- [ ] **Step 1: Viết test thất bại**: `seed_orders_bottom_of_zorder_first`; `groups_by_app_key_with_count`; `created_goes_last`; `order_kept_when_first_window_closes` (app A có w1, w2; app B mở sau; đóng w1 → A vẫn đứng trước B); `app_disappears_when_last_window_closes`; `rename_keeps_order`; `activated_sets_active_and_mru`; `flash_sets_until_activated`; `click_single_inactive_activates`; `click_single_active_minimizes`; `click_multi_activates_mru`; `unknown_wid_events_ignored`.
+- [ ] **Step 2: Chạy** `cargo test -p windypill-core --test app_list` — Expected: FAIL.
+- [ ] **Step 3: Cài** `AppList` (một `Vec` cửa sổ có số thứ tự mở + MRU tick; gom khi gọi `apps()`).
 - [ ] **Step 4: Chạy** — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(core): core module tiles, commands and diacritic-insensitive search`
+- [ ] **Step 5: Commit** `feat(core): app list with stable order, MRU and click decision`
 
-### Task 3: Hàng mới, bố cục lưới và `DashboardModel`
+### Task 4: Hàng mới, bố cục trang và thumbnail
 
 **Files:**
-- Modify: `crates/core/src/panel/widgets.rs:22-51` (thêm `Row::Search`, `Row::TileGrid`, `Row::Result`, cập nhật `Debug`), `crates/core/src/panel/layout.rs` (chiều cao + hit-test ba hàng mới), `crates/core/src/panel/mod.rs` (`PanelKind::Dashboard`; `EditKey::Up`, `EditKey::Down`; `PanelInput::Secondary(WidgetId)`, `PanelInput::TileMenuPick(TileCmd)`; `Action::OpenPanel(PanelKind)`, `Action::OpenDashboard`, `Action::TileMenu { module: ModuleId, left: bool, right: bool }`, `Action::SaveModules(ModuleLayout)`, `Action::Quick(Cmd)`; nhánh `Debug` tương ứng)
-- Create: `crates/core/src/panel/dashboard.rs`, `crates/core/src/panel/back.rs`
-- Test: `crates/core/tests/panel_dashboard.rs`, thêm vào `crates/core/tests/panel_layout.rs`
+- Modify: `crates/core/src/panel/widgets.rs:22-51` (thêm `Row::Search`, `Row::AppStrip`, `Row::TileGrid`, `Row::Result`, `Row::TrayGrid`, `Row::Footer`; `Debug`), `crates/core/src/panel/layout.rs` (chiều cao, hit-test), `crates/core/src/geometry.rs` (`PILL_EXPANDED_DIP` thành một hàng; `DASHBOARD_WIDTH_DIP`; `Hit::PanelHead`; thêm `PillState::Dashboard` hoặc dùng `PillState::Panel(PanelKind::Dashboard)` — chọn cái ít đụng hơn, ghi `Ruling:`)
+- Create: `crates/core/src/panel/thumbs.rs`
+- Test: `crates/core/tests/panel_layout.rs`, `crates/core/tests/geometry.rs`, `crates/core/tests/thumbs.rs`
 
 **Interfaces:**
-- Consumes: Task 1, Task 2; `TextField` (`panel/text_field.rs`); `Notice`, `Deadline` (`panel/notice.rs`).
 - Produces:
-  - `Row::Search { id: WidgetId, placeholder: String, display: String, cursor: usize, focused: bool }` (cao 36 DIP).
-  - `Row::TileGrid { tiles: Vec<Tile>, plus: Option<WidgetId> }`, `pub struct Tile { pub id: WidgetId, pub icon: String, pub title: String, pub subtitle: String }`; cao = n_hàng × 72 + (n_hàng − 1) × 8 DIP; mỗi ô (và ô `+`) là một vùng hit riêng; `PanelLayout::rect_of(id)` trả rect ô.
-  - `Row::Result { id: WidgetId, title: String, module: String, selected: bool }` (cao 36 DIP).
-  - `pub enum TileCmd { Unpin, MoveLeft, MoveRight }`.
-  - `pub const TAG_FILL: u32`, `pub const TAG_QUICK: u32` (trong `panel/dashboard.rs`, giá trị chưa dùng ở `panels.rs`/`main.rs`; grep `TAG_` trước khi chọn).
-  - `pub struct SnapshotFill { … }` = các trường `Option` của `SysSnapshot` đọc ở luồng phụ; `DashboardModel::posted(TAG_FILL, Box<SnapshotFill>)` gộp vào snapshot rồi dựng lại hàng.
-  - `DashboardModel::new(snapshot: SysSnapshot, layout: ModuleLayout, focus_search: bool, hotkey_failed: bool) -> Self`.
-  - `pub struct WithBack { … }`: `WithBack::new(inner: Box<dyn PanelModel>) -> Self`, cài `PanelModel` bằng cách chèn `Row::Link { id: BACK_ID, icon: back_svg(), title: "Dashboard" }` lên đầu và trả `Action::OpenDashboard` khi `Click(BACK_ID)`; mọi phương thức khác chuyển cho `inner`. `pub const BACK_ID: WidgetId = WidgetId(0xFFFF_FF00)`. `back_svg()` thêm vào `glyphs.rs` (mũi tên trái, cùng nét với `settings_svg`).
+  - `Row::Search { id: WidgetId, placeholder: String, display: String, cursor: usize, focused: bool }` (36 DIP).
+  - `Row::AppStrip { apps: Vec<AppCell>, more: Option<(WidgetId, usize)> }`, `pub struct AppCell { pub id: WidgetId, pub icon: u64 /*khoá icon, render tra ảnh*/, pub name: String, pub count: usize, pub active: bool, pub flashing: bool }`; ô 62 × 64 DIP, khe 8; tối đa 2 hàng (`AppStrip` nhận đúng số ô đã cắt; hàm `pub fn app_capacity(width_dip: f32) -> usize` = số ô 2 hàng).
+  - `Row::TileGrid { tiles: Vec<Tile>, plus: Option<WidgetId> }`, `pub struct Tile { id, icon: String, title, subtitle }`; 5 cột, ô 72 DIP, khe 8.
+  - `Row::Result { id, icon: Option<u64>, title, secondary: String, selected: bool }` (36 DIP).
+  - `Row::TrayGrid` (không trường: render vẽ icon khay hiện có, hit trả `Hit::TrayIcon(id)` như hàng khay cũ).
+  - `Row::Footer { left: Vec<(WidgetId, String /*svg*/, &'static str /*tên*/)>, right: Vec<…> }` (30 DIP).
+  - `PanelLayout` biết vùng trang (mọi hàng trừ `Footer`) để render lật trang và app phân biệt con lăn: `pub fn page_area(&self) -> Rect`.
+  - `pub const DASHBOARD_WIDTH_DIP: f32 = 540.0;` `pub fn dashboard_max_height_px(work_area_h: i32) -> i32` (60%).
+  - `thumbs.rs`: `pub fn thumb_layout(sizes: &[(i32, i32)], origin: (i32, i32), scale: f32) -> ThumbLayout` → `ThumbLayout { pub rects: Vec<Rect> /*thumbnail*/, pub list_from: Option<usize> /*từ chỉ số này là hàng tiêu đề*/, pub height: i32 }`; 160 DIP rộng giữ tỉ lệ (tối đa cao 100 DIP), 3 mỗi hàng, 2 hàng, khe 8.
 
-Hành vi `DashboardModel` (spec mục Hành vi):
-- Rỗng query: hàng = `[Status lỗi hotkey nếu đang đếm ngược] + Search + TileGrid(pinned có tile) (+ plus khi hidden() không rỗng)`.
-- Có query: `Search` + `Result` theo `search(query, tất cả lệnh của module không Off)`, hàng đầu `selected`; không kết quả → `Status { text: "Không tìm thấy", tone: Normal }`.
-- Màn "+": `Header { title: "Thêm vào dashboard" }` + một `Item` mỗi module ẩn; bấm → `pin`, `SaveModules`, về lưới.
-- `Click(ô)` → `Action::OpenPanel(kind)` (Wi-Fi→`Network`, Bluetooth→`Bluetooth`, Âm lượng→`Volume`, Pin→`Battery`); ô Đồng hồ → `Action::OpenSettings("ms-settings:dateandtime")`.
-- `Click(Search)` → focus ô tìm. `Key(Escape)`: query không rỗng → xoá; rỗng (hoặc đang ở màn "+") → về lưới / `Action::Close`. `Key(Up/Down)` đổi hàng chọn (dừng ở đầu/cuối); `Key(Enter)` / `Click(Result)` chạy lệnh: `Cmd::Open(m)` như bấm ô; lệnh khác → `Action::Quick(cmd)`, hiện `Status { "Đang thực hiện…", Busy }`, `holds_open` = true.
-- `posted(TAG_QUICK, Box<bool>)`: `true` → `Action::Close`; `false` → notice lỗi `Không thực hiện được` đếm ngược 3 s (như `notice.rs`), rồi về như trước.
-- `Secondary(ô)` → `Action::TileMenu { module, left, right }` theo `can_move`; `TileMenuPick(cmd)` → đổi layout, `Action::SaveModules(layout)`.
-- `hotkey_failed` → `Status { "Alt+Space đang bị app khác dùng", Error }` đếm ngược 3 s.
-- `focused_input()` = `Some(search_id)` khi ô tìm có focus; `holds_open()` = query không rỗng hoặc lệnh nhanh đang chạy.
+- [ ] **Step 1: Viết test thất bại**: `panel_layout.rs` `app_strip_two_rows_capacity` (`app_capacity(540.0 - 2.0*10.0 - 14.0)` == 14), `app_strip_hit_each_cell`, `tile_grid_five_columns`, `footer_hits_left_and_right`, `page_area_excludes_footer`; `geometry.rs` `panel_head_vs_body` (hàng 1 không icon → `PanelHead`; dưới → `PanelBody`; icon hệ thống → `System(i)`), `expanded_has_no_tray_row` (không còn `Hit::TrayIcon` ở trạng thái mở rộng); `thumbs.rs` `three_per_row_two_rows`, `seventh_becomes_list`, `keeps_aspect`, `minimized_size_zero_gets_placeholder_rect` (kích thước (0,0) → ô 160 × 90 DIP).
+- [ ] **Step 2: Chạy** `cargo test -p windypill-core` — Expected: FAIL.
+- [ ] **Step 3: Cài.** Sửa mọi `match` trên `Row`/`Hit`/`PillState` tới khi `cargo check --workspace --all-targets` sạch; ở render các hàng mới tạm không vẽ (Task 8 vẽ).
+- [ ] **Step 4: Chạy** `cargo test --workspace` — Expected: PASS.
+- [ ] **Step 5: Commit** `feat(core): dashboard rows, page area, panel head hit and thumbnail layout`
 
-- [ ] **Step 1: Viết test thất bại** `crates/core/tests/panel_layout.rs`: `tile_grid_height_two_rows` (6 vùng → 2 hàng → 152 DIP ở scale 1), `tile_grid_hit_each_tile` (tâm từng ô trả đúng `WidgetId`, khe giữa ô trả `None`), `tile_grid_four_columns_width` (ô thứ 4 kết thúc tại 380 − 10 DIP), `dashboard_scrolls_over_max` (`Search` + 4 hàng ô > 360 DIP → `clamp_scroll` > 0).
-- [ ] **Step 2: Viết test thất bại** `crates/core/tests/panel_dashboard.rs`: `grid_shows_pinned_tiles_and_plus`, `click_tile_opens_panel` (Wi-Fi → `OpenPanel(PanelKind::Network)`), `clock_tile_opens_date_settings`, `typing_shows_results_first_selected`, `escape_two_steps` (lần 1 xoá query, lần 2 `Close`), `up_down_enter_runs_selected` (Enter trên `Tắt Wi-Fi` → `Quick(Cmd::WifiRadio(false))`), `selection_resets_when_results_change`, `quick_ok_closes`, `quick_fail_shows_notice_then_clears` (tick 3000 ms), `holds_open_while_query_or_busy`, `secondary_on_first_tile_menu_left_disabled`, `tile_menu_unpin_saves_layout`, `plus_screen_pins_hidden`, `hotkey_failed_status_counts_down`, `fill_updates_subtitles` (posted `TAG_FILL` với `ssid=Some("NhaBill")` → ô Wi-Fi dòng phụ `NhaBill`), `search_field_takes_telex_backspace` (`Char('a')`,`Key(Backspace)`,`Char('â')` → query `"â"`), `back_wrapper_prepends_link_and_returns_open_dashboard`.
-- [ ] **Step 3: Chạy** `cargo test -p windypill-core --test panel_dashboard --test panel_layout` — Expected: FAIL.
-- [ ] **Step 4: Cài** hàng mới + layout (theo mẫu `Row::Segmented`/`action_rects` ở `layout.rs:75`), `DashboardModel`, `WithBack`. Sửa mọi `match` trên `Row`, `Action`, `PanelInput`, `EditKey`, `PanelKind` cho tới khi `cargo check --workspace --all-targets` sạch. Ở app/render không dùng `todo!`: `Action` mới trong `Panels::run` đẩy vào `self.actions`, hàng mới trong `panel_draw.rs` tạm không vẽ gì (Task 4 vẽ, Task 6 nối).
-- [ ] **Step 5: Chạy** `cargo test --workspace` — Expected: PASS.
-- [ ] **Step 6: Commit** `feat(core): dashboard model, tile grid rows and back wrapper`
-
-### Task 4: Vẽ hàng mới và vùng hàng 1 khi bảng mở
+### Task 5: `DashboardModel`
 
 **Files:**
-- Modify: `crates/render/src/panel_draw.rs:158-190` (vẽ `Search`, `TileGrid`, `Result`; `icon_sources` gom icon ô), `crates/render/src/island.rs:280` (`VK_UP`/`VK_DOWN` → `EditKey::Up/Down`), `crates/render/src/island.rs:1184-1190` (chuột phải trên `Hit::Panel(id)` → `Out::Input(PanelInput::Secondary(id))`), `crates/core/src/geometry.rs:335-411` (thêm `Hit::PanelHead`: trong `PillState::Panel(_)`, điểm trong hàng 1 không trúng icon → `PanelHead`; phần dưới vẫn `PanelBody`), `crates/render/src/island.rs` (`PanelHead` chuột phải → menu island như `Pill`, chuột trái → `Out::Hit`)
-- Test: `crates/core/tests/geometry.rs`, test đơn vị trong `panel_draw.rs` (`icon_sources`)
+- Create: `crates/core/src/panel/dashboard.rs`, `crates/core/src/panel/back.rs`
+- Modify: `crates/core/src/panel/mod.rs` (`PanelKind::Dashboard`; `EditKey::Up/Down`; `PanelInput::Secondary(WidgetId)`, `PanelInput::Page(i8)`, `PanelInput::Hover(Option<WidgetId>)`, `PanelInput::TileMenuPick(TileCmd)`, `PanelInput::Windows(Vec<AppEntry>)`; `Action::OpenPanel(PanelKind)`, `OpenDashboard`, `TileMenu { module, left, right }`, `AppMenu { app_key: String }`, `SaveModules(ModuleLayout)`, `Quick(Cmd)`, `Switch(SwitchCmd)`, `ShowThumbs(Vec<Wid>)`, `HideThumbs`, `CloseWindow(Wid)`, `PowerMenu`, `OpenStart`, `OpenCustomize`; nhánh `Debug`), `crates/core/src/panel/customize.rs` (hàng công tắc `Hiện footer`; `Action::SaveFooter(bool)`), `crates/core/src/glyphs.rs` (`back_svg`, `gear_svg`, `chevron_up_svg`, `power_svg`, `start_svg`, `more_svg`)
+- Test: `crates/core/tests/panel_dashboard.rs`, thêm vào `crates/core/tests/panel_customize.rs`
 
 **Interfaces:**
-- Consumes: Task 3 (`Row::Search/TileGrid/Result`, `PanelInput::Secondary`, `EditKey::Up/Down`).
-- Produces: `Hit::PanelHead`; app nhận `Ev::Hit(Hit::Pill | Hit::PanelHead, MouseButton::Left, ..)`.
+- Consumes: Task 2, 3, 4; `TextField`, `Notice`.
+- Produces:
+  - `DashboardModel::new(snapshot: SysSnapshot, layout: ModuleLayout, apps: Vec<AppEntry>, footer: bool, focus_search: bool, hotkey_failed: bool) -> Self`.
+  - `pub const TAG_FILL: u32`, `pub const TAG_QUICK: u32` (grep `TAG_` trong app để chọn giá trị chưa dùng).
+  - `pub enum TileCmd { Unpin, MoveLeft, MoveRight }`.
+  - `WithBack::new(inner: Box<dyn PanelModel>) -> Self`, `pub const BACK_ID: WidgetId = WidgetId(0xFFFF_FF00)`: chèn `Row::Link { BACK_ID, back_svg(), "Dashboard" }` đầu, `Click(BACK_ID)` → `Action::OpenDashboard`, còn lại chuyển cho `inner`.
 
-- [ ] **Step 1: Viết test thất bại**: `geometry.rs` `panel_head_vs_body` (điểm giữa hàng 1, không icon → `PanelHead`; điểm dưới hàng 1 → `PanelBody`; icon hệ thống vẫn `System(i)`); `panel_draw.rs` `icon_sources_collects_tile_icons`.
-- [ ] **Step 2: Chạy** `cargo test -p windypill-core --test geometry` và `cargo test -p windypill-render` — Expected: FAIL.
-- [ ] **Step 3: Cài.** Ô tìm vẽ như ô nhập (`input` ở `panel_draw.rs:437`) bỏ nút mắt/gửi; con trỏ chỉ khi `focused`. Ô lưới: nền trắng 8%, hover trắng 14% (`highlight`), icon 20 DIP ở trên, tên 13 DIP, dòng phụ 11 DIP trắng 62%, chữ dài cắt `…`. Ô `+`: chỉ glyph `+`. `Result`: tên trái 13 DIP, tên module phải 62%, nền nhấn `#0A84FF` 30% khi `selected`.
-- [ ] **Step 4: Chạy** `cargo test --workspace` — Expected: PASS; `cargo check --release --all-targets` 0 cảnh báo.
-- [ ] **Step 5: Commit** `feat(render): draw dashboard rows, panel head hit area, arrow keys`
+Hành vi (spec "Hành vi"): màn = `Page(0|1)` | `Results` | `MoreApps` | `Tray` | `AddTiles`. `Page(i8)` đổi trang trong giới hạn, chỉ ở màn trang. `Hover(Some(app))` → `ShowThumbs(wids của app)`; `Hover(None)`/đổi màn → `HideThumbs` (app đặt timer 400 ms trước khi gửi `Hover`). Bấm app → `Switch(list.click(..))` rồi `Close`; bấm `×` trên thumbnail do app gửi `PanelInput::Click` với id thumbnail → `CloseWindow`. `Windows(apps)` cập nhật dải khi đang mở. Kết quả tìm: cửa sổ (rank với `title`, phụ `app_name`) trước, lệnh sau; Enter trên cửa sổ → `Switch(Activate(wid))` + `Close`. Esc: có chữ → xoá; màn phụ → về trang; trang → `Close`. Footer: ⚙ → `OpenCustomize`, ⌃ → màn `Tray`, ⏻ → `PowerMenu`, ⊞ → `OpenStart`. `holds_open` = query không rỗng, lệnh nhanh đang chạy, hoặc dải thumbnail đang hiện.
 
-### Task 5: Platform — lưu module, Alt+Space, SSID, menu ô
+- [ ] **Step 1: Viết test thất bại** `panel_dashboard.rs`: `opens_on_page_one`; `page_wheel_bounds` (`Page(-1)` ở trang 1 không đổi, `Page(1)` hai lần dừng ở trang 2); `app_click_switches_and_closes`; `more_cell_opens_list_and_back`; `hover_shows_and_hides_thumbs`; `typing_lists_windows_before_commands`; `enter_on_window_activates`; `escape_steps` (chữ → xoá; màn `Tray` → trang; trang → `Close`); `selection_resets_when_results_change`; `tile_click_opens_panel` (Wi-Fi → `OpenPanel(PanelKind::Network)`; Đồng hồ → `OpenSettings("ms-settings:dateandtime")`); `quick_ok_closes`; `quick_fail_notice_counts_down`; `secondary_tile_menu_and_unpin_saves`; `add_tiles_screen_pins_hidden`; `footer_buttons_emit_actions`; `footer_hidden_has_no_footer_row`; `hotkey_failed_status_counts_down`; `fill_updates_subtitles`; `windows_update_refreshes_strip`; `back_wrapper_prepends_link_and_returns_open_dashboard`; `search_field_takes_telex_backspace`. `panel_customize.rs`: `footer_toggle_saves`.
+- [ ] **Step 2: Chạy** `cargo test -p windypill-core --test panel_dashboard --test panel_customize` — Expected: FAIL.
+- [ ] **Step 3: Cài.** `Action` mới trong `Panels::run` (`apps/windypill/src/panels.rs:734`) đẩy vào `self.actions` (Task 9 xử lý); không `todo!`.
+- [ ] **Step 4: Chạy** `cargo test --workspace` — Expected: PASS.
+- [ ] **Step 5: Commit** `feat(core): paged dashboard model with app strip, search, tiles and footer`
+
+### Task 6: Platform — cài đặt, hotkey, SSID, menu, nguồn, Start
 
 **Files:**
-- Modify: `crates/platform/src/settings.rs` (thêm `load_modules`, `save_modules`), `crates/platform/src/wlan.rs` (thêm `current_ssid`), `crates/platform/src/context_menu.rs` (thêm `show_tile_menu`), `crates/platform/src/lib.rs`
-- Create: `crates/platform/src/hotkey.rs`
+- Modify: `crates/platform/src/settings.rs` (`load_modules`, `save_modules`, `load_footer`, `save_footer`), `crates/platform/src/wlan.rs` (`current_ssid`), `crates/platform/src/context_menu.rs` (`show_tile_menu`, `show_app_menu`, `show_power_menu`), `crates/platform/src/lib.rs`
+- Create: `crates/platform/src/hotkey.rs`, `crates/platform/src/session.rs`
 - Test: `crates/platform/tests/modules_store.rs`
 
 **Interfaces:**
-- Consumes: Task 1 (`ModuleLayout::from_store/to_store`, `CORE`), Task 3 (`TileCmd`).
 - Produces:
-  - `pub fn load_modules() -> ModuleLayout` (đọc `HKCU\Software\WindyPill\Modules`; khoá thiếu → `default_core()`); `pub fn save_modules(l: &ModuleLayout) -> Result<(), String>`; test dùng khoá con riêng qua `pub fn load_modules_from(subkey: &str)` / `save_modules_to(subkey: &str, …)`, xoá khoá sau test.
-  - `pub fn register_dashboard_hotkey(hwnd: HWND) -> bool` (`RegisterHotKey(hwnd, DASHBOARD_HOTKEY_ID, MOD_ALT | MOD_NOREPEAT, VK_SPACE)`, log lỗi); `pub const DASHBOARD_HOTKEY_ID: i32 = 0x5750`; `pub fn unregister_dashboard_hotkey(hwnd: HWND)`.
-  - `pub fn current_ssid() -> Option<String>` (mở `WlanOpenHandle` ngắn, `WlanQueryInterface(wlan_intf_opcode_current_connection)` trên giao diện đầu tiên đang nối, đóng handle; SSID đọc lossy như 1a).
-  - `pub fn show_tile_menu(owner: HWND, x: i32, y: i32, left: bool, right: bool) -> Option<TileCmd>` (menu `Bỏ ghim` · `Dời sang trái` · `Dời sang phải`, mục không làm được `MF_GRAYED`; theo mẫu `show_island_menu` ở `context_menu.rs:61`).
+  - `load_modules() -> ModuleLayout`, `save_modules(&ModuleLayout) -> Result<(), String>`; bản test `load_modules_from(subkey)` / `save_modules_to(subkey, …)`. `load_footer() -> bool` (mặc định `true`), `save_footer(bool) -> Result<(), String>`.
+  - `register_dashboard_hotkey(hwnd: HWND) -> bool` (`MOD_ALT | MOD_NOREPEAT`, `VK_SPACE`, id `DASHBOARD_HOTKEY_ID: i32 = 0x5750`), `unregister_dashboard_hotkey(hwnd)`.
+  - `current_ssid() -> Option<String>` (mở/đóng `WlanOpenHandle` trong hàm; gọi ở luồng phụ).
+  - `show_tile_menu(owner, x, y, left: bool, right: bool) -> Option<TileCmd>`; `show_app_menu(owner, x, y) -> Option<AppMenuCmd>` (`pub enum AppMenuCmd { NewWindow, CloseAll }`); `show_power_menu(owner, x, y) -> Option<PowerCmd>` (`pub enum PowerCmd { Lock, Sleep, SignOut, Restart, Shutdown }`) — theo mẫu `show_island_menu` (`context_menu.rs:61`), mục không làm được `MF_GRAYED`.
+  - `session.rs`: `run_power(cmd: PowerCmd) -> Result<()>` (`LockWorkStation`; `SetSuspendState(false, false, false)`; `ExitWindowsEx` với quyền `SE_SHUTDOWN_NAME` cho đăng xuất / khởi động lại / tắt máy); `open_start()` (`SendInput` phím Win xuống/lên).
 
-- [ ] **Step 1: Viết test thất bại** `crates/platform/tests/modules_store.rs`: `save_then_load_roundtrip` (bỏ ghim `volume`, dời `clock` lên đầu, lưu, đọc lại bằng), `missing_key_gives_default`.
+- [ ] **Step 1: Viết test thất bại** `modules_store.rs`: `save_then_load_roundtrip`, `missing_key_gives_default`, `footer_default_true_and_roundtrip` (khoá con test riêng, xoá sau test).
 - [ ] **Step 2: Chạy** `cargo test -p windypill-platform --test modules_store` — Expected: FAIL.
-- [ ] **Step 3: Cài** bốn phần trên. `current_ssid` chạy được ở luồng phụ, không giữ handle.
+- [ ] **Step 3: Cài.**
 - [ ] **Step 4: Chạy** `cargo test --workspace` — Expected: PASS.
-- [ ] **Step 5: Commit** `feat(platform): module layout store, Alt+Space hotkey, current SSID, tile menu`
+- [ ] **Step 5: Commit** `feat(platform): settings store, Alt+Space, SSID, menus, power and Start`
 
-### Task 6: Nối dashboard vào app
+### Task 7: Platform — theo dõi và điều khiển cửa sổ
 
 **Files:**
-- Create: `apps/windypill/src/dashboard.rs` (dựng snapshot, đọc fill ở luồng phụ, chạy lệnh nhanh)
-- Modify: `apps/windypill/src/main.rs` (Ev mới `DashboardKey`; `WM_HOTKEY` trong message hook gần `main.rs:1001` → `push(Ev::DashboardKey)`; `Ev::Hit(Hit::Pill | Hit::PanelHead, MouseButton::Left, ..)` trước nhánh `Ev::Hit(..) => {}` ở `main.rs:704`; đăng ký hotkey sau khi tạo island, huỷ khi thoát; xử lý `Action` mới lấy từ `panels.take_actions()` như `SetVolume`), `apps/windypill/src/panels.rs` (`Panels::run` ở `panels.rs:734` chuyển `OpenPanel`, `OpenDashboard`, `TileMenu`, `SaveModules`, `Quick` sang `self.actions`; thêm `pub fn open_sys_with_back(&mut self, panel: SysPanel, view: &mut impl PanelView)` bọc model bằng `WithBack`)
-- Test: test đơn vị trong `panels.rs` (dùng `FakeView` sẵn có ở `panels.rs:936`)
+- Create: `crates/platform/src/windows_watch.rs`
+- Modify: `crates/platform/src/lib.rs`, `crates/platform/src/app_icon.rs` (dùng lại cache icon theo cửa sổ: `for_window`, `retain_owners`)
+- Test: `crates/platform/tests/windows_watch.rs`
 
 **Interfaces:**
-- Consumes: Task 1–5.
+- Consumes: Task 3 (`WinInfo`, `WinEvent`, `SwitchCmd`), Task 1 (cách đưa lên trước đã chọn).
 - Produces:
-  - `dashboard::initial_snapshot(bt_present: bool) -> SysSnapshot` (đồng bộ, rẻ: `sysstatus::battery()`, ngày giờ local; còn lại `None`).
-  - `dashboard::read_fill() -> SnapshotFill` (luồng phụ: `radios::radio_state` Wi-Fi/BT, `wlan::current_ssid`, thiết bị BT `connected` đầu tiên từ `bluetooth::paired_devices`, `audio::master`, `power::power_mode`).
-  - `dashboard::run_quick(cmd: Cmd) -> bool` (luồng phụ: `radios::set_radio`, `audio::set_mute`, `power::set_power_mode`; `Err` → log, `false`).
-  - Hành vi app: `toggle_dashboard(focus_search: bool)`: dashboard đang mở → đóng; khác → nếu hotkey chưa đăng ký thì thử lại, rồi `panels.toggle_with(PanelKind::Dashboard, || DashboardModel::new(initial_snapshot, layout.clone(), focus_search, hotkey_failed))` và `run_in_background(hwnd, panels.tag(TAG_FILL), read_fill)`. Bấm trái `Pill`/`PanelHead` → `toggle_dashboard(false)`; `Ev::DashboardKey` → `toggle_dashboard(true)`. `OpenPanel(k)` → `panels.open_sys_with_back(SysPanel từ k)`; `OpenDashboard` → mở lại dashboard (không bật focus). `TileMenu` → `show_tile_menu` tại con trỏ, chọn → `panels.input(PanelInput::TileMenuPick(cmd))`. `SaveModules(l)` → `save_modules`, giữ `l` trong app. `Quick(cmd)` → `run_in_background(hwnd, panels.tag(TAG_QUICK), move || run_quick(cmd))`.
-  - Mở bảng hệ thống bằng icon (`click_system`) giữ nguyên, không có nút ←.
+  - `pub struct SwitchFlags { visible, has_title, tool_window, app_window, has_owner, cloaked }` (bool) và `pub fn is_switchable(f: SwitchFlags) -> bool` (thuần, có test).
+  - `pub fn enum_switchable() -> Vec<WinInfo>` (theo z-order, trên cùng trước; bỏ cửa sổ của tiến trình mình).
+  - `pub fn win_info(hwnd: HWND) -> Option<WinInfo>`: `app_key` = AppUserModelID (`SHGetPropertyStoreForWindow` + `PKEY_AppUserModel_ID`) nếu có, không thì đường dẫn exe (`app_icon::exe_of_window`); cửa sổ `ApplicationFrameHost` lấy theo tiến trình của cửa sổ con `Windows.UI.Core.CoreWindow`; `app_name` = FileDescription của exe, không có thì tên exe bỏ đuôi.
+  - `pub struct WindowWatch` từ `WindowWatch::start(hwnd: HWND) -> Result<WindowWatch>`: `RegisterShellHookWindow` + `RegisterWindowMessageW("SHELLHOOK")`; `pub fn shell_msg(&self) -> u32`; `pub fn decode(&self, wparam: usize, lparam: isize) -> Option<WinEvent>` (`HSHELL_WINDOWCREATED` → `Created` nếu `is_switchable`, `HSHELL_WINDOWDESTROYED` → `Destroyed`, `HSHELL_REDRAW` → `Renamed`, `HSHELL_WINDOWACTIVATED`/`HSHELL_RLACTIVATE` → `Activated`, `HSHELL_FLASH` → `Flash`); Drop → `DeregisterShellHookWindow`. Cửa sổ đổi cloak (đổi desktop ảo): khi nhận `Activated` của cửa sổ chưa có trong danh sách, app gọi lại `enum_switchable` và gửi `Seed` mới (ghi `Ruling:` nếu cần cách khác).
+  - `pub fn switch(cmd: SwitchCmd) -> bool` (cách từ spike; khôi phục nếu thu nhỏ); `pub fn close_window(wid)` (`PostMessageW(WM_CLOSE)`); `pub fn launch_new(app_key: &str)` (AUMID → `IApplicationActivationManager::ActivateApplication`; exe → `ShellExecuteW`).
 
-- [ ] **Step 1: Viết test thất bại** trong `panels.rs`: `stale_fill_is_dropped` (mở dashboard, mở lại, posted `TAG_FILL` gắn thế hệ cũ → không đổi hàng), `open_with_back_has_back_row` (hàng đầu là `Row::Link` id `BACK_ID`), `back_click_emits_open_dashboard`, `quick_action_goes_to_app_actions`.
+- [ ] **Step 1: Viết test thất bại** `windows_watch.rs`: `switchable_rules` (bảng cờ: thường → true; `tool_window` → false; `has_owner` không `app_window` → false; `has_owner` + `app_window` → true; `cloaked` → false; không tiêu đề → false; ẩn → false); `enum_excludes_own_process` (tạo một cửa sổ ẩn của test, không có trong kết quả).
+- [ ] **Step 2: Chạy** `cargo test -p windypill-platform --test windows_watch` — Expected: FAIL.
+- [ ] **Step 3: Cài.**
+- [ ] **Step 4: Chạy** `cargo test --workspace` — Expected: PASS.
+- [ ] **Step 5: Commit** `feat(platform): switchable window tracking, app identity and window actions`
+
+### Task 8: Render — vẽ dashboard, lật trang, viên thuốc mở rộng mới, dải thumbnail
+
+**Files:**
+- Modify: `crates/render/src/panel_draw.rs:158-190` (vẽ `Search`, `AppStrip`, `TileGrid`, `Result`, `TrayGrid`, `Footer`; tooltip tên footer khi hover), `crates/render/src/island.rs` (trạng thái mở rộng không vẽ / không hit hàng khay; `VK_UP`/`VK_DOWN` ở `island.rs:280`; chuột phải `Hit::Panel(id)` → `PanelInput::Secondary(id)` ở `island.rs:1184`; con lăn trong `page_area` mà không trên thanh trượt → `PanelInput::Page(±1)`; `PanelHead` trái → `Out::Hit`, phải → menu island; hiệu ứng lật trang ≤ 200 ms; icon app tra theo khoá `u64` trong cache icon island hiện có)
+- Create: `crates/render/src/thumbs.rs`
+- Test: test đơn vị trong `panel_draw.rs` (`icon_sources`), `crates/render/src/thumbs.rs` (tính rect)
+
+**Interfaces:**
+- Consumes: Task 4 (`thumb_layout`, hàng mới, `Hit::PanelHead`), Task 5 (`PanelInput::Page/Secondary`).
+- Produces: `Island::show_thumbs(&mut self, wids: &[isize])` — đăng ký `DwmRegisterThumbnail` cho từng cửa sổ (đọc `DwmQueryThumbnailSourceSize`), xếp bằng `thumb_layout` ngay dưới dashboard, tăng chiều cao cửa sổ island, vẽ khung tối bo góc + tiêu đề + `×` khi hover (click `×` → `PanelInput::Click(WidgetId(0xFFFF_0000 | index))`, click thumbnail → `PanelInput::Click(WidgetId(0xFFFE_0000 | index))`); `Island::hide_thumbs(&mut self)` — huỷ tất cả. Mọi đường đóng bảng, đổi trang, đổi màn, đổi DPI, dashboard đổi chiều cao đều gọi `hide_thumbs` hoặc cập nhật rect.
+
+- [ ] **Step 1: Viết test thất bại**: `icon_sources_collects_tile_and_footer_icons`; `thumbs.rs` `rects_follow_dashboard_bottom` (origin = đáy dashboard + 6 DIP).
+- [ ] **Step 2: Chạy** `cargo test -p windypill-render` — Expected: FAIL.
+- [ ] **Step 3: Cài.** Màu và cỡ theo Global Constraints. Dải icon app: gạch xanh 12 × 3 DIP dưới icon app active; chấm cam 6 DIP góc trên trái khi `flashing`; số đếm nền `#0A84FF` góc trên phải khi `count > 1`.
+- [ ] **Step 4: Chạy** `cargo test --workspace` PASS; `cargo check --release --all-targets` 0 cảnh báo.
+- [ ] **Step 5: Commit** `feat(render): dashboard drawing, page flip, single-row expanded pill, DWM thumbnail strip`
+
+### Task 9: Nối vào app
+
+**Files:**
+- Create: `apps/windypill/src/dashboard.rs`
+- Modify: `apps/windypill/src/main.rs` (Ev `DashboardKey`, `WindowEvent(WinEvent)`, `ThumbHover(Option<WidgetId>)`; `WM_HOTKEY` và tin `SHELLHOOK` trong message hook gần `main.rs:1001`; `Ev::Hit(Hit::Pill | Hit::PanelHead, MouseButton::Left, ..)` trước nhánh `Ev::Hit(..) => {}` ở `main.rs:704`; khởi động: `WindowWatch::start`, `Seed(enum_switchable())`, `register_dashboard_hotkey`, `load_modules`, `load_footer`; thoát: huỷ hotkey), `apps/windypill/src/panels.rs` (`open_sys_with_back(panel, view)` bọc `WithBack`; test)
+- Test: test đơn vị trong `panels.rs` (dùng `FakeView`, `panels.rs:936`)
+
+**Interfaces:**
+- Consumes: Task 1–8.
+- Produces (hành vi app):
+  - `dashboard::initial_snapshot(bt_present: bool) -> SysSnapshot` (đồng bộ, rẻ: pin, ngày); `dashboard::read_fill() -> SnapshotFill` (luồng phụ: radio Wi-Fi/BT, `current_ssid`, thiết bị BT đang nối đầu tiên, `audio::master`, `power::power_mode`); `dashboard::run_quick(cmd: Cmd) -> bool`.
+  - App giữ `AppList` sống suốt (áp mọi `WinEvent`); dashboard đang mở thì gửi `PanelInput::Windows(list.apps())` sau mỗi sự kiện.
+  - `toggle_dashboard(focus_search)`: đang mở → đóng; không thì thử đăng ký lại hotkey nếu lần trước hỏng, `panels.toggle_with(PanelKind::Dashboard, …)`, `run_in_background(hwnd, panels.tag(TAG_FILL), read_fill)`. Bấm `Pill`/`PanelHead` → `toggle_dashboard(false)`; `DashboardKey` → `toggle_dashboard(true)`.
+  - Rê icon app: timer một lần 400 ms (chỉ khi dashboard mở; huỷ khi rời icon) → `PanelInput::Hover(Some(id))`.
+  - Action: `OpenPanel` → `open_sys_with_back`; `OpenDashboard` → mở lại dashboard; `Switch(c)` → `windows_watch::switch(c)`, lỗi → log; `ShowThumbs` → `island.show_thumbs`; `HideThumbs` → `island.hide_thumbs`; `CloseWindow` → `close_window`; `TileMenu` / `AppMenu` / `PowerMenu` → menu tại con trỏ, chọn thì `TileMenuPick` / `launch_new`·đóng hết / `run_power`; `OpenStart` → `open_start`; `OpenCustomize` → mở bảng Tuỳ chỉnh nhanh như menu chuột phải (`main.rs:588`); `SaveModules` → `save_modules`; `SaveFooter` → `save_footer`; `Quick` → `run_in_background(…, TAG_QUICK, run_quick)`.
+  - Bỏ hành vi hàng khay ở trạng thái mở rộng (`Ev::Expanding` vẫn đọc trạng thái hệ thống như cũ).
+  - Footer tắt: menu chuột phải island có thêm mục `App chạy nền` (mở dashboard ở màn `Tray`); `Tuỳ chỉnh nhanh` đã có sẵn. Sửa `crates/core/src/context_menu.rs` (`MenuState.footer`, `MenuCmd::Tray`) + test trong `crates/core/tests/context_menu.rs` (`tray_item_only_when_footer_off`).
+
+- [ ] **Step 1: Viết test thất bại** trong `panels.rs`: `stale_fill_is_dropped`, `open_with_back_has_back_row`, `back_click_emits_open_dashboard`, `dashboard_actions_go_to_app`.
 - [ ] **Step 2: Chạy** `cargo test -p windypill` — Expected: FAIL.
-- [ ] **Step 3: Cài** theo Interfaces. Layout module đọc một lần lúc khởi động (`load_modules`).
+- [ ] **Step 3: Cài.**
 - [ ] **Step 4: Chạy** `cargo test --workspace` PASS; `cargo build --release` và `cargo check --release --all-targets` 0 cảnh báo.
-- [ ] **Step 5: Commit** `feat(app): dashboard on pill click and Alt+Space, tiles open panels, quick commands`
+- [ ] **Step 5: Commit** `feat(app): click and Alt+Space dashboard, app switcher, thumbnails, footer actions`
 
-### Task 7: Kiểm chứng và bàn giao
+### Task 10: Kiểm chứng và bàn giao
 
 **Files:**
 - Create: `.superpowers/sdd/2026-12-01-dashboard-modules/manual-test-final.md` (≤ 15 điểm), `docs/spike/dashboard-modules-results.md`
 - Modify: `HANDOFF.md` (skill handoff)
 
 - [ ] **Step 1:** `cargo test --workspace` PASS; `cargo build --release` 0 cảnh báo; mở bản release cho Bill bằng `& explorer.exe <exe>`.
-- [ ] **Step 2:** Viết danh sách thử tay cho Bill gồm: mở bằng chuột (thân viên thuốc lúc Expanded và hàng 1 khi bảng khác đang mở); Alt+Space mở và đóng (cả khi ô tìm có focus); Alt+Space khi PowerToys Run còn chạy (thấy lỗi, chuột vẫn mở; thoát PowerToys rồi mở lại thì Alt+Space chạy); gõ "âm lượng" với EVKey; ↑/↓/Enter chạy `Tắt Wi-Fi` rồi `Bật Wi-Fi`; `Tắt tiếng`; đổi chế độ pin; ô Wi-Fi → bảng Wi-Fi → ← về dashboard; ô Đồng hồ mở Settings ngày giờ; bỏ ghim Âm lượng, ghim lại qua `+`, dời ô, khởi động lại WindyPill vẫn giữ; Esc hai bước; rời chuột khi ô tìm có chữ không đóng; DPI 100%/150%; `measure.ps1 -Minutes 10 -BaselineProcess explorer` mã thoát 0.
+- [ ] **Step 2:** Danh sách thử tay: rê chỉ kéo dài viên thuốc (không khay, không dashboard); bấm mở / bấm hàng 1 đóng; Alt+Space mở có focus ô tìm và đóng; Alt+Space khi PowerToys Run còn chạy; chuyển app bằng bấm icon (Chrome, VS Code, Explorer, Settings UWP, app thu nhỏ), bấm app đang dùng thì thu nhỏ; app nhiều cửa sổ: số đếm, thumbnail sống, bấm thumbnail, `×` đóng; mở > 14 app → `⋯ +N` ra danh sách; gõ tên cửa sổ có dấu với EVKey rồi Enter; lật trang bằng con lăn và chấm; ô trang 2 mở bảng, `←` về; bỏ ghim/dời/ghim lại, khởi động lại vẫn giữ; footer ⌃ khay bấm trái/phải, ⏻ Khoá, ⊞ Start, tắt footer trong Tuỳ chỉnh nhanh; đổi desktop ảo thì danh sách đổi theo; DPI 100/150%; `measure.ps1 -Minutes 10 -BaselineProcess explorer` mã thoát 0.
 - [ ] **Step 3:** Sau khi Bill thử: ghi kết quả, `Ruling:` quan trọng, việc còn lại vào `docs/spike/dashboard-modules-results.md`; cập nhật `HANDOFF.md`.
-- [ ] **Step 4: Commit** `docs: dashboard modules verification results`
+- [ ] **Step 4: Commit** `docs: dashboard verification results`
