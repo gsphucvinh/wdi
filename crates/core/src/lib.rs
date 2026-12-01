@@ -1,3 +1,4 @@
+pub mod app_list;
 pub mod appearance;
 pub mod auto_hide;
 pub mod chord;
