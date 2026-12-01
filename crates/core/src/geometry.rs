@@ -200,6 +200,20 @@ pub fn idle_region(scale: f32) -> (Rect, i32) {
     (Rect { left: r.left - 1, top: 0, right: r.right + 1, bottom: r.bottom + 1 }, radius.round() as i32 + 1)
 }
 
+/// Vùng nhận chuột (toạ độ cửa sổ) khi viên thuốc có hình `shape` (đang hiệu ứng, mở rộng hay bảng):
+/// hình bo góc bao trọn viên thuốc đang vẽ (nới 1 px và làm tròn ra ngoài), kéo lên tới mép trên màn hình
+/// như `idle_region`. Trả về hình chữ nhật và bán kính góc (px). Lúc nghỉ ở idle dùng `idle_region`.
+pub fn input_region(shape: Shape, scale: f32) -> (Rect, i32) {
+    let (p, radius) = pill_rect(shape, scale, false);
+    let r = Rect {
+        left: p.left.floor() as i32 - 1,
+        top: 0,
+        right: p.right.ceil() as i32 + 1,
+        bottom: p.bottom.ceil() as i32 + 1,
+    };
+    (r, radius.round() as i32 + 1)
+}
+
 /// Hàng 1 (đồng hồ, ngày, icon hệ thống): trùng chiều cao viên thuốc idle.
 fn row1(scale: f32) -> (f32, f32) {
     let top = dip_to_px(PILL_TOP_DIP, scale) as f32;
@@ -352,5 +366,48 @@ pub fn hit_test(
             let (r, rad) = pill_rect(shape, scale, true);
             if in_rounded(r, rad, x, y) { Hit::PanelBody } else { Hit::Transparent }
         }
+    }
+}
+
+/// Hit-test trong lúc hiệu ứng, theo hình đang vẽ `shape` chứ không theo hình đích của `state`.
+/// Chỉ phần đã hiện hẳn mới nhận chuột: người gọi truyền `tray_ids` rỗng / `sys_count` 0 / `panel` None
+/// cho phần đang mờ. `panel`: bố cục mới nhất và độ cuộn; widget chỉ trúng trong vùng nội dung của `shape`.
+/// Ngoài viên thuốc → `Transparent`; trong viên thuốc nhưng không trúng gì → `PanelBody` (ở `Panel`)
+/// hoặc `Pill`.
+#[allow(clippy::too_many_arguments)]
+pub fn hit_test_shown(
+    x: i32,
+    y: i32,
+    state: PillState,
+    shape: Shape,
+    scale: f32,
+    tray_ids: &[u64],
+    sys_count: usize,
+    panel: Option<(&PanelLayout, i32)>,
+) -> Hit {
+    let (r, rad) = pill_rect(shape, scale, false);
+    if !in_rounded(r, rad, x, y) {
+        return Hit::Transparent;
+    }
+    let pad = dip_to_px(TRAY_ICON_GAP_DIP / 2.0, scale);
+    let grow = |r: Rect| Rect { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad };
+    if let Some(i) = (0..sys_count).find(|&i| grow(sys_icon_slot(i, sys_count, scale)).contains(x, y)) {
+        return Hit::System(i);
+    }
+    let tray = tray_ids.len().min(max_tray_icons(scale));
+    if let Some(i) = (0..tray).find(|&i| grow(tray_icon_slot(i, scale)).contains(x, y)) {
+        return Hit::TrayIcon(tray_ids[i]);
+    }
+    if let Some((layout, scroll)) = panel {
+        let content = panel_content_rect(shape, scale);
+        if content.contains(x, y) {
+            if let Some(id) = layout.hit(x - content.left, y - content.top, scroll) {
+                return Hit::Panel(id);
+            }
+        }
+    }
+    match state {
+        PillState::Panel(_) => Hit::PanelBody,
+        PillState::Idle | PillState::Expanded => Hit::Pill,
     }
 }

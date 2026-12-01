@@ -1,6 +1,7 @@
 pub mod chord;
 pub mod geometry;
 pub mod glyphs;
+pub mod island_anim;
 pub mod log;
 pub mod panel;
 pub mod spring;
