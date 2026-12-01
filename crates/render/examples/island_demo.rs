@@ -1,37 +1,58 @@
-//! Viên thuốc trên màn hình chính, đồng hồ "14:05". Thoát bằng Ctrl+C trong console
+//! Island thật trên màn hình chính, đồng hồ "14:05". Thoát bằng Ctrl+C trong console
 //! hoặc kết thúc tiến trình (demo không ẩn taskbar nên giết tiến trình là an toàn).
 //!
-//! `--panel volume|wifi|battery|bt|misc`: vẽ tĩnh một bảng hệ thống với hàng giả theo bản phác trong spec
-//! (cửa sổ riêng, không phải Island). Thêm `--hover N` / `--pressed N` (id widget), `--scroll PX`,
-//! `--hold GIÂY` (mặc định 20). Bấm chuột vào bảng hoặc hết giờ thì thoát.
+//! `--panel volume|wifi|battery|bt|misc`: mở bảng đó trên `Island` thật, với model giả trong demo
+//! (thanh trượt âm lượng chạy thật, bấm "Cafe_5G" mở ô mật khẩu và cho island nhận phím, Esc đóng bảng,
+//! bấm icon hệ thống đổi bảng / về mở rộng). Thoát sau `--hold GIÂY` (mặc định 60).
+//!
+//! `--script`: tự kiểm (không cần người): chỉ gửi message tới cửa sổ của chính demo, kiểm tra trạng thái và
+//! cỡ cửa sổ, in `anim frames=` mỗi hiệu ứng, cuối cùng in `script ok`/`script FAILED` (mã thoát 1 nếu lỗi).
+//! Thêm `--focus` để thử cả phần nhận phím (island giành foreground trong chốc lát rồi trả lại).
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::env;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
-use windows::core::{w, Result};
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows::core::Result;
+use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
-use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, PeekMessageW, PostQuitMessage,
-    RegisterClassW, SetTimer, ShowWindow, TranslateMessage, WaitMessage, MSG, PM_REMOVE, SW_SHOWNOACTIVATE,
-    WM_DESTROY, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_QUIT, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, MA_NOACTIVATE,
+    DispatchMessageW, GetForegroundWindow, MsgWaitForMultipleObjectsEx, PeekMessageW, SendMessageW,
+    SetForegroundWindow, SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WA_INACTIVE,
+    WM_ACTIVATE, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_TIMER,
 };
-use windypill_core::geometry::{panel_content_rect, shape_panel, window_size_max, Rect};
+use windypill_core::geometry::{
+    idle_region, input_region, panel_content_rect, pill_rect, shape_panel, sys_icon_slot, window_height_for, Hit,
+    PillState, Rect,
+};
 use windypill_core::glyphs::{battery_svg, network_svg, volume_svg, Net};
-use windypill_core::panel::layout::layout_panel;
+use windypill_core::panel::layout::{layout_panel, slider_track, PanelLayout, ROW_DIP};
+use windypill_core::panel::text_field::{FieldEvent, FieldKind, TextField};
 use windypill_core::panel::widgets::{Button, Row, Tone};
-use windypill_core::panel::WidgetId;
-use windypill_render::{Frame, Gfx, Island, PanelFrame};
+use windypill_core::panel::{EditKey, PanelInput, PanelKind, WidgetId};
+use windypill_core::tray_proto::MouseButton;
+use windypill_render::{Island, IslandDebug};
+
+const WM_MOUSELEAVE: u32 = 0x02A3;
+const QUIT_TIMER: usize = 77;
+/// Thứ tự icon hệ thống trái → phải (spec): Bluetooth, mạng, âm lượng, pin.
+const SYS_KINDS: [PanelKind; 4] = [PanelKind::Bluetooth, PanelKind::Network, PanelKind::Volume, PanelKind::Battery];
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
     let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let num = |name: &str| flag(name).and_then(|v| v.parse::<i32>().ok());
+    let has = |name: &str| args.iter().any(|a| a == name);
+    windypill_core::log::set_sink(|s| println!("log {s}"));
+    if flag("--panel").is_some_and(|n| panel_arg(&n).is_none()) {
+        eprintln!("--panel volume|wifi|battery|bt|misc");
+        return Ok(());
+    }
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let mon = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
@@ -43,45 +64,37 @@ fn main() -> Result<()> {
         let monitor = Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom };
         let scale = dx as f32 / 96.0;
 
-        if let Some(kind) = flag("--panel") {
-            let opts = PanelOpts {
-                hover: num("--hover").map(|n| WidgetId(n as u32)),
-                pressed: num("--pressed").map(|n| WidgetId(n as u32)),
-                scroll: num("--scroll").unwrap_or(0),
-                hold_s: num("--hold").unwrap_or(20).max(1) as u32,
-            };
-            return panel_demo(&kind, monitor, scale, opts);
+        let mut demo = Demo::new(monitor, scale)?;
+        if has("--script") {
+            let ok = script(&mut demo, has("--focus"));
+            println!("{}", if ok { "script ok" } else { "script FAILED" });
+            std::process::exit(if ok { 0 } else { 1 });
         }
-
-        let mut island = Island::create(monitor, scale)?;
-        island.set_clock("14:05", "Thứ 2, 30/11");
-        island.on_hit(Box::new(|hit, button, x, y| println!("hit {hit:?} {button:?} at ({x}, {y})")));
-        island.show(true);
-        let mut msg = MSG::default();
-        loop {
-            if !island.animating() {
-                let _ = WaitMessage();
-            }
-            while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                if msg.message == WM_QUIT {
-                    return Ok(());
-                }
-                let _ = TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-            if island.animating() {
-                island.tick();
-                let _ = DwmFlush();
-            }
+        let hold = flag("--hold").and_then(|v| v.parse::<u32>().ok()).unwrap_or(60).max(1);
+        SetTimer(Some(demo.island.hwnd()), QUIT_TIMER, hold * 1000, None);
+        if let Some(name) = flag("--panel") {
+            let Some((kind, misc)) = panel_arg(&name) else { return Ok(()) };
+            demo.model.misc = misc;
+            demo.island.set_state(PillState::Expanded);
+            demo.settle("expand");
+            demo.open(kind);
+            demo.settle("open");
+            println!("panel {name}: rê/kéo/cuộn/gõ thử; thoát sau {hold} s");
         }
+        demo.run_until(None);
+        Ok(())
     }
 }
 
-struct PanelOpts {
-    hover: Option<WidgetId>,
-    pressed: Option<WidgetId>,
-    scroll: i32,
-    hold_s: u32,
+fn panel_arg(name: &str) -> Option<(PanelKind, bool)> {
+    Some(match name {
+        "volume" => (PanelKind::Volume, false),
+        "wifi" => (PanelKind::Network, false),
+        "battery" => (PanelKind::Battery, false),
+        "bt" => (PanelKind::Bluetooth, false),
+        "misc" => (PanelKind::Network, true),
+        _ => return None,
+    })
 }
 
 // --- Icon giả cho demo (bảng thật dùng glyph của từng bảng ở các task sau) ---
@@ -147,42 +160,73 @@ fn link(n: u32, title: &str) -> Row {
     Row::Link { id: id(n), icon: gear(), title: title.into() }
 }
 
-/// Hàng theo bản phác trong spec ("Trạng thái và hình của island"); số trả về là icon hệ thống đang mở
-/// (thứ tự Bluetooth, mạng, âm lượng, pin).
-fn demo_rows(kind: &str) -> Option<(Vec<Row>, usize)> {
-    let rows = match kind {
-        "volume" => (
-            vec![
-                Row::Slider { id: id(1), icon: (id(2), volume_svg(0.62, false)), value: 0.62, label: "62%".into() },
+// --- Model giả ---
+
+const VOL_SLIDER: WidgetId = WidgetId(1);
+const VOL_MUTE: WidgetId = WidgetId(2);
+const WIFI_LOCKED: WidgetId = WidgetId(4);
+const WIFI_INPUT: WidgetId = WidgetId(5);
+const WIFI_REVEAL: WidgetId = WidgetId(6);
+const WIFI_SUBMIT: WidgetId = WidgetId(7);
+
+struct Model {
+    volume: f32,
+    muted: bool,
+    /// Bảng mạng dạng dài (trạng thái phụ, danh sách cuộn).
+    misc: bool,
+    /// Số mạng phụ trong bảng dài (để thử bảng ngắn lại khi đang cuộn).
+    misc_count: u32,
+    input_open: bool,
+    reveal: bool,
+    field: TextField,
+    slides: Vec<f32>,
+    slide_ends: u32,
+    clicks: Vec<WidgetId>,
+    submits: Vec<usize>,
+    wheels: Vec<(Hit, i16)>,
+    closed: u32,
+    focus_events: Vec<bool>,
+}
+
+impl Model {
+    fn rows(&self, kind: PanelKind) -> Vec<Row> {
+        match kind {
+            PanelKind::Volume => vec![
+                Row::Slider {
+                    id: VOL_SLIDER,
+                    icon: (VOL_MUTE, volume_svg(self.volume, self.muted)),
+                    value: self.volume,
+                    label: format!("{}%", (self.volume * 100.0).round()),
+                },
                 Row::Header { title: "Loa ra".into(), toggle: None },
                 item(3, String::new(), "Loa Realtek", None, None, true),
                 item(4, String::new(), "Tai nghe WH-1000XM4", None, None, false),
                 Row::Separator,
                 link(5, "Cài đặt âm thanh"),
             ],
-            2,
-        ),
-        "wifi" => (
-            vec![
-                Row::Header { title: "Wi-Fi".into(), toggle: Some((id(1), true)) },
-                item(2, wifi(3, false), "Nha_Bill", Some("Đã kết nối"), Some((3, "Ngắt")), true),
-                item(4, wifi(3, true), "Cafe_5G", None, None, false),
-                Row::Input {
-                    id: id(5),
-                    placeholder: "Mật khẩu".into(),
-                    display: "••••••••".into(),
-                    cursor: 8,
-                    reveal: id(6),
-                    submit: Button { id: id(7), label: "Nối".into(), enabled: true },
-                },
-                item(8, wifi(2, true), "Hang_xom", None, None, false),
-                item(9, wifi(1, false), "Free_WiFi", None, None, false),
-                link(10, "Cài đặt mạng"),
-            ],
-            1,
-        ),
-        "battery" => (
-            vec![
+            PanelKind::Network if self.misc => self.misc_rows(),
+            PanelKind::Network => {
+                let mut rows = vec![
+                    Row::Header { title: "Wi-Fi".into(), toggle: Some((id(1), true)) },
+                    item(2, wifi(3, false), "Nha_Bill", Some("Đã kết nối"), Some((3, "Ngắt")), true),
+                    item(WIFI_LOCKED.0, wifi(3, true), "Cafe_5G", None, None, false),
+                ];
+                if self.input_open {
+                    rows.push(Row::Input {
+                        id: WIFI_INPUT,
+                        placeholder: "Mật khẩu".into(),
+                        display: self.field.display(self.reveal),
+                        cursor: self.field.cursor(),
+                        reveal: WIFI_REVEAL,
+                        submit: Button { id: WIFI_SUBMIT, label: "Nối".into(), enabled: self.field.is_valid() },
+                    });
+                }
+                rows.push(item(8, wifi(2, true), "Hang_xom", None, None, false));
+                rows.push(item(9, wifi(1, false), "Free_WiFi", None, None, false));
+                rows.push(link(10, "Cài đặt mạng"));
+                rows
+            }
+            PanelKind::Battery => vec![
                 Row::BigValue { value: "78%".into(), caption: "Đang dùng pin · còn ~3 giờ 10 phút".into() },
                 Row::Segmented {
                     options: vec![(id(1), "Tiết kiệm".into()), (id(2), "Cân bằng".into()), (id(3), "Hiệu suất".into())],
@@ -191,10 +235,7 @@ fn demo_rows(kind: &str) -> Option<(Vec<Row>, usize)> {
                 item(4, leaf(), "Trình tiết kiệm pin", Some("Tắt"), None, false),
                 link(5, "Cài đặt pin"),
             ],
-            3,
-        ),
-        "bt" => (
-            vec![
+            PanelKind::Bluetooth => vec![
                 Row::Header { title: "Bluetooth".into(), toggle: Some((id(1), true)) },
                 item(2, headphones(), "WH-1000XM4", Some("Đã kết nối"), Some((3, "Ngắt")), true),
                 item(4, mouse(), "MX Master 3", Some("Đã kết nối"), None, true),
@@ -202,141 +243,560 @@ fn demo_rows(kind: &str) -> Option<(Vec<Row>, usize)> {
                 item(7, plus(), "Thêm thiết bị", None, None, false),
                 link(8, "Cài đặt Bluetooth"),
             ],
-            0,
-        ),
-        // Các trạng thái phụ: dòng trạng thái, nút/hàng tắt, ô nhập rỗng, chữ dài, danh sách dài để cuộn.
-        "misc" => {
-            let mut rows = vec![
-                Row::Header { title: "Wi-Fi".into(), toggle: Some((id(1), false)) },
-                Row::Status { text: "Đang quét mạng".into(), tone: Tone::Normal },
-                Row::Status { text: "Đang nối Cafe_5G".into(), tone: Tone::Busy },
-                Row::Status { text: "Sai mật khẩu".into(), tone: Tone::Error },
-                Row::Item {
-                    id: id(2),
-                    icon: wifi(3, true),
-                    title: "Mạng doanh nghiệp".into(),
-                    subtitle: Some("Mở Cài đặt".into()),
-                    trailing: None,
-                    selected: false,
-                    enabled: false,
-                },
-                Row::Item {
-                    id: id(3),
-                    icon: wifi(2, true),
-                    title: "Một tên mạng rất dài để thử cắt chữ ở cuối hàng".into(),
-                    subtitle: Some("Đang nối…".into()),
-                    trailing: Some(Button { id: id(4), label: "Nối".into(), enabled: false }),
-                    selected: false,
-                    enabled: true,
-                },
-                Row::Input {
-                    id: id(5),
-                    placeholder: "Mật khẩu".into(),
-                    display: String::new(),
-                    cursor: 0,
-                    reveal: id(6),
-                    submit: Button { id: id(7), label: "Nối".into(), enabled: false },
-                },
-                Row::Input {
-                    id: id(8),
-                    placeholder: "Mật khẩu".into(),
-                    display: "mat-khau-hien-ra-rat-dai-de-thu-cuon-ngang-trong-o".into(),
-                    cursor: 20,
-                    reveal: id(9),
-                    submit: Button { id: id(10), label: "Nối".into(), enabled: true },
-                },
-            ];
-            for n in 0..6 {
-                rows.push(item(20 + n, wifi((n % 3 + 1) as u8, n % 2 == 0), &format!("Mạng {n}"), None, None, false));
+        }
+    }
+
+    /// Trạng thái phụ: dòng trạng thái, nút/hàng tắt, ô rỗng, chữ dài, danh sách dài để cuộn.
+    fn misc_rows(&self) -> Vec<Row> {
+        let mut rows = vec![
+            Row::Header { title: "Wi-Fi".into(), toggle: Some((id(1), false)) },
+            Row::Status { text: "Đang quét mạng".into(), tone: Tone::Normal },
+            Row::Status { text: "Đang nối Cafe_5G".into(), tone: Tone::Busy },
+            Row::Status { text: "Sai mật khẩu".into(), tone: Tone::Error },
+            Row::Item {
+                id: id(2),
+                icon: wifi(3, true),
+                title: "Mạng doanh nghiệp".into(),
+                subtitle: Some("Mở Cài đặt".into()),
+                trailing: None,
+                selected: false,
+                enabled: false,
+            },
+            Row::Item {
+                id: id(3),
+                icon: wifi(2, true),
+                title: "Một tên mạng rất dài để thử cắt chữ ở cuối hàng".into(),
+                subtitle: Some("Đang nối…".into()),
+                trailing: Some(Button { id: id(4), label: "Nối".into(), enabled: false }),
+                selected: false,
+                enabled: true,
+            },
+        ];
+        for n in 0..self.misc_count {
+            rows.push(item(20 + n, wifi((n % 3 + 1) as u8, n % 2 == 0), &format!("Mạng {n}"), None, None, false));
+        }
+        rows.push(link(40, "Cài đặt mạng"));
+        rows
+    }
+}
+
+enum Ev {
+    Input(PanelInput),
+    Closed,
+    Wheel(Hit, i16),
+    Hit(Hit, MouseButton),
+    Focus(bool),
+    Quit,
+}
+
+struct Demo {
+    island: Island,
+    model: Model,
+    events: Rc<RefCell<VecDeque<Ev>>>,
+    kind: Option<PanelKind>,
+    scale: f32,
+    quit: bool,
+    /// `anim frames=` của các hiệu ứng đã chạy: (tên, khung, ms).
+    anims: Vec<(String, u32, u128)>,
+}
+
+impl Demo {
+    fn new(monitor: Rect, scale: f32) -> Result<Demo> {
+        let mut island = Island::create(monitor, scale)?;
+        island.set_clock("00:12", "Thứ 3, 1/12");
+        island.set_system_icons(vec![
+            bluetooth(),
+            network_svg(Net::Wifi(3)),
+            volume_svg(0.62, false),
+            battery_svg(78, false),
+        ]);
+        island.set_system_kinds(SYS_KINDS.iter().map(|k| Some(*k)).collect());
+        let events: Rc<RefCell<VecDeque<Ev>>> = Rc::default();
+        let push = |events: &Rc<RefCell<VecDeque<Ev>>>| {
+            let q = events.clone();
+            move |e: Ev| q.borrow_mut().push_back(e)
+        };
+        let p = push(&events);
+        island.on_panel_input(Box::new(move |i| p(Ev::Input(i))));
+        let p = push(&events);
+        island.on_panel_closed(Box::new(move || p(Ev::Closed)));
+        let p = push(&events);
+        island.on_wheel(Box::new(move |h, d| p(Ev::Wheel(h, d))));
+        let p = push(&events);
+        island.on_hit(Box::new(move |h, b, _, _| p(Ev::Hit(h, b))));
+        let p = push(&events);
+        island.on_keyboard_focus(Box::new(move |on| p(Ev::Focus(on))));
+        let p = push(&events);
+        island.set_message_hook(Box::new(move |msg, wp: WPARAM, _| {
+            (msg == WM_TIMER && wp.0 == QUIT_TIMER).then(|| {
+                p(Ev::Quit);
+                LRESULT(0)
+            })
+        }));
+        island.show(true);
+        let model = Model {
+            volume: 0.62,
+            muted: false,
+            misc: false,
+            misc_count: 12,
+            input_open: false,
+            reveal: false,
+            field: TextField::new(FieldKind::WpaPassword),
+            slides: Vec::new(),
+            slide_ends: 0,
+            clicks: Vec::new(),
+            submits: Vec::new(),
+            wheels: Vec::new(),
+            closed: 0,
+            focus_events: Vec::new(),
+        };
+        Ok(Demo { island, model, events, kind: None, scale, quit: false, anims: Vec::new() })
+    }
+
+    fn open(&mut self, kind: PanelKind) {
+        self.kind = Some(kind);
+        let rows = self.model.rows(kind);
+        self.island.open_panel(kind, rows);
+    }
+
+    fn refresh(&mut self) {
+        if let Some(k) = self.kind {
+            let rows = self.model.rows(k);
+            self.island.set_panel_rows(rows);
+        }
+    }
+
+    fn close_input(&mut self) {
+        if self.model.input_open {
+            self.model.input_open = false;
+            self.model.field.clear();
+            self.island.set_keyboard_focus(false);
+            self.island.set_hold_open(false);
+        }
+    }
+
+    fn handle(&mut self, ev: Ev) {
+        match ev {
+            Ev::Input(i) => {
+                println!("input {i:?}");
+                match i {
+                    PanelInput::Slide(VOL_SLIDER, v) => {
+                        self.model.slides.push(v);
+                        self.model.volume = v;
+                        self.refresh();
+                    }
+                    PanelInput::SlideEnd(_) => self.model.slide_ends += 1,
+                    PanelInput::Click(c) => {
+                        self.model.clicks.push(c);
+                        match (self.kind, c) {
+                            (Some(PanelKind::Volume), VOL_MUTE) => {
+                                self.model.muted = !self.model.muted;
+                                self.refresh();
+                            }
+                            (Some(PanelKind::Network), WIFI_LOCKED) if !self.model.misc => {
+                                if self.model.input_open {
+                                    self.close_input();
+                                } else {
+                                    self.model.input_open = true;
+                                    // Ô nhập: không đóng vì chuột rời; island nhận phím.
+                                    self.island.set_hold_open(true);
+                                    self.island.set_keyboard_focus(true);
+                                }
+                                self.refresh();
+                            }
+                            (Some(PanelKind::Network), WIFI_REVEAL) => {
+                                self.model.reveal = !self.model.reveal;
+                                self.refresh();
+                            }
+                            (Some(PanelKind::Network), WIFI_SUBMIT) => self.submit(),
+                            _ => {}
+                        }
+                    }
+                    PanelInput::Key(EditKey::Escape) => {
+                        // Esc: đóng bảng.
+                        self.close_input();
+                        self.island.close_panel(PillState::Idle);
+                        self.kind = None;
+                    }
+                    edit @ (PanelInput::Char(_) | PanelInput::Key(_) | PanelInput::Paste(_)) => {
+                        if self.model.input_open {
+                            match self.model.field.apply(&edit) {
+                                FieldEvent::Changed => self.refresh(),
+                                FieldEvent::Submit => self.submit(),
+                                FieldEvent::Cancel | FieldEvent::Ignored => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
-            rows.push(link(40, "Cài đặt mạng"));
-            (rows, 1)
+            Ev::Closed => {
+                println!("panel closed by island");
+                self.model.closed += 1;
+                self.kind = None;
+                if self.model.input_open {
+                    self.model.input_open = false;
+                    self.model.field.clear();
+                    self.island.set_hold_open(false);
+                }
+            }
+            Ev::Wheel(h, d) => {
+                println!("wheel {h:?} {d}");
+                self.model.wheels.push((h, d));
+            }
+            Ev::Hit(Hit::System(i), MouseButton::Left) => {
+                let Some(&k) = SYS_KINDS.get(i) else { return };
+                let state = self.island.state();
+                if state == PillState::Panel(k) {
+                    self.close_input();
+                    self.island.close_panel(PillState::Expanded);
+                    self.kind = None;
+                } else if state != PillState::Idle {
+                    self.close_input();
+                    self.open(k);
+                }
+            }
+            Ev::Hit(h, b) => println!("hit {h:?} {b:?}"),
+            Ev::Focus(on) => {
+                println!("keyboard focus {on}");
+                self.model.focus_events.push(on);
+            }
+            Ev::Quit => self.quit = true,
         }
-        _ => return None,
-    };
-    Some(rows)
-}
+    }
 
-unsafe extern "system" fn demo_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    match msg {
-        WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
-        WM_LBUTTONUP | WM_RBUTTONUP | WM_TIMER => {
-            let _ = DestroyWindow(hwnd);
-            LRESULT(0)
+    fn submit(&mut self) {
+        if self.model.field.is_valid() {
+            let pw = self.model.field.take();
+            println!("submit len={}", pw.chars().count());
+            self.model.submits.push(pw.chars().count());
+            self.close_input();
+            self.refresh();
         }
-        WM_DESTROY => {
-            PostQuitMessage(0);
-            LRESULT(0)
+    }
+
+    fn drain_events(&mut self) {
+        loop {
+            let ev = self.events.borrow_mut().pop_front();
+            match ev {
+                Some(e) => self.handle(e),
+                None => break,
+            }
         }
-        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+
+    /// Bơm message + vẽ hiệu ứng tới khi `until` qua (None: tới khi thoát). Mỗi hiệu ứng in `anim frames=`.
+    fn run_until(&mut self, until: Option<Instant>) {
+        let mut msg = MSG::default();
+        let (mut start, mut frames) = (None::<Instant>, 0u32);
+        loop {
+            self.drain_events();
+            if self.quit {
+                return;
+            }
+            let animating = self.island.animating();
+            if !animating {
+                if let Some(t) = until {
+                    if Instant::now() >= t {
+                        return;
+                    }
+                }
+            }
+            let timeout = if animating {
+                0
+            } else {
+                until.map_or(u32::MAX, |t| t.saturating_duration_since(Instant::now()).as_millis() as u32)
+            };
+            unsafe {
+                let _ = MsgWaitForMultipleObjectsEx(None, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        self.quit = true;
+                        return;
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            self.drain_events();
+            if self.island.animating() {
+                let s = *start.get_or_insert_with(Instant::now);
+                frames += 1;
+                if !self.island.tick() {
+                    let ms = s.elapsed().as_millis();
+                    println!("anim frames={frames} ms={ms}");
+                    self.anims.push((String::new(), frames, ms));
+                    start = None;
+                    frames = 0;
+                } else {
+                    unsafe {
+                        let _ = DwmFlush();
+                    }
+                }
+            }
+        }
+    }
+
+    /// Chạy tới khi hết hiệu ứng (và bơm thêm một chút cho message đã post); đặt tên cho hiệu ứng vừa xong.
+    fn settle(&mut self, name: &str) {
+        let n = self.anims.len();
+        self.run_until(Some(Instant::now() + Duration::from_millis(30)));
+        for a in &mut self.anims[n..] {
+            a.0 = name.to_owned();
+        }
+    }
+
+    fn pump(&mut self, ms: u64) {
+        self.run_until(Some(Instant::now() + Duration::from_millis(ms)));
+    }
+
+    fn snap(&self) -> IslandDebug {
+        self.island.debug_snapshot()
+    }
+
+    fn layout(&self) -> Option<PanelLayout> {
+        let rows = self.model.rows(self.kind?);
+        Some(layout_panel(&rows, panel_content_rect(shape_panel(0.0), self.scale).width(), self.scale))
+    }
+
+    /// Gửi (đồng bộ) một message chuột tới cửa sổ nhận chuột, toạ độ khung → toạ độ client.
+    fn mouse(&mut self, msg: u32, wparam: usize, x: i32, y: i32) {
+        let s = self.snap();
+        let (cx, cy) = (s.window.left + x - s.input.left, s.window.top + y - s.input.top);
+        let lp = ((cy as u16 as u32) << 16 | cx as u16 as u32) as isize;
+        unsafe {
+            SendMessageW(self.island.hwnd(), msg, Some(WPARAM(wparam)), Some(LPARAM(lp)));
+        }
+        self.drain_events();
+    }
+
+    fn wheel(&mut self, x: i32, y: i32, delta: i16) {
+        let s = self.snap();
+        let (sx, sy) = (s.window.left + x, s.window.top + y);
+        let lp = ((sy as u16 as u32) << 16 | sx as u16 as u32) as isize;
+        let wp = ((delta as u16 as usize) << 16) as usize;
+        unsafe {
+            SendMessageW(self.island.hwnd(), WM_MOUSEWHEEL, Some(WPARAM(wp)), Some(LPARAM(lp)));
+        }
+        self.drain_events();
+    }
+
+    fn send(&mut self, msg: u32, wparam: usize) {
+        unsafe {
+            SendMessageW(self.island.hwnd(), msg, Some(WPARAM(wparam)), Some(LPARAM(0)));
+        }
+        self.drain_events();
+    }
+
+    fn click(&mut self, x: i32, y: i32) {
+        self.mouse(WM_MOUSEMOVE, 0, x, y);
+        self.mouse(WM_LBUTTONDOWN, 1, x, y);
+        self.mouse(WM_LBUTTONUP, 0, x, y);
+    }
+
+    /// Tâm (toạ độ khung) của widget `id` trong bảng đang mở.
+    fn center_of(&self, wid: WidgetId) -> Option<(i32, i32)> {
+        let l = self.layout()?;
+        let r = l.rect_of(wid)?;
+        let s = self.snap();
+        let c = panel_content_rect(s.shape, self.scale);
+        Some((c.left + (r.left + r.right) / 2, c.top + (r.top + r.bottom) / 2 - s.scroll))
     }
 }
 
-unsafe fn panel_demo(kind: &str, monitor: Rect, scale: f32, o: PanelOpts) -> Result<()> {
-    let Some((rows, active)) = demo_rows(kind) else {
-        eprintln!("--panel volume|wifi|battery|bt|misc");
-        return Ok(());
-    };
-    let width = panel_content_rect(shape_panel(0.0), scale).width();
-    let layout = layout_panel(&rows, width, scale);
-    let shape = shape_panel(layout.viewport_height as f32 / scale);
-    let sys = vec![bluetooth(), network_svg(Net::Wifi(3)), volume_svg(0.62, false), battery_svg(78, false)];
+struct Checks {
+    ok: bool,
+}
 
-    let instance = GetModuleHandleW(None)?;
-    let class = w!("WindyPillPanelDemo");
-    let wc = WNDCLASSW { lpfnWndProc: Some(demo_wndproc), hInstance: instance.into(), lpszClassName: class, ..Default::default() };
-    RegisterClassW(&wc);
-    let (w, h) = window_size_max(scale);
-    let left = monitor.left + (monitor.width() - w) / 2;
-    let hwnd = CreateWindowExW(
-        WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
-        class,
-        w!("WindyPill panel demo"),
-        WS_POPUP,
-        left,
-        monitor.top,
-        w,
-        h,
-        None,
-        None,
-        Some(instance.into()),
-        None,
-    )?;
-    let mut gfx = Gfx::new(hwnd)?;
-    gfx.resize(w, h)?;
-    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    let frame = Frame {
-        scale,
-        shape,
-        row1_alpha: 1.0,
-        tray_alpha: 0.0,
-        clock: "00:12",
-        date: "Thứ 3, 1/12",
-        tray: &[],
-        tray_ids: &[],
-        sys: &sys,
-        hover: None,
-        panel: Some(PanelFrame {
-            rows: &rows,
-            layout: &layout,
-            scroll: layout.clamp_scroll(o.scroll),
-            alpha: 1.0,
-            hover: o.hover,
-            pressed: o.pressed,
-        }),
-        fading: None,
-        active_sys: Some(active),
+impl Checks {
+    fn check(&mut self, cond: bool, what: &str) {
+        println!("{} {what}", if cond { "PASS" } else { "FAIL" });
+        self.ok &= cond;
+    }
+}
+
+fn fmt_rect(r: Rect) -> String {
+    format!("({},{})-({},{}) {}x{}", r.left, r.top, r.right, r.bottom, r.width(), r.height())
+}
+
+/// Cỡ hai cửa sổ khớp hình đang đứng yên: cửa sổ nhận chuột = hình chữ nhật bao viên thuốc (không lớn hơn),
+/// cửa sổ vẽ cao `window_height_for(hình, hình)`.
+fn check_rects(d: &Demo, c: &mut Checks, label: &str) {
+    let s = d.snap();
+    println!("rects {label}: state={:?} input={} visual={}", s.state, fmt_rect(s.input), fmt_rect(s.visual));
+    let (want, _) = if s.state == PillState::Idle { idle_region(d.scale) } else { input_region(s.shape, d.scale) };
+    let want = Rect {
+        left: s.window.left + want.left,
+        top: s.window.top + want.top,
+        right: s.window.left + want.right + 1,
+        bottom: s.window.top + want.bottom + 1,
     };
-    gfx.draw(&frame)?;
-    println!(
-        "panel {kind}: scale {scale}, window {w}x{h}, content {}x{} (viewport {}), {} rows",
-        width, layout.content_height, layout.viewport_height, rows.len()
+    c.check(s.input == want, &format!("{label}: input window = pill bounds {}", fmt_rect(want)));
+    let (pill, _) = pill_rect(s.shape, d.scale, false);
+    c.check(
+        s.input.width() as f32 <= pill.right - pill.left + 4.0 && s.input.bottom - s.window.top <= pill.bottom.ceil() as i32 + 2,
+        &format!("{label}: input window no larger than pill"),
     );
-    SetTimer(Some(hwnd), 1, o.hold_s * 1000, None);
-    let mut msg = MSG::default();
-    while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-        let _ = TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+    let vh = window_height_for(s.shape, s.shape, d.scale);
+    c.check(s.visual.height() == vh && s.visual.top == s.window.top, &format!("{label}: visual height {vh}"));
+}
+
+fn script(d: &mut Demo, focus: bool) -> bool {
+    let mut c = Checks { ok: true };
+    let scale = d.scale;
+    d.pump(100);
+    check_rects(d, &mut c, "idle");
+
+    // Mở rộng rồi mở bảng âm lượng (spring sang shape_panel).
+    d.island.set_state(PillState::Expanded);
+    d.settle("idle->expanded");
+    check_rects(d, &mut c, "expanded");
+    d.open(PanelKind::Volume);
+    d.settle("expanded->volume");
+    let s = d.snap();
+    c.check(s.state == PillState::Panel(PanelKind::Volume) && !s.animating, "volume panel open");
+    c.check(s.shape == shape_panel(s.viewport as f32 / scale), "resting shape = shape_panel(viewport/scale)");
+    check_rects(d, &mut c, "volume");
+    d.island.set_hold_open(true);
+
+    // Thanh trượt: nhấn ở 25% rãnh, kéo tới 75%, thả.
+    let lay = d.layout().expect("layout");
+    let hot = lay.rect_of(VOL_SLIDER).expect("slider");
+    let track = slider_track(hot, scale);
+    let content = panel_content_rect(d.snap().shape, scale);
+    let y = content.top + (hot.top + hot.bottom) / 2;
+    let at = |f: f32| content.left + track.left + (track.width() as f32 * f) as i32;
+    d.mouse(WM_MOUSEMOVE, 0, at(0.25), y);
+    c.check(d.snap().hover == Some(Hit::Panel(VOL_SLIDER)), "hover on slider");
+    d.mouse(WM_LBUTTONDOWN, 1, at(0.25), y);
+    d.mouse(WM_MOUSEMOVE, 1, at(0.75), y);
+    // Kéo ra ngoài rãnh (vẫn capture): kẹp 1.0.
+    d.mouse(WM_MOUSEMOVE, 1, content.right + 40, y + 200);
+    d.mouse(WM_LBUTTONUP, 0, content.right + 40, y + 200);
+    let sl = d.model.slides.clone();
+    println!("slides {sl:?}");
+    c.check(sl.len() == 3, "three Slide events");
+    c.check(sl.first().is_some_and(|v| (v - 0.25).abs() < 0.03), "slide starts at ~0.25");
+    c.check(sl.get(1).is_some_and(|v| (v - 0.75).abs() < 0.03), "slide drags to ~0.75");
+    c.check(sl.get(2) == Some(&1.0), "drag outside clamps to 1.0");
+    c.check(d.model.slide_ends == 1, "SlideEnd on button up");
+
+    // Click: nhấn và thả trên cùng nút tắt tiếng → Click; nhấn trên nút, thả nơi khác → không.
+    let (mx, my) = d.center_of(VOL_MUTE).expect("mute");
+    d.click(mx, my);
+    c.check(d.model.clicks == vec![VOL_MUTE], "click on mute icon");
+    d.mouse(WM_LBUTTONDOWN, 1, mx, my);
+    d.mouse(WM_LBUTTONUP, 0, at(0.5), y);
+    c.check(d.model.clicks.len() == 1, "press on one widget, release on another: no click");
+
+    // Con lăn trên icon hệ thống → on_wheel; đổi bảng (bấm icon mạng) với bảng dài để cuộn.
+    let n = SYS_KINDS.len();
+    let vol_icon = sys_icon_slot(2, n, scale);
+    d.wheel((vol_icon.left + vol_icon.right) / 2, (vol_icon.top + vol_icon.bottom) / 2, -120);
+    c.check(d.model.wheels.last() == Some(&(Hit::System(2), -120)), "wheel over system icon goes to on_wheel");
+    d.model.misc = true;
+    let net = sys_icon_slot(1, n, scale);
+    d.click((net.left + net.right) / 2, (net.top + net.bottom) / 2);
+    d.settle("volume->network(long)");
+    let s = d.snap();
+    c.check(s.state == PillState::Panel(PanelKind::Network), "system icon click switches panel");
+    check_rects(d, &mut c, "network-long");
+    let lay = d.layout().expect("layout");
+    let content = panel_content_rect(s.shape, scale);
+    d.wheel(content.left + 20, content.top + 20, -120);
+    let step = (3.0 * ROW_DIP * scale).round() as i32;
+    let s = d.snap();
+    c.check(s.scroll == lay.clamp_scroll(step), &format!("wheel scrolls 3 rows ({} px)", s.scroll));
+    for _ in 0..20 {
+        d.wheel(content.left + 20, content.top + 20, -120);
     }
-    Ok(())
+    let s = d.snap();
+    c.check(s.scroll == lay.clamp_scroll(i32::MAX / 2), "wheel clamps at the end");
+    // Danh sách ngắn lại khi đang cuộn: cuộn kẹp lại, chiều cao chạy spring.
+    d.model.misc_count = 1;
+    d.refresh();
+    d.settle("network shrink");
+    let s = d.snap();
+    let lay = d.layout().expect("layout");
+    c.check(s.scroll == lay.clamp_scroll(s.scroll) && s.scroll <= lay.clamp_scroll(i32::MAX / 2), "scroll re-clamped");
+    c.check(s.shape == shape_panel(s.viewport as f32 / scale), "shape follows shorter content");
+    check_rects(d, &mut c, "network-short");
+
+    // Bảng Wi-Fi: bấm mạng có khoá mở ô nhập.
+    d.model.misc = false;
+    d.refresh();
+    d.settle("network rows");
+    let (lx, ly) = d.center_of(WIFI_LOCKED).expect("locked item");
+    let fg = unsafe { GetForegroundWindow() };
+    if focus {
+        d.click(lx, ly);
+        d.settle("input row");
+        c.check(d.model.input_open && d.island.has_keyboard_focus(), "click locked network opens input and takes focus");
+        let is_fg = unsafe { GetForegroundWindow() } == d.island.hwnd();
+        println!("island foreground={is_fg}");
+        for ch in "matkhau123".encode_utf16() {
+            d.send(WM_CHAR, ch as usize);
+        }
+        d.send(WM_KEYDOWN, 0x08); // Backspace
+        d.send(WM_KEYDOWN, 0x25); // Left
+        c.check(d.model.field.display(true) == "matkhau12" && d.model.field.cursor() == 8, "typing, backspace, left");
+        d.send(WM_KEYDOWN, 0x0D); // Enter
+        c.check(d.model.submits == vec![9] && !d.island.has_keyboard_focus(), "enter submits and releases focus");
+        let back = unsafe { GetForegroundWindow() };
+        c.check(back == fg || fg.is_invalid(), "foreground returned to previous window");
+        if back != fg && !fg.is_invalid() {
+            unsafe {
+                let _ = SetForegroundWindow(fg);
+            }
+        }
+        // Mất kích hoạt khi đang nhập → đóng bảng (kể cả khi giữ mở).
+        d.settle("input closed");
+        let (lx, ly) = d.center_of(WIFI_LOCKED).expect("locked item");
+        d.click(lx, ly);
+        d.settle("input row 2");
+        let closed = d.model.closed;
+        d.send(WM_ACTIVATE, WA_INACTIVE as usize);
+        unsafe {
+            let _ = SetForegroundWindow(fg);
+        }
+        d.settle("deactivate->idle");
+        c.check(d.model.closed == closed + 1 && d.snap().state == PillState::Idle, "deactivation closes the panel");
+        c.check(d.model.focus_events.iter().filter(|f| **f).count() == 2, "on_keyboard_focus(true) twice");
+        d.island.set_hold_open(false);
+        d.island.set_state(PillState::Expanded);
+        d.settle("idle->expanded 2");
+        d.open(PanelKind::Network);
+        d.settle("expanded->network");
+    } else {
+        // Không giành foreground: chỉ kiểm phím khi island chưa nhận phím (bị bỏ qua).
+        d.send(WM_CHAR, 'x' as usize);
+        c.check(d.model.field.display(true).is_empty(), "WM_CHAR ignored without keyboard focus");
+    }
+
+    // Rời chuột: 1,5 s rồi đóng; quay lại thì huỷ.
+    d.island.set_hold_open(false);
+    let (x, y) = d.center_of(WidgetId(10)).expect("settings link");
+    d.mouse(WM_MOUSEMOVE, 0, x, y);
+    d.send(WM_MOUSELEAVE, 0);
+    c.check(d.snap().leave_armed, "leave arms 1.5 s timer");
+    d.pump(700);
+    d.mouse(WM_MOUSEMOVE, 0, x, y);
+    c.check(!d.snap().leave_armed, "re-entry cancels the timer");
+    // TrackMouseEvent vừa post WM_MOUSELEAVE (chuột thật không ở đây): đếm lại từ đầu.
+    let t = Instant::now();
+    let closed = d.model.closed;
+    while d.model.closed == closed && t.elapsed() < Duration::from_millis(3000) {
+        d.pump(50);
+    }
+    let waited = t.elapsed().as_millis();
+    println!("leave closed after {waited} ms");
+    c.check(d.model.closed == closed + 1 && (1400..2000).contains(&waited), "panel closes ~1.5 s after leave");
+    d.settle("panel->idle");
+    check_rects(d, &mut c, "idle-after");
+
+    for (name, frames, ms) in &d.anims {
+        let fps = if *ms > 0 { *frames as f64 * 1000.0 / *ms as f64 } else { 0.0 };
+        println!("anim {name}: frames={frames} ms={ms} fps={fps:.0}");
+    }
+    c.ok
 }

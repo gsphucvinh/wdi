@@ -362,6 +362,10 @@ impl Gfx {
         Ok(())
     }
 
+    pub fn has_surface(&self) -> bool {
+        self.surface.is_some()
+    }
+
     /// Lỗi `e` có phải do mất thiết bị (mã lỗi, D3D báo removed, hoặc DComp báo thiết bị hỏng).
     pub fn device_lost(&self, e: &Error) -> bool {
         is_device_lost(e.code())

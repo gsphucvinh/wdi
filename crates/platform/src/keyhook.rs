@@ -169,7 +169,8 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
             Some((ChordAction::Swallow, ..)) => return LRESULT(1),
             Some((ChordAction::Fire, target, fire_msg)) => {
                 // Chỉ post: không chờ luồng chính.
-                let _ = PostMessageW(Some(HWND(target as *mut _)), fire_msg, WPARAM(0), LPARAM(0));
+                let posted = PostMessageW(Some(HWND(target as *mut _)), fire_msg, WPARAM(0), LPARAM(0));
+                log::line(&format!("chord_fire posted={}", posted.is_ok()));
                 return LRESULT(1);
             }
             Some((ChordAction::Replay(keys), ..)) => {

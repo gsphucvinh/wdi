@@ -59,6 +59,8 @@ enum Ev {
     Expanding,
     DisplayChanged,
     ClockTick,
+    /// Island bắt đầu/thôi nhận phím (ô nhập của bảng).
+    KeyboardFocus(bool),
     TestPanic,
 }
 
@@ -121,6 +123,8 @@ struct App {
     /// Người dùng bật island (phím tắt); toàn màn hình chỉ ẩn tạm.
     user_visible: bool,
     fullscreen: bool,
+    /// Island đang nhận phím: phím tắt ` + Space tắt để ` gõ vào ô nhập không bị nuốt.
+    text_focus: bool,
     logged_icon_count: usize,
     reshown_count: u32,
     chord: Option<ChordHook>,
@@ -207,6 +211,15 @@ impl App {
         }
     }
 
+    /// Phím tắt ` + Space chỉ bật khi không có app toàn màn hình và island không nhận phím.
+    fn sync_chord(&self) {
+        if let Some(chord) = &self.chord {
+            let on = !self.fullscreen && !self.text_focus;
+            log_line(&format!("chord_enabled={on} fullscreen={} text_focus={}", self.fullscreen, self.text_focus));
+            chord.set_enabled(on);
+        }
+    }
+
     fn handle(&mut self, ev: Ev, guard: &Guard) {
         match ev {
             Ev::TrayChanged => {
@@ -268,13 +281,12 @@ impl App {
                 self.fullscreen = on;
                 self.island.show(self.user_visible && !on);
                 // Game toàn màn hình hay dùng ` mở console: để phím đi thẳng.
-                if let Some(chord) = &self.chord {
-                    chord.set_enabled(!on);
-                }
+                self.sync_chord();
             }
             Ev::AppBar(AppBarNotify::Other) => {}
             Ev::Hotkey => {
                 self.user_visible = !self.user_visible;
+                log_line(&format!("hotkey user_visible={} fullscreen={}", self.user_visible, self.fullscreen));
                 if self.user_visible {
                     self.register_appbar();
                     self.island.show(!self.fullscreen);
@@ -299,6 +311,10 @@ impl App {
                 guard.rehide();
             }
             Ev::ClockTick => self.update_clock(),
+            Ev::KeyboardFocus(on) => {
+                self.text_focus = on;
+                self.sync_chord();
+            }
             Ev::TestPanic => panic!("--test-panic"),
         }
     }
@@ -392,6 +408,7 @@ fn run(
     let restored = guard.restored_flag();
     island.on_hit(Box::new(|hit, button, x, y| push(Ev::Hit(hit, button, x, y))));
     island.on_expand(Box::new(|| push(Ev::Expanding)));
+    island.on_keyboard_focus(Box::new(|on| push(Ev::KeyboardFocus(on))));
     island.set_message_hook(Box::new(move |msg, wparam: WPARAM, lparam: LPARAM| {
         let handled = Some(LRESULT(0));
         match msg {
@@ -478,7 +495,7 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new() };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new() };
     app.refresh_tray();
     app.refresh_system();
     app.update_clock();
