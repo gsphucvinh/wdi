@@ -162,3 +162,22 @@ fn posted_state_follows_plug_and_battery_loss() {
     assert!(!m.holds_open());
     assert_eq!(m.focused_input(), None);
 }
+
+#[test]
+fn quick_mode_clicks_apply_only_the_last_readback() {
+    // T9 M1: Performance rồi Saver nhanh; kết quả đọc lại của lệnh cũ không đè lựa chọn mới.
+    let mut m = BatteryModel::new(on_battery(), ModeState::Mode(PowerMode::Balanced));
+    assert_eq!(m.input(PanelInput::Click(PERFORMANCE)), vec![Action::SetPowerMode(PowerMode::Performance)]);
+    assert_eq!(m.input(PanelInput::Click(SAVER)), vec![Action::SetPowerMode(PowerMode::Saver)]);
+    m.posted(TAG_MODE, Box::new(ModeState::Mode(PowerMode::Performance)));
+    assert_eq!(segmented(&m.rows()).unwrap().1, Some(0), "older readback ignored");
+    m.posted(TAG_MODE, Box::new(ModeState::Mode(PowerMode::Saver)));
+    assert_eq!(segmented(&m.rows()).unwrap().1, Some(0));
+    // Lệnh cũ hỏng khi lệnh mới còn chờ: không ẩn phần chọn; lệnh cuối hỏng thì ẩn.
+    m.input(PanelInput::Click(BALANCED));
+    m.input(PanelInput::Click(PERFORMANCE));
+    m.worker_failed(TAG_MODE);
+    assert_eq!(segmented(&m.rows()).unwrap().1, Some(2));
+    m.worker_failed(TAG_MODE);
+    assert!(segmented(&m.rows()).is_none());
+}

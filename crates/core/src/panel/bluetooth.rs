@@ -374,12 +374,19 @@ impl PanelModel for BluetoothModel {
         }
     }
 
-    /// Việc nối/ngắt/quên panic: coi như thất bại để gỡ trạng thái bận.
+    /// Việc nối/ngắt/quên panic: coi như thất bại để gỡ trạng thái bận. Việc đọc radio / danh sách hỏng khi chưa có
+    /// giá trị: coi như không có adapter / không có thiết bị, để bảng không kẹt ở "Đang đọc…" (giá trị đã biết giữ
+    /// nguyên).
     fn worker_failed(&mut self, tag: u32) -> Vec<Action> {
-        if tag == TAG_OP {
-            if let Some(id) = self.busy.as_ref().map(|b| b.id.clone()) {
-                return self.op_finished(&id, false);
+        match tag {
+            TAG_OP => {
+                if let Some(id) = self.busy.as_ref().map(|b| b.id.clone()) {
+                    return self.op_finished(&id, false);
+                }
             }
+            TAG_RADIO if self.radio.is_none() => self.set_radio(None),
+            TAG_PAIRED if self.paired.is_none() => self.set_paired(Vec::new()),
+            _ => {}
         }
         Vec::new()
     }

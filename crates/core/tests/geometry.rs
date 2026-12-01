@@ -76,6 +76,8 @@ const FHD: Rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
     let clock = clock_rect(s);
     assert!(sys_icon_slot(0, 3, s).left as f32 > clock.right);
     assert_eq!(sys_icon_px(s) % 2, 0);
+    // Phase0 M13: count = 0 không tràn, như một ô sát phải.
+    assert_eq!(sys_icon_slot(0, 0, s), sys_icon_slot(0, 1, s));
 }
 
 #[test] fn date_left_of_clock() {

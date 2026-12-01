@@ -69,16 +69,25 @@ pub fn format_remaining(seconds: u32) -> String {
 pub struct BatteryModel {
     info: Option<PowerInfo>,
     mode: ModeState,
+    /// Số lệnh `SetPowerMode` chưa có kết quả đọc lại (T9 M1). Chỉ kết quả của lệnh cuối còn chờ được áp: hai lần
+    /// bấm nhanh thì kết quả cũ (về sớm hay muộn) không đè lựa chọn mới.
+    mode_pending: u32,
 }
 
 impl BatteryModel {
     pub fn new(info: PowerInfo, mode: ModeState) -> Self {
-        Self { info: Some(info), mode }
+        Self { info: Some(info), mode, mode_pending: 0 }
     }
 
     /// Không đọc được pin (bảng mở đúng lúc pin bị tháo / dịch vụ nguồn lỗi): dòng trạng thái + Settings.
     pub fn without_battery(mode: ModeState) -> Self {
-        Self { info: None, mode }
+        Self { info: None, mode, mode_pending: 0 }
+    }
+
+    /// Một lệnh đổi chế độ xong (đọc lại hoặc hỏng): `true` khi không còn lệnh nào chờ (kết quả này là mới nhất).
+    fn mode_settled(&mut self) -> bool {
+        self.mode_pending = self.mode_pending.saturating_sub(1);
+        self.mode_pending == 0
     }
 
     pub fn set_snapshot(&mut self, s: PowerSnapshot) {
@@ -103,6 +112,7 @@ impl BatteryModel {
         }
         // Chọn ngay (lạc quan); kết quả đọc lại (`TAG_MODE`) sửa nếu Windows không nhận.
         self.mode = ModeState::Mode(mode);
+        self.mode_pending += 1;
         vec![Action::SetPowerMode(mode)]
     }
 }
@@ -169,7 +179,9 @@ impl PanelModel for BatteryModel {
             }
             TAG_MODE => {
                 if let Ok(m) = payload.downcast::<ModeState>() {
-                    self.mode = *m;
+                    if self.mode_settled() {
+                        self.mode = *m;
+                    }
                 }
             }
             _ => {}
@@ -177,9 +189,10 @@ impl PanelModel for BatteryModel {
         Vec::new()
     }
 
-    /// Lệnh đổi chế độ hỏng (panic): không biết Windows đang ở chế độ nào → ẩn phần chọn.
+    /// Lệnh đổi chế độ hỏng (panic): không biết Windows đang ở chế độ nào → ẩn phần chọn (trừ khi còn lệnh mới hơn
+    /// đang chờ: kết quả của nó quyết định).
     fn worker_failed(&mut self, tag: u32) -> Vec<Action> {
-        if tag == TAG_MODE {
+        if tag == TAG_MODE && self.mode_settled() {
             self.mode = ModeState::Unavailable;
         }
         Vec::new()

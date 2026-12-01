@@ -333,7 +333,9 @@ pub fn sys_icon_slot(index: usize, count: usize, scale: f32) -> Rect {
     let pitch = size + dip_to_px(SYS_ICON_GAP_DIP, scale);
     let pill = to_rect(pill_at(1.0, scale).0);
     let right_most = pill.right - dip_to_px(CONTENT_PAD_DIP, scale);
-    let from_right = (count - 1 - index.min(count - 1)) as i32;
+    // `count` = 0 không tràn (Phase0 M13): coi như một ô.
+    let last = count.saturating_sub(1);
+    let from_right = (last - index.min(last)) as i32;
     let right = right_most - from_right * pitch;
     let (top, bottom) = row1(scale);
     let top = ((top + bottom) / 2.0 - size as f32 / 2.0).round() as i32;

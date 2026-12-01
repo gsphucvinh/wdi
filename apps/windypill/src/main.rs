@@ -12,7 +12,7 @@ use log::log_line;
 use monitor::{primary_monitor, primary_work_area};
 use panels::{now_ms, system_opener, trim_working_set, Panels, Reload, SysPanel, VolumeKeep};
 use windows::core::{w, Result};
-use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::System::SystemInformation::{GetLocalTime, GetSystemTimeAsFileTime};
 use windows::Win32::System::Threading::{
@@ -22,12 +22,13 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, KillTimer, MsgWaitForMultipleObjectsEx, PeekMessageW, PostQuitMessage, RegisterWindowMessageW,
-    SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_APP, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_ENDSESSION, WM_QUERYENDSESSION, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER,
+    SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PM_REMOVE,
+    QS_ALLINPUT, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT,
+    WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
 };
 use windypill_core::appearance::Appearance;
 use windypill_core::context_menu::{MenuCmd, MenuState};
-use windypill_core::geometry::{tray_icon_px, Hit, PillState, Rect};
+use windypill_core::geometry::{tray_icon_px, Hit, Rect};
 use windypill_core::glyphs::{battery_svg, bluetooth_svg, network_svg, volume_svg, BtGlyph, Net};
 use windypill_core::panel::battery::{self, PowerSnapshot};
 use windypill_core::panel::bluetooth as bt;
@@ -882,8 +883,13 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let quit: HANDLE = unsafe { CreateEventW(None, false, false, w!("Local\\WindyPill.Quit"))? };
-    // Cho script kiểm thử mở/thu viên thuốc mà không cần điều khiển chuột của người dùng.
+    // Cho script kiểm thử mở/thu viên thuốc mà không cần điều khiển chuột của người dùng. Chỉ bản debug (Phase0 M7).
+    #[cfg(debug_assertions)]
     let debug_toggle: HANDLE = unsafe { CreateEventW(None, false, false, w!("Local\\WindyPill.DebugToggle"))? };
+    #[cfg(debug_assertions)]
+    let events = [quit, debug_toggle];
+    #[cfg(not(debug_assertions))]
+    let events = [quit];
     unsafe {
         let _ = ResetEvent(quit);
     }
@@ -910,12 +916,13 @@ fn main() -> Result<()> {
     }
     log_line(&format!("stage=taskbar_hidden hiding={}", guard.is_hiding()));
 
-    let result = run(island, look, (monitor, scale), &guard, [quit, debug_toggle], test_panic);
+    let result = run(island, look, (monitor, scale), &guard, &events, test_panic);
 
     drop(watch);
     drop(guard);
     unsafe {
         let _ = CloseHandle(quit);
+        #[cfg(debug_assertions)]
         let _ = CloseHandle(debug_toggle);
         let _ = CloseHandle(mutex);
     }
@@ -928,7 +935,7 @@ fn run(
     look: Appearance,
     (monitor, scale): (Rect, f32),
     guard: &Guard,
-    events: [HANDLE; 2],
+    events: &[HANDLE],
     test_panic: bool,
 ) -> Result<()> {
     // 4. Hook của island.
@@ -990,6 +997,15 @@ fn run(
             }
             WM_DISPLAYCHANGE | WM_SETTINGCHANGE => {
                 push(Ev::DisplayChanged);
+                None
+            }
+            // Đổi giờ hệ thống / thức dậy sau ngủ: đồng hồ vẽ lại và hẹn lại timer phút ngay (Phase0 M6).
+            WM_TIMECHANGE => {
+                push(Ev::ClockTick);
+                None
+            }
+            WM_POWERBROADCAST if matches!(wparam.0 as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) => {
+                push(Ev::ClockTick);
                 None
             }
             // Hết phiên (đăng xuất/tắt máy/Restart Manager): tiến trình có thể bị dừng ngay sau khi
@@ -1077,12 +1093,19 @@ fn run(
     let (mut anim_start, mut anim_frames) = (None::<std::time::Instant>, 0u32);
     'outer: loop {
         let timeout = if app.island.animating() { 0 } else { INFINITE };
-        let wait = unsafe { MsgWaitForMultipleObjectsEx(Some(&events), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        let wait = unsafe { MsgWaitForMultipleObjectsEx(Some(events), timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
         if wait == WAIT_OBJECT_0 {
             log_line("quit_event");
             break;
         }
+        if wait == WAIT_FAILED {
+            // Phase0 M8: không coi là có message (vòng lặp quay rỗng). Thoát theo đường dọn thường (guard trả taskbar).
+            log_line(&format!("wait_failed {:#x}", unsafe { GetLastError() }.0));
+            break;
+        }
+        #[cfg(debug_assertions)]
         if wait.0 == WAIT_OBJECT_0.0 + 1 {
+            use windypill_core::geometry::PillState;
             let next = if app.island.state() == PillState::Idle { PillState::Expanded } else { PillState::Idle };
             app.island.set_state(next);
         }

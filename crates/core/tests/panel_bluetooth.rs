@@ -409,3 +409,22 @@ fn loading_then_empty() {
     m.set_paired(Vec::new());
     assert!(status_texts(&m.rows()).iter().any(|t| t == "Chưa ghép đôi thiết bị nào"));
 }
+
+#[test]
+fn failed_reads_do_not_stay_loading() {
+    use windypill_core::panel::bluetooth::TAG_PAIRED;
+    // Việc đọc radio hỏng khi chưa có giá trị: "Không tìm thấy Bluetooth", không kẹt "Đang đọc…".
+    let mut m = BluetoothModel::new(true);
+    m.worker_failed(TAG_RADIO);
+    assert_eq!(status_texts(&m.rows()), vec!["Không tìm thấy Bluetooth".to_owned()]);
+    // Đọc danh sách hỏng: danh sách rỗng.
+    let mut m = BluetoothModel::new(true);
+    m.set_radio(Some(true));
+    m.worker_failed(TAG_PAIRED);
+    assert!(status_texts(&m.rows()).iter().any(|t| t == "Chưa ghép đôi thiết bị nào"));
+    // Giá trị đã biết: giữ nguyên.
+    let mut m = ready(true);
+    m.worker_failed(TAG_RADIO);
+    m.worker_failed(TAG_PAIRED);
+    assert_eq!(format!("{:?}", m.rows()), format!("{:?}", ready(true).rows()));
+}
