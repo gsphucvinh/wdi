@@ -7,7 +7,7 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 
 ## Status
 Giai đoạn 1a xong và đã merge vào `main` (44b65eb); báo cáo `docs/spike/system-panels-results.md`.
-Giai đoạn 1b trên nhánh `feat/dashboard-modules`: Bill đã duyệt hành vi, spec đã viết, chờ Bill đọc spec; chưa có plan, chưa có code.
+Giai đoạn 1b trên nhánh `feat/dashboard-modules`: Bill đã duyệt hành vi và spec; plan 7 task đã viết, chờ Bill đọc; chưa có code.
 
 ## Decisions
 **Sản phẩm**
@@ -43,7 +43,7 @@ Giai đoạn 1b trên nhánh `feat/dashboard-modules`: Bill đã duyệt hành v
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn kiểm tra tay 7–15 của Task 11, Shift+`, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn (O1–O6)
 3. [x] Giai đoạn 1a · Bảng hệ thống
-4. [~] Giai đoạn 1b · Khung dashboard module — spec chờ Bill đọc; còn plan, build (SDD), thử tay, merge
+4. [~] Giai đoạn 1b · Khung dashboard module — spec xong, plan chờ Bill đọc; còn build (SDD), thử tay, merge
 5. [ ] Giai đoạn 1c · Phần còn lại của MVP lõi (nhạc đang phát, timer, lịch…)
 6. [ ] Giai đoạn 2 · Thay taskbar
 7. [ ] Giai đoạn 3 · Tiện ích Windows (thông báo, chụp/quay, ghi âm, OCR…)
@@ -52,9 +52,9 @@ Giai đoạn 1b trên nhánh `feat/dashboard-modules`: Bill đã duyệt hành v
 10. [ ] Giai đoạn 6 · Nâng cao và phát hành
 
 ## Next session
-1. Nhận ý kiến Bill về `docs/superpowers/specs/2026-12-01-dashboard-modules-design.md`; sửa spec nếu cần, commit
-2. Viết plan `docs/superpowers/plans/<ngày>-dashboard-modules.md` (skill writing-plans): task nhỏ, mỗi task ghi file:line và mẫu theo (`crates/core/src/panel/volume.rs`, `apps/windypill/src/panels.rs`)
-3. Chạy SDD trong `.superpowers/sdd/<ngày>-dashboard-modules/` theo các quy tắc tiết kiệm token ở Decisions; gom thử tay cuối ≤ 15 điểm cho Bill
+1. Nhận ý kiến Bill về plan `docs/superpowers/plans/2026-12-01-dashboard-modules.md` (7 task); sửa nếu cần, commit
+2. Chạy SDD trong `.superpowers/sdd/2026-12-01-dashboard-modules/` theo các quy tắc tiết kiệm token ở Decisions (Task 1+2 core thuần có thể song song worktree; Task 3→4→6 nối tiếp; Task 5 song song được với 3–4)
+3. Task 7: gom thử tay ≤ 15 điểm cho Bill, rồi viết `docs/spike/dashboard-modules-results.md`
 
 ## Open
 - Khay thiếu app không đăng ký lại khi nhận TaskbarCreated (NVDisplay.Container, PowerToys.Awake…); đề xuất đọc toolbar khay của Explorer lúc khởi động — chờ Bill duyệt.
@@ -76,7 +76,7 @@ Giai đoạn 1b trên nhánh `feat/dashboard-modules`: Bill đã duyệt hành v
 ## Pointers
 - `.superpowers/sdd/2026-12-01-system-panels/` (git-ignored): `progress.md` sổ chung (mọi `Ruling:`, Minor deferred); `task-<n>-brief/report/review.md`; `final-review.md` soát toàn nhánh (bảng triage Minor); `final-fix-report.md`; `manual-test-final.md` (Bill đã pass)
 - `apps/windypill/src/panels.rs` — bộ điều khiển bảng; mẫu bảng mới: `crates/core/src/panel/volume.rs` + `crates/platform/src/audio.rs`; lỗi tự tắt: `crates/core/src/panel/notice.rs`
-- `docs/superpowers/specs/2026-12-01-dashboard-modules-design.md` — spec Giai đoạn 1b
+- `docs/superpowers/specs/2026-12-01-dashboard-modules-design.md` — spec 1b; `docs/superpowers/plans/2026-12-01-dashboard-modules.md` — plan 1b
 - `docs/superpowers/plans/2026-12-01-system-panels.md` — kế hoạch 1a (mẫu cho plan 1b); `docs/spike/system-panels-results.md` — kết quả 1a, Minor còn mở
 - `.superpowers/sdd/2026-12-01-system-panels/phase0-review.md` — Minor Giai đoạn 0; `docs/spike/phase0-results.md` — báo cáo Cổng A
 - `WDI — Overall Plan.md` (gốc repo, chưa commit) — kế hoạch tổng; bản gốc https://claude.ai/artifact/LMBUP8b41M1w2DgpveyoiJ
