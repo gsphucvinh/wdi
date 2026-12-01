@@ -505,6 +505,60 @@ fn link_state_ends_stuck_attempt() {
     assert!(matches!(&rows[item_pos(&rows, "B")], Row::Item { subtitle: Some(s), .. } if s == "Đã kết nối"));
 }
 
+fn connect(ssid: &[u8], o: ConnectOutcome) -> Box<WifiUpdate> {
+    Box::new(WifiUpdate::Connect(ssid.to_vec(), o))
+}
+
+/// Profile vừa tạo chỉ bị xoá khi model nhận thất bại đó là của lượt đang chờ (lớp app làm theo `WifiDropCreated`):
+/// kết quả "đã huỷ" muộn của lượt trước không được xoá profile của lượt mới.
+#[test]
+fn created_profile_dropped_only_for_counted_failures() {
+    let mut m = model();
+    // Mạng mở D: Kết nối → Huỷ → Kết nối lại ngay → "đã huỷ" của lượt cũ tới.
+    strip_click(&mut m, 3, CONNECT);
+    assert_eq!(click(&mut m, CANCEL), vec![Action::WifiCancel { ssid: b"D".to_vec() }]);
+    assert_eq!(click(&mut m, CONNECT).len(), 1);
+    assert!(m.posted(TAG_UPDATE, connect(b"D", ConnectOutcome::Failed(0x38001))).is_empty(), "stale: keep profile");
+    assert!(busy(&m));
+    // Lượt mới bắt đầu rồi thất bại: xoá profile của nó.
+    m.posted(TAG_UPDATE, Box::new(WifiUpdate::Started(b"D".to_vec())));
+    assert_eq!(
+        m.posted(TAG_UPDATE, connect(b"D", ConnectOutcome::Failed(0x2800B))),
+        vec![Action::WifiDropCreated { ssid: b"D".to_vec() }]
+    );
+    // Mạng đã lưu thất bại: không có profile mới để xoá.
+    strip_click(&mut m, 1, CONNECT);
+    assert!(m.posted(TAG_UPDATE, connect(b"B", ConnectOutcome::WrongPassword)).is_empty());
+    // Kết quả của mạng khác (Windows tự nối): không xoá gì.
+    assert!(m.posted(TAG_UPDATE, connect(b"Z", ConnectOutcome::Failed(1))).is_empty());
+}
+
+#[test]
+fn drop_created_uses_attempt_ssid() {
+    let mut m = model();
+    strip_click(&mut m, 2, CONNECT);
+    type_str(&mut m, "12345678");
+    m.input(PanelInput::Key(EditKey::Enter));
+    m.posted(TAG_UPDATE, Box::new(WifiUpdate::Started(b"C".to_vec())));
+    // Thất bại không mang SSID: profile cần xoá là của lượt đang chờ (C).
+    assert_eq!(
+        m.posted(TAG_UPDATE, connect(b"", ConnectOutcome::Failed(1))),
+        vec![Action::WifiDropCreated { ssid: b"C".to_vec() }]
+    );
+    // Lưới an toàn và lệnh bị từ chối cũng xoá.
+    strip_click(&mut m, 3, CONNECT);
+    m.posted(TAG_UPDATE, Box::new(WifiUpdate::Started(b"D".to_vec())));
+    assert_eq!(
+        m.posted(TAG_UPDATE, Box::new(WifiUpdate::Link(LinkState::Idle))),
+        vec![Action::WifiDropCreated { ssid: b"D".to_vec() }]
+    );
+    assert_eq!(click(&mut m, CONNECT).len(), 1, "strip of D stays open after the failure");
+    assert_eq!(
+        m.posted(TAG_UPDATE, Box::new(WifiUpdate::RequestFailed(5))),
+        vec![Action::WifiDropCreated { ssid: b"D".to_vec() }]
+    );
+}
+
 #[test]
 fn failure_without_ssid_after_start_counts() {
     let mut m = model();

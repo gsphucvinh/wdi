@@ -304,6 +304,8 @@ pub struct WifiModel {
     expanded: Option<Vec<u8>>,
     /// SSID có ô mật khẩu đang mở.
     entry: Option<Vec<u8>>,
+    /// Lệnh phát ra trong lúc xử lý một cập nhật (trả về từ `posted`).
+    out: Vec<Action>,
     field: TextField,
     reveal: bool,
     /// Lỗi hiện dưới mạng: (SSID, chữ).
@@ -327,6 +329,7 @@ impl WifiModel {
             cancelled: None,
             expanded: None,
             entry: None,
+            out: Vec::new(),
             field: TextField::new(FieldKind::WpaPassword),
             reveal: false,
             error: None,
@@ -403,6 +406,11 @@ impl WifiModel {
     /// lại ô mật khẩu (profile vừa tạo đã bị lớp app xoá: mạng lại là "chưa lưu").
     fn fail(&mut self, o: ConnectOutcome) {
         let Some(a) = self.connecting.take() else { return };
+        if a.kind != AttemptKind::Saved {
+            // Profile phiên vừa tạo cho lượt này vô dụng (khoá sai / không nối được): lớp app xoá, theo SSID của lượt
+            // (thông báo lỗi có thể không mang SSID).
+            self.out.push(Action::WifiDropCreated { ssid: a.ssid.clone() });
+        }
         let wrong = o == ConnectOutcome::WrongPassword;
         let text = match (a.kind, wrong) {
             (AttemptKind::NewSecured, true) => "Sai mật khẩu",
@@ -627,6 +635,8 @@ impl WifiModel {
     }
 
     fn apply(&mut self, u: WifiUpdate) -> Vec<Action> {
+        // Chỉ lệnh của cập nhật này (gọi thẳng `connect_result` ngoài `posted` không để lại lệnh cũ).
+        self.out.clear();
         match u {
             WifiUpdate::Radio(on) => return self.radio_readback(on),
             WifiUpdate::Networks(v) => self.set_networks(v),
@@ -637,7 +647,7 @@ impl WifiModel {
             WifiUpdate::Started(ssid) => self.started(&ssid),
             WifiUpdate::Link(l) => self.link(l),
         }
-        Vec::new()
+        std::mem::take(&mut self.out)
     }
 
     fn busy_rows(rows: &mut Vec<Row>) {

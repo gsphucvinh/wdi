@@ -54,19 +54,66 @@ fn physical_character_goes_straight_to_the_field() {
     assert_eq!(t.feed(phys(VK_A, true, None)), swallow(vec![]));
 }
 
+const BS: Deliver = Deliver::Key(VK_BACK);
+
+/// Phím sửa (Backspace, Delete, mũi tên, Home/End, Enter, Esc) đi cùng một đường với ký tự đã bắt (post cho
+/// island): gõ nhanh không bị đảo thứ tự (message post được lấy trước input).
 #[test]
-fn editing_keys_and_shortcuts_pass() {
+fn editing_keys_share_the_posted_stream() {
     let mut t = active();
     for (vk, ch) in [
         (VK_BACK, Some('\u{8}')),
+        (0x2E, None), // Delete
+        (VK_LEFT, None),
+        (0x27, None), // Right
+        (0x24, None), // Home
+        (0x23, None), // End
         (VK_RETURN, Some('\r')),
         (VK_ESCAPE, Some('\u{1b}')),
-        (VK_TAB, Some('\t')),
-        (VK_LEFT, None),
     ] {
-        assert_eq!(t.feed(phys(vk, false, ch)), pass(), "{vk:#x}");
-        assert_eq!(t.feed(phys(vk, true, None)), pass(), "{vk:#x} up");
+        assert_eq!(t.feed(phys(vk, false, ch)), swallow(vec![Deliver::Key(vk)]), "{vk:#x}");
+        assert_eq!(t.feed(phys(vk, true, None)), swallow(vec![]), "{vk:#x} up");
     }
+    // Tab không phải phím sửa của ô: đi đường thường.
+    assert_eq!(t.feed(phys(VK_TAB, false, Some('\t'))), pass());
+    assert_eq!(t.feed(phys(VK_TAB, true, None)), pass());
+    // Ctrl+mũi tên, Ctrl+Backspace: phím tắt, đi đường thường.
+    let ctrl_left = KeyEvent { vk: VK_LEFT, up: false, injected: false, ctrl_or_alt: true, ch: None };
+    assert_eq!(t.feed(ctrl_left), pass());
+}
+
+#[test]
+fn fast_typing_keeps_order() {
+    let mut t = active();
+    let mut stream = Vec::new();
+    for e in [
+        phys(0x58, false, Some('x')),
+        phys(VK_BACK, false, Some('\u{8}')),
+        phys(0x58, true, None),
+        phys(0x59, false, Some('y')),
+        phys(VK_BACK, true, None),
+        phys(0x59, true, None),
+    ] {
+        let v = t.feed(e);
+        assert!(v.swallow, "every key of the burst goes through the posted stream");
+        stream.extend(v.deliver);
+    }
+    assert_eq!(stream, vec![Deliver::Char('x'), BS, Deliver::Char('y')]);
+}
+
+#[test]
+fn deactivate_returns_held_backspaces() {
+    let mut t = active();
+    t.feed(inj(VK_BACK, false, None));
+    t.feed(inj(VK_BACK, true, None));
+    assert_eq!(t.set_active(false), vec![BS], "an injected Backspace is never lost");
+    t.set_active(true);
+    assert_eq!(t.set_active(true), vec![]);
+}
+
+#[test]
+fn shortcuts_pass() {
+    let mut t = active();
     // Ctrl+V (dán), Alt+…: không dịch, đi đường thường.
     let ctrl_v = KeyEvent { vk: VK_V, up: false, injected: false, ctrl_or_alt: true, ch: Some('\u{16}') };
     assert_eq!(t.feed(ctrl_v), pass());
@@ -123,12 +170,12 @@ fn injected_backspace_not_followed_by_rewrite_is_kept() {
     assert_eq!(t.feed(inj(VK_BACK, false, None)), swallow(vec![]));
     assert_eq!(t.feed(inj(VK_BACK, true, None)), swallow(vec![]));
     // Tiếp theo là ký tự ASCII tiêm vào: Backspace được trả lại cho ô trước, rồi ký tự đi đường thường.
-    assert_eq!(t.feed(inj(VK_A, false, Some('a'))), Verdict { swallow: false, deliver: vec![Deliver::Backspace], rehook: false });
+    assert_eq!(t.feed(inj(VK_A, false, Some('a'))), Verdict { swallow: false, deliver: vec![BS], rehook: false });
     t.feed(inj(VK_BACK, false, None));
     // Hoặc phím thật: Backspace trước, rồi chữ.
     assert_eq!(
         t.feed(phys(VK_A, false, Some('b'))),
-        swallow(vec![Deliver::Backspace, Deliver::Char('b')])
+        swallow(vec![BS, Deliver::Char('b')])
     );
 }
 

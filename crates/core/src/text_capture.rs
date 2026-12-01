@@ -5,6 +5,7 @@
 //! Khi ô có focus, hook của WindyPill (cài lại để đứng đầu chuỗi hook) dịch phím vật lý sang ký tự và đưa thẳng vào
 //! ô, nuốt phím đó: bộ gõ không thấy nên không biến đổi. Dự phòng khi một hook khác vẫn đứng trước: cặp
 //! "Backspace tiêm + ký tự không phải ASCII tiêm" bị bỏ cả hai (không xoá chữ), và xin cài lại hook.
+//! Phím sửa (Backspace, Delete, mũi tên, Home/End, Enter, Esc) cũng đi đường post như ký tự: một hàng có thứ tự.
 //! Logic thuần ở đây; hook thật ở `windypill_platform::keyhook`.
 
 /// `VK_BACK`.
@@ -25,11 +26,18 @@ pub struct KeyEvent {
     pub ch: Option<char>,
 }
 
-/// Thứ đưa thẳng vào ô nhập (lớp hệ thống post cho cửa sổ island).
+/// Phím sửa của ô nhập: khi đang bắt, chúng cũng đi qua đường post (cùng hàng với ký tự đã bắt), vì message post
+/// được lấy trước input — đi hai đường thì "x, Backspace, y" gõ nhanh có thể thành "y, Backspace".
+/// Backspace, Enter, Esc, End, Home, Left, Right, Delete.
+pub const EDIT_KEYS: [u32; 8] = [VK_BACK, 0x0D, 0x1B, 0x23, 0x24, 0x25, 0x27, 0x2E];
+
+/// Thứ đưa thẳng vào ô nhập (lớp hệ thống post cho cửa sổ island, theo đúng thứ tự).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Deliver {
+    /// Ký tự (thành `WM_CHAR`).
     Char(char),
-    Backspace,
+    /// Phím sửa `EDIT_KEYS` (thành `WM_KEYDOWN`).
+    Key(u32),
 }
 
 /// Quyết định cho một sự kiện: nuốt (không chuyển cho hook sau / ứng dụng), những gì đưa vào ô (trước sự kiện nếu
@@ -65,9 +73,12 @@ pub struct TextCapture {
 }
 
 impl TextCapture {
-    /// Bật khi ô nhập của island có focus, tắt khi mất; mỗi lần đổi bắt đầu lại từ đầu.
-    pub fn set_active(&mut self, on: bool) {
+    /// Bật khi ô nhập của island có focus, tắt khi mất; mỗi lần đổi bắt đầu lại từ đầu. Trả các Backspace tiêm còn
+    /// giữ lại (không bị mất): lớp hệ thống đưa cho cửa sổ cũ.
+    pub fn set_active(&mut self, on: bool) -> Vec<Deliver> {
+        let held = self.flush();
         *self = Self { active: on, ..Self::default() };
+        held
     }
 
     pub fn active(&self) -> bool {
@@ -87,7 +98,7 @@ impl TextCapture {
 
     fn flush(&mut self) -> Vec<Deliver> {
         let n = std::mem::take(&mut self.pending_backspace);
-        vec![Deliver::Backspace; n as usize]
+        vec![Deliver::Key(VK_BACK); n as usize]
     }
 
     fn physical(&mut self, e: KeyEvent) -> Verdict {
@@ -100,16 +111,18 @@ impl TextCapture {
         }
         self.rewriting = false;
         let mut deliver = self.flush();
-        match e.ch {
-            Some(c) if !e.ctrl_or_alt && !c.is_control() => {
-                if !self.held.contains(&e.vk) {
-                    self.held.push(e.vk);
-                }
-                deliver.push(Deliver::Char(c));
-                Verdict::swallow(deliver)
-            }
-            _ => Verdict::pass(deliver),
+        let item = match e.ch {
+            _ if e.ctrl_or_alt => None,
+            _ if EDIT_KEYS.contains(&e.vk) => Some(Deliver::Key(e.vk)),
+            Some(c) if !c.is_control() => Some(Deliver::Char(c)),
+            _ => None,
+        };
+        let Some(item) = item else { return Verdict::pass(deliver) };
+        if !self.held.contains(&e.vk) {
+            self.held.push(e.vk);
         }
+        deliver.push(item);
+        Verdict::swallow(deliver)
     }
 
     fn injected(&mut self, e: KeyEvent) -> Verdict {

@@ -18,7 +18,7 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, GetKeyState, GetKeyboardLayout, SendInput, ToUnicodeEx, INPUT, INPUT_0, INPUT_KEYBOARD,
-    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_BACK, VK_CAPITAL,
+    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VIRTUAL_KEY, VK_CAPITAL,
     VK_CONTROL, VK_LSHIFT, VK_LWIN, VK_MENU, VK_NUMLOCK, VK_RSHIFT, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -168,7 +168,8 @@ fn hook_thread(target: isize, msg: u32, enabled: Arc<AtomicBool>, tx: mpsc::Send
                 let on = m.lParam.0 != 0;
                 STATE.with(|s| {
                     if let Some(st) = s.borrow_mut().as_mut() {
-                        st.capture.set_active(on);
+                        // Backspace tiêm còn giữ: trả cho cửa sổ cũ, không mất.
+                        post_all(st.text_target, &st.capture.set_active(on));
                         st.text_target = m.lParam.0;
                         st.caps = m.wParam.0 & 1 != 0;
                         st.numlock = m.wParam.0 & 2 != 0;
@@ -325,6 +326,28 @@ fn translate(k: &KBDLLHOOKSTRUCT, target: isize, caps: bool, numlock: bool) -> O
     }
 }
 
+/// Đưa vào cửa sổ island theo đúng thứ tự, tất cả bằng message post (một hàng): ký tự (cả cặp surrogate) thành
+/// `WM_CHAR`, phím sửa thành `WM_KEYDOWN` như phím thật — island xử lý như thường.
+fn post_all(target: isize, deliver: &[Deliver]) {
+    if target == 0 {
+        return;
+    }
+    let hwnd = Some(HWND(target as *mut _));
+    for d in deliver {
+        match *d {
+            Deliver::Char(c) => {
+                let mut units = [0u16; 2];
+                for u in c.encode_utf16(&mut units) {
+                    let _ = unsafe { PostMessageW(hwnd, WM_CHAR, WPARAM(usize::from(*u)), LPARAM(0)) };
+                }
+            }
+            Deliver::Key(vk) => {
+                let _ = unsafe { PostMessageW(hwnd, WM_KEYDOWN, WPARAM(vk as usize), LPARAM(0)) };
+            }
+        }
+    }
+}
+
 /// Bắt phím cho ô nhập của island (chỉ khi đang bật và island là cửa sổ foreground). `Some(LRESULT(1))` = nuốt.
 fn capture(k: &KBDLLHOOKSTRUCT, up: bool, injected: bool) -> Option<LRESULT> {
     let (verdict, target) = STATE.with(|s| {
@@ -356,21 +379,7 @@ fn capture(k: &KBDLLHOOKSTRUCT, up: bool, injected: bool) -> Option<LRESULT> {
         let v = st.capture.feed(KeyEvent { vk: k.vkCode, up, injected, ctrl_or_alt, ch });
         Some((v, target))
     })?;
-    let hwnd = Some(HWND(target as *mut _));
-    for d in &verdict.deliver {
-        // Ký tự (cả cặp surrogate) thành WM_CHAR, Backspace thành WM_KEYDOWN như phím thật: island xử lý như thường.
-        match *d {
-            Deliver::Char(c) => {
-                let mut units = [0u16; 2];
-                for u in c.encode_utf16(&mut units) {
-                    let _ = unsafe { PostMessageW(hwnd, WM_CHAR, WPARAM(usize::from(*u)), LPARAM(0)) };
-                }
-            }
-            Deliver::Backspace => {
-                let _ = unsafe { PostMessageW(hwnd, WM_KEYDOWN, WPARAM(usize::from(VK_BACK.0)), LPARAM(0)) };
-            }
-        }
-    }
+    post_all(target, &verdict.deliver);
     if verdict.rehook {
         // Một hook khác vẫn đứng trước và viết lại chữ: đã bỏ cặp viết lại; xin luồng cài lại hook (sau khi hook trả về).
         let r = unsafe { PostThreadMessageW(GetCurrentThreadId(), WM_REHOOK, WPARAM(0), LPARAM(0)) };

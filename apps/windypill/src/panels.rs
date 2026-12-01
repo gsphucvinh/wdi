@@ -789,9 +789,9 @@ impl Panels {
     }
 
     /// Thông báo WLAN của bảng Wi-Fi đang mở → cập nhật cho model (đọc lại danh sách khi cần). Nối thất bại (mọi
-    /// mã — Windows báo sai mật khẩu khi nối tay bằng 0x2800B "network not available", không phải mã MSMSEC): xoá
-    /// profile do chính phiên vừa tạo, để mạng lại là "chưa lưu" và không bị Windows tự nối bằng khoá sai; nối được:
-    /// giữ nó. Sau mỗi thông báo kết thúc (nối xong/lỗi, ngắt, quét xong/lỗi) đọc lại trạng thái giao diện cho lưới
+    /// mã — Windows báo sai mật khẩu khi nối tay bằng 0x2800B "network not available", không phải mã MSMSEC) mà
+    /// model nhận là của lượt đang chờ: model phát `WifiDropCreated` → xoá profile do chính phiên vừa tạo, để mạng
+    /// lại là "chưa lưu" và không bị Windows tự nối bằng khoá sai; nối được: giữ nó. Sau mỗi thông báo kết thúc (nối xong/lỗi, ngắt, quét xong/lỗi) đọc lại trạng thái giao diện cho lưới
     /// an toàn của model. Log chỉ mã lỗi, không SSID.
     fn wlan_updates(&self, ev: &WlanEvent) -> Vec<WifiUpdate> {
         let Some(k) = self.keep::<WifiKeep>() else {
@@ -818,7 +818,8 @@ impl Panels {
             WlanEvent::ConnectFailed { ssid, reason } => {
                 let o = classify_reason(*reason);
                 log_line(&format!("wifi_connect_failed reason={reason:#x} wrong_password={}", o == ConnectOutcome::WrongPassword));
-                k.session.forget_created(ssid);
+                // Profile vừa tạo chỉ bị xoá khi model nhận thất bại này là của lượt đang chờ (`WifiDropCreated`):
+                // kết quả "đã huỷ" muộn của lượt trước không được xoá profile của lượt mới.
                 vec![WifiUpdate::Connect(ssid.clone(), o), list(), link()]
             }
             WlanEvent::Disconnected => {
@@ -840,6 +841,8 @@ impl Panels {
         let Some(k) = self.keep::<WifiKeep>() else {
             // Debug của Action che mật khẩu; SSID không in.
             log_line("wifi_action_no_session");
+            #[cfg(test)]
+            tests::WIFI_ACTIONS.with(|v| v.borrow_mut().push(format!("{a:?}")));
             if let Action::WifiConnectNew { password: Some(mut p), .. } = a {
                 wipe(&mut p);
             }
@@ -887,9 +890,17 @@ impl Panels {
                     }
                     Err(e) => {
                         log_line(&format!("wifi_connect_new_failed {auth:?} {:#x}", code(&e)));
+                        // WlanSetProfile đã tạo profile mà WlanConnect lỗi: xoá ngay (lần sau `existed` sẽ là true
+                        // và profile khoá sai không còn được theo dõi).
+                        k.session.forget_created(&ssid);
                         vec![WifiUpdate::RequestFailed(code(&e))]
                     }
                 }
+            }
+            Action::WifiDropCreated { ssid } => {
+                k.session.forget_created(&ssid);
+                // Đọc lại sau khi xoá: mạng hiện là "chưa lưu" ngay.
+                vec![WifiUpdate::Networks(merge_networks(k.session.networks()))]
             }
             Action::WifiDisconnect => {
                 if let Err(e) = k.session.disconnect() {
@@ -933,7 +944,8 @@ impl Panels {
                 | Action::WifiConnectNew { .. }
                 | Action::WifiDisconnect
                 | Action::WifiForget { .. }
-                | Action::WifiCancel { .. }) => {
+                | Action::WifiCancel { .. }
+                | Action::WifiDropCreated { .. }) => {
                     let updates = self.wifi_action(a);
                     queue.extend(self.feed_wifi(updates));
                 }
@@ -1705,6 +1717,45 @@ mod tests {
         // Huỷ (không có phiên → chỉ log): về trạng thái thường, dải nút của C hiện lại.
         p.input(PanelInput::Click(wifi::CANCEL), &mut v);
         assert_eq!(v.take(), vec![Call::Rows(7), Call::Focus(false), Call::Hold(false)]);
+    }
+
+    thread_local! {
+        /// Lệnh Wi-Fi tới Panels khi không có phiên WLAN (Debug, mật khẩu đã che).
+        pub(super) static WIFI_ACTIONS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn wifi_actions() -> Vec<String> {
+        WIFI_ACTIONS.with(|v| std::mem::take(&mut *v.borrow_mut()))
+    }
+
+    /// Huỷ → Kết nối lại ngay → kết quả "đã huỷ" của lượt cũ tới: không xoá profile của lượt mới. Lượt mới bắt đầu
+    /// rồi thất bại thật: xoá đúng một lần.
+    #[test]
+    fn wifi_late_cancelled_result_keeps_new_profile() {
+        use windypill_core::panel::wifi::{net_id, ConnectOutcome, TAG_UPDATE};
+        let (mut p, mut v) = (wifi_panels(), FakeView::new());
+        p.toggle(SysPanel::Network, &mut v);
+        p.input(PanelInput::Click(net_id(1)), &mut v);
+        p.input(PanelInput::Click(wifi::CONNECT), &mut v);
+        for c in "12345678".chars() {
+            p.input(PanelInput::Char(c), &mut v);
+        }
+        p.input(PanelInput::Key(EditKey::Enter), &mut v);
+        p.input(PanelInput::Click(wifi::CANCEL), &mut v);
+        p.input(PanelInput::Click(wifi::CONNECT), &mut v);
+        for c in "12345678".chars() {
+            p.input(PanelInput::Char(c), &mut v);
+        }
+        p.input(PanelInput::Key(EditKey::Enter), &mut v);
+        wifi_actions();
+        let tag = p.tag(TAG_UPDATE);
+        p.posted(tag, Box::new(WifiUpdate::Connect(b"C".to_vec(), ConnectOutcome::Failed(0x38001))), &mut v);
+        assert!(wifi_actions().is_empty(), "stale cancelled result: nothing deleted");
+        p.posted(tag, Box::new(WifiUpdate::Started(b"C".to_vec())), &mut v);
+        p.posted(tag, Box::new(WifiUpdate::Connect(b"C".to_vec(), ConnectOutcome::Failed(0x2800B))), &mut v);
+        let acts = wifi_actions();
+        assert_eq!(acts.len(), 1, "{acts:?}");
+        assert!(acts[0].starts_with("WifiDropCreated"), "{acts:?}");
     }
 
     #[test]
