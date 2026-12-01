@@ -85,12 +85,14 @@ pub struct CustomizeModel {
     saved: Appearance,
     /// Giao diện đang xem trước.
     current: Appearance,
+    /// Phần lẻ (dưới một nấc) của con lăn trên thanh trượt nào: touchpad gửi delta nhỏ, cộng dồn tới đủ một bước.
+    wheel_rest: (WidgetId, f32),
 }
 
 impl CustomizeModel {
     pub fn new(saved: Appearance) -> Self {
         let saved = saved.clamped();
-        Self { saved, current: saved }
+        Self { saved, current: saved, wheel_rest: (WidgetId(0), 0.0) }
     }
 
     pub fn current(&self) -> Appearance {
@@ -108,6 +110,21 @@ impl CustomizeModel {
 
     fn slider(&self, id: WidgetId, icon: String, label: String) -> Row {
         Row::Slider { id, icon: (icon_id(id), icon), value: position(id, units(&self.current, id)), label }
+    }
+
+    /// Con lăn trên thanh trượt `id`: một bước (1 %, DIP, px) mỗi nấc 120, phần lẻ cộng dồn; kẹp vào khoảng
+    /// (cận hằng của thanh trượt). Xem trước như kéo.
+    fn wheel(&mut self, id: WidgetId, delta: i16) -> Vec<Action> {
+        let Some((lo, hi)) = range(id) else { return Vec::new() };
+        let rest = if self.wheel_rest.0 == id { self.wheel_rest.1 } else { 0.0 };
+        let steps = rest + delta as f32 / 120.0;
+        let whole = steps.trunc();
+        self.wheel_rest = (id, steps - whole);
+        if whole == 0.0 {
+            return Vec::new();
+        }
+        let v = (units(&self.current, id).round() + whole).clamp(lo, hi);
+        self.preview(with_units(self.current, id, v))
     }
 
     fn preview(&mut self, next: Appearance) -> Vec<Action> {
@@ -163,6 +180,7 @@ impl PanelModel for CustomizeModel {
                 let color = PillColor::from_index(id - COLOR_BASE);
                 self.preview(Appearance { color, ..self.current })
             }
+            PanelInput::Wheel(id, delta) => self.wheel(id, delta),
             PanelInput::Slide(id, t) => match value_at(id, t) {
                 Some(v) => self.preview(with_units(self.current, id, v)),
                 None => Vec::new(),

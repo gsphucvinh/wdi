@@ -61,7 +61,9 @@ impl TextField {
             PanelInput::Char(c) => self.insert(std::iter::once(*c)),
             PanelInput::Paste(s) => self.insert(s.chars().filter(|c| *c != '\r' && *c != '\n')),
             PanelInput::Key(k) => self.key(*k),
-            PanelInput::Click(_) | PanelInput::Slide(..) | PanelInput::SlideEnd(_) => FieldEvent::Ignored,
+            PanelInput::Click(_) | PanelInput::Slide(..) | PanelInput::SlideEnd(_) | PanelInput::Wheel(..) => {
+                FieldEvent::Ignored
+            }
         }
     }
 

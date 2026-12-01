@@ -162,3 +162,38 @@ fn layout_fits_panel_max() {
     assert!(l.content_height as f32 <= PANEL_MAX_DIP, "{} DIP", l.content_height);
     assert_eq!(l.content_height, l.viewport_height, "no scrolling");
 }
+
+// --- Con lăn trên hàng thanh trượt (Task 8 fix 2) ---
+
+#[test]
+fn wheel_steps_slider_one_unit_per_notch_and_clamps() {
+    let mut m = CustomizeModel::new(saved());
+    let base = m.current();
+    // Độ mờ: 1% mỗi nấc.
+    let a = m.input(PanelInput::Wheel(OPACITY, 120));
+    let want = Appearance { opacity: (base.opacity * 100.0).round() / 100.0 + 0.01, ..base }.clamped();
+    match a.as_slice() {
+        [Action::PreviewAppearance(p)] => assert!((p.opacity - want.opacity).abs() < 1e-4, "{p:?}"),
+        other => panic!("{other:?}"),
+    }
+    // Rộng viên thuốc: 1 DIP mỗi nấc, hai nấc = 2 DIP.
+    let w = m.current().pill_width_dip;
+    let a = m.input(PanelInput::Wheel(PILL_WIDTH, -240));
+    assert!(matches!(a.as_slice(), [Action::PreviewAppearance(p)] if p.pill_width_dip == w - 2.0), "{a:?}");
+    // Touchpad: delta 30 cộng dồn, nấc thứ tư mới đổi 1 px.
+    let t = m.current().line_thickness_px;
+    for _ in 0..3 {
+        assert!(m.input(PanelInput::Wheel(LINE_THICKNESS, -30)).is_empty());
+    }
+    let a = m.input(PanelInput::Wheel(LINE_THICKNESS, -30));
+    assert!(matches!(a.as_slice(), [Action::PreviewAppearance(p)] if p.line_thickness_px == t - 1), "{a:?}");
+    // Kẹp: lăn mãi lên không vượt cận trên, ở cận thì không phát lệnh.
+    for _ in 0..400 {
+        m.input(PanelInput::Wheel(LINE_WIDTH, 120));
+    }
+    let top = m.current().line_width_dip;
+    assert!(m.input(PanelInput::Wheel(LINE_WIDTH, 120)).is_empty());
+    assert_eq!(top, Appearance { line_width_dip: 1.0e6, ..base }.clamped().line_width_dip);
+    // Widget không phải thanh trượt: bỏ qua.
+    assert!(m.input(PanelInput::Wheel(APPLY, 120)).is_empty());
+}

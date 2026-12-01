@@ -1200,6 +1200,13 @@ impl Inner {
         }
         let (x, y) = self.to_frame(sx, sy);
         let hit = self.hit(x, y);
+        // Hàng thanh trượt (rãnh, núm, icon bên trái): con lăn đổi giá trị, ưu tiên hơn cuộn bảng.
+        if let (PillState::Panel(_), Hit::Panel(id)) = (self.state, hit) {
+            if let Some(slider) = self.panel.as_ref().and_then(|p| p.layout.wheel_target(id)) {
+                self.outbox.push_back(Out::Input(PanelInput::Wheel(slider, delta)));
+                return;
+            }
+        }
         if matches!(self.state, PillState::Panel(_)) && !matches!(hit, Hit::System(_) | Hit::Transparent) {
             let content = panel_content_rect(self.shape, self.scale);
             let scale = self.scale;

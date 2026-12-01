@@ -48,6 +48,8 @@ pub struct PanelLayout {
     pub rows: Vec<Rect>,
     /// Vùng nhận chuột; khi chồng nhau, vùng đứng trước thắng.
     pub hots: Vec<Hot>,
+    /// Con lăn: id hot (rãnh thanh trượt hoặc icon bên trái nó) → id thanh trượt nhận `PanelInput::Wheel`.
+    pub wheel: Vec<(WidgetId, WidgetId)>,
     pub content_height: i32,
     pub viewport_height: i32,
 }
@@ -90,6 +92,14 @@ pub fn action_rects(r: Rect, n: usize, scale: f32) -> Vec<Rect> {
 /// Nút tắt vẫn có hot để nuốt cú bấm (không lọt xuống hàng bên dưới); model biết nút tắt và bỏ qua.
 fn push_button(hots: &mut Vec<Hot>, b: &Button, rect: Rect) {
     hots.push(Hot { id: b.id, rect });
+}
+
+/// Hot của hàng nhận con lăn thay cho cuộn bảng: (id hot, id thanh trượt).
+fn row_wheel(row: &Row, wheel: &mut Vec<(WidgetId, WidgetId)>) {
+    if let Row::Slider { id, icon: (icon_id, _), .. } = row {
+        wheel.push((*id, *id));
+        wheel.push((*icon_id, *id));
+    }
 }
 
 fn row_hots(row: &Row, r: Rect, scale: f32, hots: &mut Vec<Hot>) {
@@ -149,16 +159,19 @@ fn row_hots(row: &Row, r: Rect, scale: f32, hots: &mut Vec<Hot>) {
 pub fn layout_panel(rows: &[Row], width_px: i32, scale: f32) -> PanelLayout {
     let mut rects = Vec::with_capacity(rows.len());
     let mut hots = Vec::new();
+    let mut wheel = Vec::new();
     let mut top = 0;
     for row in rows {
         let r = Rect { left: 0, top, right: width_px, bottom: top + dip_to_px(row_dip(row), scale) };
         row_hots(row, r, scale, &mut hots);
+        row_wheel(row, &mut wheel);
         rects.push(r);
         top = r.bottom;
     }
     PanelLayout {
         rows: rects,
         hots,
+        wheel,
         content_height: top,
         viewport_height: top.min(dip_to_px(PANEL_MAX_DIP, scale)),
     }
@@ -177,6 +190,11 @@ impl PanelLayout {
     /// Kẹp cuộn vào 0..=(nội dung − khung nhìn); gọi lại sau mỗi lần nội dung đổi.
     pub fn clamp_scroll(&self, scroll: i32) -> i32 {
         scroll.clamp(0, (self.content_height - self.viewport_height).max(0))
+    }
+
+    /// Thanh trượt nhận con lăn khi chuột trúng hot `id` (rãnh/núm hoặc icon bên trái); `None` = cuộn bảng.
+    pub fn wheel_target(&self, id: WidgetId) -> Option<WidgetId> {
+        self.wheel.iter().find(|(hot, _)| *hot == id).map(|&(_, slider)| slider)
     }
 
     pub fn rect_of(&self, id: WidgetId) -> Option<Rect> {

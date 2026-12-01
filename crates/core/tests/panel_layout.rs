@@ -278,3 +278,64 @@ fn action_rects_edge_cases() {
         assert_eq!(w[1].left - w[0].right, 8);
     }
 }
+// --- Con lăn trên hàng thanh trượt (Task 8 fix 2) ---
+
+#[test]
+fn slider_row_icon_and_track_map_to_slider_wheel() {
+    let rows = vec![
+        Row::Slider { id: WidgetId(1), icon: (WidgetId(2), String::new()), value: 0.5, label: "50%".into() },
+        item(10),
+        Row::Separator,
+    ];
+    let l = layout_panel(&rows, W, S);
+    assert_eq!(l.wheel_target(WidgetId(1)), Some(WidgetId(1)), "track");
+    assert_eq!(l.wheel_target(WidgetId(2)), Some(WidgetId(1)), "leading icon");
+    // Hàng khác: con lăn cuộn bảng như cũ.
+    assert_eq!(l.wheel_target(WidgetId(10)), None);
+    // Ô số bên phải không phải hot (rơi vào thân bảng → cuộn).
+    let r = l.rows[0];
+    assert_eq!(l.hit(r.right - 2, r.top + r.height() / 2, 0), None);
+}
+
+/// Đường thật của island: toạ độ cửa sổ → `geometry::hit_test` (theo `scale`) → `wheel_target`, ở 100/125/150/200%
+/// và bố cục dựng như island (`layout_panel(.., panel_content_rect(shape_panel(0)).width(), scale)`).
+#[test]
+fn slider_wheel_hit_at_every_scale() {
+    use windypill_core::geometry::{hit_test, panel_content_rect, shape_idle, shape_panel, Hit, PillState};
+    use windypill_core::panel::volume::{OutputDevice, VolumeModel, MUTE, SLIDER};
+    let outs = vec![OutputDevice { id: "a".into(), name: "Loa".into(), is_default: true }];
+    let rows = VolumeModel::new(0.3, false, outs).rows();
+    for scale in [1.0f32, 1.25, 1.5, 2.0] {
+        let layout = layout_panel(&rows, panel_content_rect(shape_panel(0.0), scale).width(), scale);
+        let content = panel_content_rect(shape_panel(layout.viewport_height as f32 / scale), scale);
+        let at = |x: i32, y: i32| {
+            hit_test(
+                content.left + x,
+                content.top + y,
+                PillState::Panel(PanelKind::Volume),
+                scale,
+                shape_idle(),
+                &[],
+                3,
+                Some((&layout, 0)),
+            )
+        };
+        let wheel = |h: Hit| match h {
+            Hit::Panel(id) => layout.wheel_target(id),
+            _ => None,
+        };
+        let row = layout.rows[0];
+        let cy = row.top + row.height() / 2;
+        let icon = layout.rect_of(MUTE).unwrap();
+        let hot = layout.rect_of(SLIDER).unwrap();
+        let track = slider_track(hot, scale);
+        let knob = slider_thumb_x(track, 0.3) as i32;
+        for (what, x) in [("icon", icon.left + icon.width() / 2), ("track", hot.left + hot.width() / 2), ("knob", knob)] {
+            assert_eq!(wheel(at(x, cy)), Some(SLIDER), "{what} at scale {scale}");
+        }
+        // Hàng loa ra và thân bảng: không phải thanh trượt → island cuộn bảng.
+        let item_row = layout.rows[2];
+        assert_eq!(wheel(at(item_row.left + 40, item_row.top + item_row.height() / 2)), None, "item at {scale}");
+        assert_eq!(wheel(at(row.right - 2, cy)), None, "label at {scale}");
+    }
+}

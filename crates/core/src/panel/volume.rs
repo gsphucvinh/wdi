@@ -103,6 +103,23 @@ impl VolumeModel {
         out
     }
 
+    /// Con lăn trên hàng thanh trượt: như cuộn trên icon ở hàng 1 (`wheel_level`, ±2% mỗi nấc, không làm tròn);
+    /// lăn lên khi đang tắt tiếng thì bật tiếng. Lệnh như kéo: `SetMute(false)` trước `SetVolume`.
+    fn wheel(&mut self, delta: i16) -> Vec<Action> {
+        let Some((level, mut muted)) = self.master else { return Vec::new() };
+        let next = wheel_level(level, delta);
+        let mut out = Vec::new();
+        if muted && delta > 0 {
+            out.push(Action::SetMute(false));
+            muted = false;
+        }
+        if next != level {
+            out.push(Action::SetVolume(next));
+        }
+        self.master = Some((next, muted));
+        out
+    }
+
     fn pick(&mut self, i: usize) -> Vec<Action> {
         let Some(dev) = self.outputs.get(i) else { return Vec::new() };
         if dev.is_default {
@@ -154,6 +171,7 @@ impl PanelModel for VolumeModel {
     fn input(&mut self, i: PanelInput) -> Vec<Action> {
         match i {
             PanelInput::Slide(SLIDER, t) => self.slide(t),
+            PanelInput::Wheel(SLIDER | MUTE, delta) => self.wheel(delta),
             PanelInput::Click(MUTE) => match self.master {
                 Some((level, muted)) => {
                     self.master = Some((level, !muted));

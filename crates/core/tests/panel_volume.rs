@@ -186,3 +186,38 @@ fn wheel_steps_two_percent_per_notch() {
     assert_eq!(wheel_level(f32::NAN, 120), 0.02);
     assert_eq!(wheel_level(3.0, -120), 0.98);
 }
+
+// --- Con lăn trên hàng thanh trượt (Task 8 fix 2) ---
+
+#[test]
+fn wheel_on_slider_or_icon_steps_volume() {
+    let mut m = VolumeModel::new(0.5, false, speakers());
+    assert_eq!(m.input(PanelInput::Wheel(SLIDER, 120)), vec![Action::SetVolume(0.52)]);
+    let a = m.input(PanelInput::Wheel(MUTE, -240));
+    assert!(matches!(a.as_slice(), [Action::SetVolume(v)] if (v - 0.48).abs() < 1e-5), "{a:?}");
+    assert!(matches!(&m.rows()[0], Row::Slider { label, .. } if label == "48%"));
+    // Touchpad: delta nhỏ vẫn đổi mức (không làm tròn mất).
+    let a = m.input(PanelInput::Wheel(SLIDER, 30));
+    assert!(matches!(a.as_slice(), [Action::SetVolume(v)] if (v - 0.485).abs() < 1e-5), "{a:?}");
+    // Kịch trần: không phát lệnh.
+    let mut m = VolumeModel::new(1.0, false, speakers());
+    assert_eq!(m.input(PanelInput::Wheel(SLIDER, 120)), vec![]);
+    // Widget khác: bỏ qua.
+    assert_eq!(m.input(PanelInput::Wheel(SETTINGS, 120)), vec![]);
+}
+
+#[test]
+fn wheel_up_while_muted_unmutes_like_drag() {
+    let mut m = VolumeModel::new(0.5, true, speakers());
+    let a = m.input(PanelInput::Wheel(SLIDER, 120));
+    assert_eq!(a, vec![Action::SetMute(false), Action::SetVolume(0.52)]);
+    assert!(matches!(&m.rows()[0], Row::Slider { icon, .. } if icon.1 == volume_svg(0.52, false)));
+    // Lăn xuống khi tắt tiếng: chỉ đổi mức, vẫn tắt tiếng.
+    let mut m = VolumeModel::new(0.5, true, speakers());
+    let a = m.input(PanelInput::Wheel(MUTE, -120));
+    assert!(matches!(a.as_slice(), [Action::SetVolume(v)] if (v - 0.48).abs() < 1e-5), "{a:?}");
+    assert!(matches!(&m.rows()[0], Row::Slider { icon, .. } if icon.1 == volume_svg(0.48, true)));
+    // Không có loa: không làm gì.
+    let mut m = VolumeModel::without_master(Vec::new());
+    assert_eq!(m.input(PanelInput::Wheel(SLIDER, 120)), vec![]);
+}

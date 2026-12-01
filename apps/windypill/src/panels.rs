@@ -877,6 +877,18 @@ mod tests {
     }
 
     #[test]
+    fn wheel_on_volume_slider_reaches_app() {
+        let (alive, level) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0.5)));
+        let (mut p, mut v) = (volume_panels(alive, level), FakeView::new());
+        p.toggle(SysPanel::Volume, &mut v);
+        v.take();
+        p.input(PanelInput::Wheel(MUTE, 120), &mut v);
+        assert_eq!(p.take_actions(), vec![Action::SetVolume(0.52)]);
+        assert_eq!(slider_label(&p), "52%");
+        assert_eq!(v.take().first(), Some(&Call::Rows(6)));
+    }
+
+    #[test]
     fn volume_settings_link_opens_and_closes() {
         OPENED.with(|o| o.borrow_mut().clear());
         let (alive, level) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0.5)));

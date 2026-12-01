@@ -44,6 +44,9 @@ pub enum PanelInput {
     Click(WidgetId),
     Slide(WidgetId, f32),
     SlideEnd(WidgetId),
+    /// Con lăn trên hàng thanh trượt (rãnh, núm hoặc icon bên trái): id thanh trượt và `delta` (120 mỗi nấc,
+    /// dương = lăn lên). Ưu tiên hơn cuộn bảng.
+    Wheel(WidgetId, i16),
     Char(char),
     Key(EditKey),
     Paste(String),
@@ -56,6 +59,7 @@ impl fmt::Debug for PanelInput {
             Self::Click(id) => f.debug_tuple("Click").field(id).finish(),
             Self::Slide(id, v) => f.debug_tuple("Slide").field(id).field(v).finish(),
             Self::SlideEnd(id) => f.debug_tuple("SlideEnd").field(id).finish(),
+            Self::Wheel(id, d) => f.debug_tuple("Wheel").field(id).field(d).finish(),
             Self::Char(_) => f.write_str("Char(<redacted>)"),
             Self::Key(k) => f.debug_tuple("Key").field(k).finish(),
             Self::Paste(_) => f.write_str("Paste(<redacted>)"),
