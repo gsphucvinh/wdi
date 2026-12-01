@@ -83,6 +83,67 @@ fn search_files_finds_temp_file_or_err() {
     }
 }
 
+fn wsearch_running() -> bool {
+    let out = std::process::Command::new("sc").args(["query", "WSearch"]).output();
+    out.map(|o| String::from_utf8_lossy(&o.stdout).contains("RUNNING")).unwrap_or(false)
+}
+
+/// Tên đã nằm sẵn trong Documents (đệ quy ≤ 3 tầng): các từ chữ cái ASCII dài ≥ 5 làm từ khoá truy vấn.
+fn existing_tokens() -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut stack = vec![(documents_dir(), 0)];
+    while let Some((dir, depth)) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().to_string();
+            if depth < 3 && e.path().is_dir() {
+                stack.push((e.path(), depth + 1));
+            }
+            let stem = name.rsplit_once('.').map_or(name.as_str(), |(s, _)| s).to_string();
+            for t in stem.split(|c: char| !c.is_ascii_alphabetic()) {
+                if t.len() >= 5 && !tokens.contains(&t.to_string()) {
+                    tokens.push(t.to_string());
+                }
+            }
+            if tokens.len() >= 12 {
+                return tokens;
+            }
+        }
+    }
+    tokens
+}
+
+/// Xác định (không chờ lập chỉ mục): truy vấn một tên đã được lập chỉ mục từ trước, kiểm tra cả khối
+/// bind/fetch OLE DB: `Ok`, mọi hit có path + name, không quá `max`, `is_dir` khớp hệ thống file.
+#[test]
+fn search_files_existing_indexed_item_is_deterministic() {
+    const MAX: usize = 5;
+    let tokens = existing_tokens();
+    assert!(!tokens.is_empty(), "Documents không có tên nào để dò (cần ít nhất một file/thư mục tên chữ)");
+    let mut checked = 0usize;
+    for token in &tokens {
+        match search_files(token, MAX) {
+            Err(e) => {
+                assert!(!wsearch_running(), "WSearch đang chạy nhưng search_files trả Err: {e}");
+                eprintln!("WSearch không chạy → Err hợp lệ: {e}");
+                return;
+            }
+            Ok(hits) => {
+                assert!(hits.len() <= MAX, "{token}: {} hit > {MAX}", hits.len());
+                for h in &hits {
+                    assert!(!h.path.is_empty() && !h.name.is_empty(), "{token}: hit rỗng {h:?}");
+                    // Mục có thể vừa bị xoá sau khi lập chỉ mục: chỉ so khi còn tồn tại.
+                    if let Ok(md) = std::fs::metadata(&h.path) {
+                        assert_eq!(md.is_dir(), h.is_dir, "is_dir sai cho {h:?}");
+                        checked += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(checked > 0, "không từ khoá nào ({tokens:?}) cho hit còn tồn tại: Documents chưa được lập chỉ mục?");
+}
+
 #[test]
 fn icon_for_file_and_app() {
     use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;

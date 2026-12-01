@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::mem::{offset_of, size_of, ManuallyDrop};
 use std::ptr::null_mut;
 
-use windows::core::{w, Error, Interface, Result, GUID, HSTRING, IUnknown, PCWSTR, PWSTR};
+use windows::core::{w, Error, Interface, Result, GUID, HRESULT, HSTRING, IUnknown, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG};
 use windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES;
 use windows::Win32::System::Com::{
@@ -103,7 +103,15 @@ pub fn launch_app(launch: &str) -> Result<()> {
     if launch.is_empty() {
         return Err(E_INVALIDARG.into());
     }
-    shell_execute(&format!("shell:AppsFolder\\{launch}"))
+    const PREFIX: &str = "shell:AppsFolder\\";
+    let bare = match launch.get(..PREFIX.len()) {
+        Some(head) if head.eq_ignore_ascii_case(PREFIX) => &launch[PREFIX.len()..],
+        _ => launch,
+    };
+    if bare.is_empty() {
+        return Err(E_INVALIDARG.into());
+    }
+    shell_execute(&format!("{PREFIX}{bare}"))
 }
 
 // ---------------------------------------------------------------- file (Windows Search)
@@ -210,10 +218,9 @@ unsafe fn fetch_rows(rowset: &IRowset, accessor: HACCESSOR, max: usize) -> Resul
             let mut cols: [String; COLUMNS] = Default::default();
             for (i, col) in cols.iter_mut().enumerate() {
                 let p = row.value[i];
-                if !p.is_null() {
-                    if ok && row.status[i] == DBSTATUS_S_OK.0 as u32 {
-                        *col = unsafe { PCWSTR(p).to_string() }.unwrap_or_default();
-                    }
+                // Con trỏ BYREF chỉ hợp lệ khi trạng thái S_OK; trạng thái khác thì không đụng tới.
+                if ok && row.status[i] == DBSTATUS_S_OK.0 as u32 && !p.is_null() {
+                    *col = unsafe { PCWSTR(p).to_string() }.unwrap_or_default();
                     unsafe { CoTaskMemFree(Some(p as _)) };
                 }
             }
@@ -243,7 +250,8 @@ fn shell_execute(target: &str) -> Result<()> {
     if r.0 as isize > 32 {
         Ok(())
     } else {
-        Err(Error::from_thread())
+        // Giá trị ≤ 32 chính là mã lỗi (SE_ERR_* / ERROR_*): đưa nó vào HRESULT thay vì GetLastError (có thể trống).
+        Err(Error::from_hresult(HRESULT::from_win32(r.0 as usize as u32)))
     }
 }
 
