@@ -36,11 +36,11 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_CONTROL, VK_DELETE, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindow,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindow,
     IsWindowVisible, KillTimer, LoadCursorW, RegisterClassW, SetForegroundWindow, SetLayeredWindowAttributes,
     SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, GWL_EXSTYLE, HTTRANSPARENT, HWND_TOPMOST,
     IDC_ARROW, LWA_ALPHA, MA_ACTIVATE, MA_NOACTIVATE, SET_WINDOW_POS_FLAGS, SWP_NOACTIVATE, SWP_NOCOPYBITS,
-    SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE,
+    SC_CLOSE, SWP_NOMOVE, SWP_NOREDRAW, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, WM_CLOSE, WM_SYSCOMMAND, SW_SHOWNOACTIVATE, WA_INACTIVE, WM_ACTIVATE,
     WM_CAPTURECHANGED, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -148,6 +148,8 @@ enum WinMsg {
     Key(u16),
     Activate(bool),
     CaptureLost,
+    /// Alt+F4: `WM_CLOSE` hoặc `WM_SYSCOMMAND(SC_CLOSE)` (đã nuốt, cửa sổ không bị huỷ).
+    Close,
 }
 
 /// Việc cần báo cho app, gọi sau khi đã nhả trạng thái.
@@ -540,6 +542,11 @@ impl Inner {
             self.set_panel_rows(rows);
             return;
         }
+        if matches!(self.state, PillState::Panel(_)) {
+            // Đổi bảng: ô nhập của bảng cũ không còn — thôi nhận phím, thôi giữ mở (như `close_panel`).
+            self.release_focus();
+            self.hold_open = false;
+        }
         let layout = self.layout_rows(&rows);
         let target = shape_panel(layout.viewport_height as f32 / self.scale);
         // Bảng cũ (nếu đang mở) mờ đi; bảng đang mờ dở từ lần trước bị bỏ.
@@ -581,13 +588,14 @@ impl Inner {
         if !matches!(self.state, PillState::Panel(_)) {
             return;
         }
-        let to = match to {
-            PillState::Panel(_) => PillState::Expanded,
-            s => s,
+        // Liệt kê đủ: trạng thái mới (vd. `Line`) phải tự chọn hình đích ở đây.
+        let (to, target) = match to {
+            PillState::Idle => (PillState::Idle, shape_idle()),
+            PillState::Expanded | PillState::Panel(_) => (PillState::Expanded, shape_expanded()),
         };
         self.release_focus();
+        self.hold_open = false;
         self.fading = self.panel.take();
-        let target = if to == PillState::Idle { shape_idle() } else { shape_expanded() };
         self.transition(to, target);
     }
 
@@ -636,8 +644,22 @@ impl Inner {
                 self.dropped_noactivate = true;
                 ok = SetForegroundWindow(self.hwnd).as_bool() && GetForegroundWindow() == self.hwnd;
             }
-            let _ = SetFocus(Some(self.hwnd));
             log::line(&format!("keyboard_focus on activated={ok} dropped_noactivate={}", self.dropped_noactivate));
+            if !ok {
+                // Windows vẫn từ chối: không có phím nào tới và cũng sẽ không có WM_ACTIVATE để đóng bảng.
+                // Thôi nhận phím, thôi giữ mở (ô nhập vô dụng), báo app; chuột đã ở ngoài thì đếm 1,5 s.
+                self.focus = false;
+                self.activatable.set(false);
+                self.restore_noactivate();
+                self.prev_foreground = HWND::default();
+                self.hold_open = false;
+                if !self.tracking {
+                    self.arm_leave_if_free();
+                }
+                self.outbox.push_back(Out::Focus(false));
+                return;
+            }
+            let _ = SetFocus(Some(self.hwnd));
         }
         self.outbox.push_back(Out::Focus(true));
     }
@@ -849,6 +871,17 @@ impl Inner {
         self.set_hover(hit);
     }
 
+    /// Kéo thanh trượt vừa xong (thả chuột hoặc mất capture) ở toạ độ khung `x, y`. Trong lúc kéo `on_leave`
+    /// bỏ qua; nếu thả ngoài viên thuốc thì sẽ không còn WM_MOUSEMOVE/WM_MOUSELEAVE nào tới: coi như vừa rời.
+    fn after_drag(&mut self, x: i32, y: i32) {
+        if self.hit(x, y) == Hit::Transparent {
+            self.on_leave();
+        } else {
+            self.cursor = Some((x, y));
+            self.refresh_hover();
+        }
+    }
+
     fn on_leave(&mut self) {
         self.tracking = false;
         if self.drag.is_some() {
@@ -920,6 +953,7 @@ impl Inner {
             self.end_drag();
             self.pressed = None;
             self.redraw();
+            self.after_drag(x, y);
             return;
         }
         let down = self.pressed.take();
@@ -1020,6 +1054,19 @@ impl Inner {
                     self.outbox.push_back(Out::Input(PanelInput::SlideEnd(id)));
                     self.pressed = None;
                     self.redraw();
+                    let mut pt = POINT::default();
+                    if unsafe { GetCursorPos(&mut pt) }.is_ok() {
+                        let (x, y) = self.to_frame(pt.x, pt.y);
+                        self.after_drag(x, y);
+                    }
+                }
+            }
+            WinMsg::Close => {
+                // Alt+F4 (WM_SYSCOMMAND SC_CLOSE / WM_CLOSE) chỉ tới khi island đang nhận phím: như Esc, đóng bảng.
+                // Cửa sổ không bao giờ bị huỷ theo đường này (wndproc đã nuốt message).
+                log::line(&format!("island_close_request focus={}", self.focus));
+                if self.focus {
+                    self.close_by_island(PillState::Idle);
                 }
             }
         }
@@ -1028,6 +1075,7 @@ impl Inner {
     /// Ẩn island: về idle ngay (không hiệu ứng), đóng bảng (báo app), thôi nhận phím, tắt mọi timer.
     fn reset_hidden(&mut self) {
         self.release_focus();
+        self.hold_open = false;
         if matches!(self.state, PillState::Panel(_)) {
             self.outbox.push_back(Out::Closed);
         }
@@ -1537,6 +1585,9 @@ unsafe extern "system" fn visual_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, l
     match msg {
         WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+        // Không bao giờ kích hoạt nên không nhận Alt+F4, nhưng cũng không để ai đóng được.
+        WM_CLOSE => LRESULT(0),
+        WM_SYSCOMMAND if (wparam.0 & 0xFFF0) as u32 == SC_CLOSE => LRESULT(0),
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
     }
 }
@@ -1580,6 +1631,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             s.dispatch(WinMsg::CaptureLost);
             return DefWindowProcW(hwnd, msg, wparam, lparam);
         }
+        // Alt+F4 khi island đang nhận phím: DefWindowProc sẽ DestroyWindow cả island lẫn cửa sổ vẽ (app sống
+        // tiếp với hwnd chết). Nuốt và để island đóng bảng như Esc.
+        WM_CLOSE => WinMsg::Close,
+        WM_SYSCOMMAND if (wparam.0 & 0xFFF0) as u32 == SC_CLOSE => WinMsg::Close,
         WM_NCDESTROY => {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             return DefWindowProcW(hwnd, msg, wparam, lparam);

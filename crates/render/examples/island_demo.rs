@@ -7,7 +7,8 @@
 //!
 //! `--script`: tự kiểm (không cần người): chỉ gửi message tới cửa sổ của chính demo, kiểm tra trạng thái và
 //! cỡ cửa sổ, in `anim frames=` mỗi hiệu ứng, cuối cùng in `script ok`/`script FAILED` (mã thoát 1 nếu lỗi).
-//! Thêm `--focus` để thử cả phần nhận phím (island giành foreground trong chốc lát rồi trả lại).
+//! Thêm `--focus` để thử cả phần nhận phím (island giành foreground trong chốc lát rồi trả lại): ba vòng gõ/Enter,
+//! Alt+F4, mất kích hoạt; `--first type|alt|deact` chọn vòng chạy trước (Windows thường chỉ cho kích hoạt lần đầu).
 
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -16,16 +17,16 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use windows::core::Result;
-use windows::Win32::Foundation::{LPARAM, LRESULT, POINT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY};
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetForegroundWindow, MsgWaitForMultipleObjectsEx, PeekMessageW, SendMessageW,
-    SetForegroundWindow, SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WA_INACTIVE,
-    WM_ACTIVATE, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_TIMER,
+    DispatchMessageW, GetForegroundWindow, IsWindow, MsgWaitForMultipleObjectsEx, PeekMessageW, SendMessageW,
+    SetForegroundWindow, SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SC_CLOSE, WA_INACTIVE,
+    WM_ACTIVATE, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_SYSCOMMAND, WM_CLOSE, WM_TIMER,
 };
 use windypill_core::geometry::{
     idle_region, input_region, panel_content_rect, pill_rect, shape_panel, sys_icon_slot, window_height_for, Hit,
@@ -66,7 +67,7 @@ fn main() -> Result<()> {
 
         let mut demo = Demo::new(monitor, scale)?;
         if has("--script") {
-            let ok = script(&mut demo, has("--focus"));
+            let ok = script(&mut demo, has("--focus").then(|| flag("--first").unwrap_or_else(|| "type".into())));
             println!("{}", if ok { "script ok" } else { "script FAILED" });
             std::process::exit(if ok { 0 } else { 1 });
         }
@@ -641,7 +642,7 @@ fn check_rects(d: &Demo, c: &mut Checks, label: &str) {
     c.check(s.visual.height() == vh && s.visual.top == s.window.top, &format!("{label}: visual height {vh}"));
 }
 
-fn script(d: &mut Demo, focus: bool) -> bool {
+fn script(d: &mut Demo, focus: Option<String>) -> bool {
     let mut c = Checks { ok: true };
     let scale = d.scale;
     d.pump(100);
@@ -666,13 +667,19 @@ fn script(d: &mut Demo, focus: bool) -> bool {
     let content = panel_content_rect(d.snap().shape, scale);
     let y = content.top + (hot.top + hot.bottom) / 2;
     let at = |f: f32| content.left + track.left + (track.width() as f32 * f) as i32;
+    // Không giữ mở trong lúc kéo: thả chuột ngoài viên thuốc phải bắt đầu đếm 1,5 s.
+    d.island.set_hold_open(false);
     d.mouse(WM_MOUSEMOVE, 0, at(0.25), y);
     c.check(d.snap().hover == Some(Hit::Panel(VOL_SLIDER)), "hover on slider");
     d.mouse(WM_LBUTTONDOWN, 1, at(0.25), y);
     d.mouse(WM_MOUSEMOVE, 1, at(0.75), y);
-    // Kéo ra ngoài rãnh (vẫn capture): kẹp 1.0.
+    // Kéo ra ngoài rãnh (vẫn capture): kẹp 1.0. Ra khỏi cửa sổ khi đang kéo: chưa đếm giờ rời.
     d.mouse(WM_MOUSEMOVE, 1, content.right + 40, y + 200);
+    d.send(WM_MOUSELEAVE, 0);
+    c.check(!d.snap().leave_armed, "no leave timer while dragging outside");
     d.mouse(WM_LBUTTONUP, 0, content.right + 40, y + 200);
+    c.check(d.snap().leave_armed, "release outside the pill after a drag arms the leave timer");
+    d.island.set_hold_open(true);
     let sl = d.model.slides.clone();
     println!("slides {sl:?}");
     c.check(sl.len() == 3, "three Slide events");
@@ -700,6 +707,16 @@ fn script(d: &mut Demo, focus: bool) -> bool {
     d.settle("volume->network(long)");
     let s = d.snap();
     c.check(s.state == PillState::Panel(PanelKind::Network), "system icon click switches panel");
+    c.check(!s.hold_open, "switching panel kind releases hold_open");
+    d.island.set_hold_open(true);
+    // Alt+F4 không có phím (island không nhận phím): bị nuốt, cửa sổ và bảng còn nguyên.
+    d.send(WM_SYSCOMMAND, SC_CLOSE as usize);
+    d.send(WM_CLOSE, 0);
+    let s = d.snap();
+    c.check(
+        unsafe { IsWindow(Some(d.island.hwnd())) }.as_bool() && s.visual.width() > 0 && s.state == PillState::Panel(PanelKind::Network),
+        "WM_SYSCOMMAND(SC_CLOSE)/WM_CLOSE swallowed without focus",
+    );
     check_rects(d, &mut c, "network-long");
     let lay = d.layout().expect("layout");
     let content = panel_content_rect(s.shape, scale);
@@ -726,47 +743,64 @@ fn script(d: &mut Demo, focus: bool) -> bool {
     d.model.misc = false;
     d.refresh();
     d.settle("network rows");
-    let (lx, ly) = d.center_of(WIFI_LOCKED).expect("locked item");
     let fg = unsafe { GetForegroundWindow() };
-    if focus {
-        d.click(lx, ly);
-        d.settle("input row");
-        c.check(d.model.input_open && d.island.has_keyboard_focus(), "click locked network opens input and takes focus");
-        let is_fg = unsafe { GetForegroundWindow() } == d.island.hwnd();
-        println!("island foreground={is_fg}");
-        for ch in "matkhau123".encode_utf16() {
-            d.send(WM_CHAR, ch as usize);
+    if let Some(first) = focus.as_deref() {
+        // Windows thường chỉ cho kích hoạt lần đầu (tiến trình vừa chạy): `--first` chọn vòng nào chạy trước.
+        let mut rounds = vec!["type", "alt", "deact"];
+        if let Some(i) = rounds.iter().position(|r| *r == first) {
+            let r = rounds.remove(i);
+            rounds.insert(0, r);
         }
-        d.send(WM_KEYDOWN, 0x08); // Backspace
-        d.send(WM_KEYDOWN, 0x25); // Left
-        c.check(d.model.field.display(true) == "matkhau12" && d.model.field.cursor() == 8, "typing, backspace, left");
-        d.send(WM_KEYDOWN, 0x0D); // Enter
-        c.check(d.model.submits == vec![9] && !d.island.has_keyboard_focus(), "enter submits and releases focus");
-        let back = unsafe { GetForegroundWindow() };
-        c.check(back == fg || fg.is_invalid(), "foreground returned to previous window");
-        if back != fg && !fg.is_invalid() {
-            unsafe {
-                let _ = SetForegroundWindow(fg);
+        for round in rounds {
+            reopen_network(d);
+            println!("focus round {round}");
+            if !open_input(d, &mut c, fg) {
+                continue;
+            }
+            match round {
+                // Gõ, Backspace, Left, Enter.
+                "type" => {
+                    for ch in "matkhau123".encode_utf16() {
+                        d.send(WM_CHAR, ch as usize);
+                    }
+                    d.send(WM_KEYDOWN, 0x08); // Backspace
+                    d.send(WM_KEYDOWN, 0x25); // Left
+                    c.check(d.model.field.display(true) == "matkhau12" && d.model.field.cursor() == 8, "typing, backspace, left");
+                    d.send(WM_KEYDOWN, 0x0D); // Enter
+                    c.check(d.model.submits == vec![9] && !d.island.has_keyboard_focus(), "enter submits and releases focus");
+                    let back = unsafe { GetForegroundWindow() };
+                    c.check(back == fg || fg.is_invalid(), "foreground returned to previous window");
+                    give_back(d, fg);
+                    d.settle("input closed");
+                }
+                // Alt+F4 khi đang nhận phím → đóng bảng như Esc, cửa sổ còn sống.
+                "alt" => {
+                    let closed = d.model.closed;
+                    d.send(WM_SYSCOMMAND, SC_CLOSE as usize);
+                    d.send(WM_CLOSE, 0);
+                    give_back(d, fg);
+                    d.settle("alt+f4->idle");
+                    let s = d.snap();
+                    c.check(
+                        d.model.closed == closed + 1 && s.state == PillState::Idle && !d.island.has_keyboard_focus(),
+                        "Alt+F4 while focused closes the panel",
+                    );
+                    c.check(
+                        unsafe { IsWindow(Some(d.island.hwnd())) }.as_bool() && s.visual.width() > 0,
+                        "island survives Alt+F4",
+                    );
+                }
+                // Mất kích hoạt khi đang nhập → đóng bảng (kể cả khi giữ mở).
+                _ => {
+                    let closed = d.model.closed;
+                    d.send(WM_ACTIVATE, WA_INACTIVE as usize);
+                    give_back(d, fg);
+                    d.settle("deactivate->idle");
+                    c.check(d.model.closed == closed + 1 && d.snap().state == PillState::Idle, "deactivation closes the panel");
+                }
             }
         }
-        // Mất kích hoạt khi đang nhập → đóng bảng (kể cả khi giữ mở).
-        d.settle("input closed");
-        let (lx, ly) = d.center_of(WIFI_LOCKED).expect("locked item");
-        d.click(lx, ly);
-        d.settle("input row 2");
-        let closed = d.model.closed;
-        d.send(WM_ACTIVATE, WA_INACTIVE as usize);
-        unsafe {
-            let _ = SetForegroundWindow(fg);
-        }
-        d.settle("deactivate->idle");
-        c.check(d.model.closed == closed + 1 && d.snap().state == PillState::Idle, "deactivation closes the panel");
-        c.check(d.model.focus_events.iter().filter(|f| **f).count() == 2, "on_keyboard_focus(true) twice");
-        d.island.set_hold_open(false);
-        d.island.set_state(PillState::Expanded);
-        d.settle("idle->expanded 2");
-        d.open(PanelKind::Network);
-        d.settle("expanded->network");
+        reopen_network(d);
     } else {
         // Không giành foreground: chỉ kiểm phím khi island chưa nhận phím (bị bỏ qua).
         d.send(WM_CHAR, 'x' as usize);
@@ -799,4 +833,51 @@ fn script(d: &mut Demo, focus: bool) -> bool {
         println!("anim {name}: frames={frames} ms={ms} fps={fps:.0}");
     }
     c.ok
+}
+
+/// Bảng mạng đang mở (không ô nhập): bấm "Cafe_5G" mở ô nhập và xin nhận phím. Trả về true nếu island
+/// thật sự nhận phím; Windows từ chối kích hoạt thì kiểm island đã thôi nhận phím và thôi giữ mở.
+fn open_input(d: &mut Demo, c: &mut Checks, fg: HWND) -> bool {
+    let (lx, ly) = d.center_of(WIFI_LOCKED).expect("locked item");
+    d.click(lx, ly);
+    d.settle("input row");
+    c.check(d.model.input_open, "click locked network opens input");
+    let focused = d.island.has_keyboard_focus();
+    let is_fg = unsafe { GetForegroundWindow() } == d.island.hwnd();
+    println!("island focused={focused} foreground={is_fg}");
+    if !focused {
+        let s = d.snap();
+        c.check(
+            d.model.focus_events.last() == Some(&false) && !s.hold_open && !is_fg,
+            "activation refused: Focus(false) emitted, hold_open released",
+        );
+        give_back(d, fg);
+    }
+    focused
+}
+
+/// Trả foreground cho cửa sổ trước đó nếu island còn giữ.
+fn give_back(d: &Demo, fg: HWND) {
+    unsafe {
+        if !fg.is_invalid() && GetForegroundWindow() == d.island.hwnd() {
+            let _ = SetForegroundWindow(fg);
+        }
+    }
+}
+
+/// Về bảng mạng (ngắn, không ô nhập) đang mở, từ bất kỳ trạng thái nào.
+fn reopen_network(d: &mut Demo) {
+    d.close_input();
+    d.island.set_hold_open(false);
+    if d.island.state() == PillState::Idle {
+        d.island.set_state(PillState::Expanded);
+        d.settle("idle->expanded");
+    }
+    if d.island.state() != PillState::Panel(PanelKind::Network) {
+        d.open(PanelKind::Network);
+        d.settle("->network");
+    } else {
+        d.refresh();
+        d.settle("network rows");
+    }
 }
