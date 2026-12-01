@@ -1,6 +1,7 @@
 pub mod appearance;
 pub mod auto_hide;
 pub mod chord;
+pub mod context_menu;
 pub mod geometry;
 pub mod glyphs;
 pub mod island_anim;

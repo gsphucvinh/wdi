@@ -22,13 +22,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, WM_APP, WM_DISPLAYCHANGE,
     WM_DPICHANGED, WM_ENDSESSION, WM_QUERYENDSESSION, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER,
 };
+use windypill_core::appearance::Appearance;
+use windypill_core::context_menu::{MenuCmd, MenuState};
 use windypill_core::geometry::{tray_icon_px, Hit, PillState, Rect};
 use windypill_core::glyphs::{battery_svg, network_svg, volume_svg};
 use windypill_core::taskbar_guard::{restore_persisted, TaskbarGuard};
 use windypill_core::tray_proto::MouseButton;
 use windypill_platform::{
     decode_appbar_notify, install_crash_restore, restore_taskbar_for_session_end, sysstatus, watch_taskbar_shows, AppBar,
-    load_appearance, AppBarNotify, AppIcons, ChordHook, RegistryStateStore, TrayEntry, TrayHost, Win32TaskbarOps,
+    load_appearance, open_task_manager, owner_pid, save_appearance, show_island_menu, watch_tray_menu, AppBarNotify, AppIcons,
+    ChordHook, RegistryStateStore, TrayEntry, TrayHost, TrayMenuWatch, Win32TaskbarOps,
 };
 
 type Guard = TaskbarGuard<Win32TaskbarOps, RegistryStateStore>;
@@ -61,6 +64,10 @@ enum Ev {
     ClockTick,
     /// Island bắt đầu/thôi nhận phím (ô nhập của bảng).
     KeyboardFocus(bool),
+    /// Chuột phải lên thân viên thuốc: mở menu island tại toạ độ màn hình.
+    ContextMenu(i32, i32),
+    /// Menu của app khay (sau chuột phải chuyển cho nó) đã đóng, hoặc foreground đã sang app khác.
+    TrayMenuEnded,
     TestPanic,
 }
 
@@ -141,6 +148,10 @@ struct App {
     chord: Option<ChordHook>,
     app_icons: AppIcons,
     sys_items: Vec<SysItem>,
+    /// Giao diện đã lưu (đọc lúc khởi động; menu đổi `auto_hide`).
+    look: Appearance,
+    /// Đang theo dõi menu của app khay vừa được chuyển chuột phải.
+    tray_menu_watch: Option<TrayMenuWatch>,
 }
 
 impl App {
@@ -231,6 +242,69 @@ impl App {
         }
     }
 
+    /// Phím tắt ` + Space (và mục "Ẩn island" của menu): bật/tắt island.
+    fn toggle_visible(&mut self) {
+        self.user_visible = !self.user_visible;
+        log_line(&format!("hotkey user_visible={} fullscreen={}", self.user_visible, self.fullscreen));
+        if self.user_visible {
+            self.register_appbar();
+            self.island.show(true);
+        } else {
+            self.end_tray_menu();
+            self.island.show(false);
+            if let Some(bar) = &mut self.appbar {
+                bar.unregister();
+            }
+            self.appbar = None;
+        }
+    }
+
+    /// Chuột phải lên icon khay sắp chuyển cho app: app thường mở menu của nó — island coi như đang tương tác
+    /// tới khi menu đó đóng, foreground sang app khác, hoặc chuột quay lại island.
+    fn begin_tray_menu(&mut self, id: u64) {
+        let owner = self.tray.snapshot().iter().find(|e| e.icon.id == id).map(|e| e.icon.data.owner_hwnd);
+        let pid = owner.map_or(0, |o| owner_pid(HWND(o as i32 as isize as *mut _)));
+        // Bỏ watch cũ trước khi đặt cái mới.
+        self.tray_menu_watch = None;
+        if pid == 0 {
+            self.island.set_tray_menu_open(false);
+            return;
+        }
+        self.tray_menu_watch = watch_tray_menu(pid, Box::new(|| push(Ev::TrayMenuEnded)));
+        self.island.set_tray_menu_open(self.tray_menu_watch.is_some());
+    }
+
+    fn end_tray_menu(&mut self) {
+        self.tray_menu_watch = None;
+        self.island.set_tray_menu_open(false);
+    }
+
+    /// Menu chuột phải của island; chờ tới khi menu đóng rồi làm theo lệnh đã chọn.
+    fn context_menu(&mut self, x: i32, y: i32) {
+        let state = MenuState { auto_hide: self.look.auto_hide, quick_customize: false };
+        self.island.set_menu_open(true);
+        let cmd = show_island_menu(self.island.hwnd(), x, y, state);
+        self.island.set_menu_open(false);
+        match cmd {
+            Some(MenuCmd::TaskManager) => open_task_manager(),
+            Some(MenuCmd::AutoHide) => {
+                self.look.auto_hide = !self.look.auto_hide;
+                log_line(&format!("menu auto_hide={}", self.look.auto_hide));
+                // Lỗi ghi đã được log; vẫn áp cho phiên này.
+                let _ = save_appearance(&self.look);
+                self.island.set_auto_hide(self.look.auto_hide);
+            }
+            Some(MenuCmd::HideIsland) => self.toggle_visible(),
+            Some(MenuCmd::Quit) => {
+                // Cùng đường với event Quit: thoát vòng lặp, dọn AppBar/island/khay, guard trả taskbar.
+                log_line("menu_quit");
+                unsafe { PostQuitMessage(0) };
+            }
+            // Mục mờ (chưa có): không bao giờ được chọn.
+            Some(MenuCmd::QuickCustomize | MenuCmd::Settings) | None => {}
+        }
+    }
+
     fn handle(&mut self, ev: Ev, guard: &Guard) {
         match ev {
             Ev::TrayChanged => {
@@ -247,6 +321,9 @@ impl App {
             Ev::Hit(Hit::TrayIcon(id), button, x, y) => {
                 if self.tray.prune_dead() {
                     self.refresh_tray();
+                }
+                if button == MouseButton::Right {
+                    self.begin_tray_menu(id);
                 }
                 self.tray.click(id, button, x, y);
             }
@@ -297,20 +374,7 @@ impl App {
                 self.sync_chord();
             }
             Ev::AppBar(AppBarNotify::Other) => {}
-            Ev::Hotkey => {
-                self.user_visible = !self.user_visible;
-                log_line(&format!("hotkey user_visible={} fullscreen={}", self.user_visible, self.fullscreen));
-                if self.user_visible {
-                    self.register_appbar();
-                    self.island.show(true);
-                } else {
-                    self.island.show(false);
-                    if let Some(bar) = &mut self.appbar {
-                        bar.unregister();
-                    }
-                    self.appbar = None;
-                }
-            }
+            Ev::Hotkey => self.toggle_visible(),
             Ev::DisplayChanged => {
                 let (monitor, scale) = primary_monitor();
                 // Chỉ đặt lại khi thật sự đổi: tránh WM_SETTINGCHANGE → set_rect → WM_SETTINGCHANGE.
@@ -328,6 +392,11 @@ impl App {
             Ev::KeyboardFocus(on) => {
                 self.text_focus = on;
                 self.sync_chord();
+            }
+            Ev::ContextMenu(x, y) => self.context_menu(x, y),
+            Ev::TrayMenuEnded => {
+                log_line("tray_menu_ended");
+                self.end_tray_menu();
             }
             Ev::TestPanic => panic!("--test-panic"),
         }
@@ -383,7 +452,8 @@ fn main() -> Result<()> {
     log_work_area("startup");
     let (monitor, scale) = primary_monitor();
     let mut island = Island::create(monitor, scale)?;
-    island.set_appearance(&load_appearance());
+    let look = load_appearance();
+    island.set_appearance(&look);
     let (clock, date, _) = clock_text_and_ms_to_next_minute();
     island.set_clock(&clock, &date);
     island.show(true);
@@ -398,7 +468,7 @@ fn main() -> Result<()> {
     }
     log_line(&format!("stage=taskbar_hidden hiding={}", guard.is_hiding()));
 
-    let result = run(island, (monitor, scale), &guard, [quit, debug_toggle], test_panic);
+    let result = run(island, look, (monitor, scale), &guard, [quit, debug_toggle], test_panic);
 
     drop(watch);
     drop(guard);
@@ -413,6 +483,7 @@ fn main() -> Result<()> {
 
 fn run(
     mut island: Island,
+    look: Appearance,
     (monitor, scale): (Rect, f32),
     guard: &Guard,
     events: [HANDLE; 2],
@@ -425,6 +496,7 @@ fn run(
     island.on_hit(Box::new(|hit, button, x, y| push(Ev::Hit(hit, button, x, y))));
     island.on_expand(Box::new(|| push(Ev::Expanding)));
     island.on_keyboard_focus(Box::new(|on| push(Ev::KeyboardFocus(on))));
+    island.on_context_menu(Box::new(|x, y| push(Ev::ContextMenu(x, y))));
     island.set_message_hook(Box::new(move |msg, wparam: WPARAM, lparam: LPARAM| {
         let handled = Some(LRESULT(0));
         match msg {
@@ -513,7 +585,7 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new() };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), look, tray_menu_watch: None };
     app.refresh_tray();
     app.refresh_system();
     app.update_clock();

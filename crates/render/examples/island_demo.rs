@@ -26,7 +26,7 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetForegroundWindow, IsWindow, MsgWaitForMultipleObjectsEx, PeekMessageW, SendMessageW,
     SetForegroundWindow, SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SC_CLOSE, WA_INACTIVE,
-    WM_ACTIVATE, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_SYSCOMMAND, WM_CLOSE, WM_TIMER,
+    WM_ACTIVATE, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSCOMMAND, WM_CLOSE, WM_TIMER,
 };
 use windypill_core::appearance::{Appearance, PillColor};
 use windypill_core::geometry::{
@@ -300,6 +300,8 @@ enum Ev {
     Wheel(Hit, i16),
     Hit(Hit, MouseButton),
     Focus(bool),
+    /// Chuột phải lên thân viên thuốc (demo không mở menu thật, chỉ đếm).
+    ContextMenu,
     Quit,
 }
 
@@ -310,6 +312,9 @@ struct Demo {
     kind: Option<PanelKind>,
     scale: f32,
     quit: bool,
+    /// Số lần `on_context_menu` và click cuối cùng qua `on_hit`.
+    menus: u32,
+    last_hit: Option<(Hit, MouseButton)>,
     /// `anim frames=` của các hiệu ứng đã chạy: (tên, khung, ms).
     anims: Vec<(String, u32, u128)>,
 }
@@ -341,6 +346,8 @@ impl Demo {
         let p = push(&events);
         island.on_keyboard_focus(Box::new(move |on| p(Ev::Focus(on))));
         let p = push(&events);
+        island.on_context_menu(Box::new(move |_, _| p(Ev::ContextMenu)));
+        let p = push(&events);
         island.set_message_hook(Box::new(move |msg, wp: WPARAM, _| {
             (msg == WM_TIMER && wp.0 == QUIT_TIMER).then(|| {
                 p(Ev::Quit);
@@ -364,7 +371,7 @@ impl Demo {
             closed: 0,
             focus_events: Vec::new(),
         };
-        Ok(Demo { island, model, events, kind: None, scale, quit: false, anims: Vec::new() })
+        Ok(Demo { island, model, events, kind: None, scale, quit: false, menus: 0, last_hit: None, anims: Vec::new() })
     }
 
     fn open(&mut self, kind: PanelKind) {
@@ -459,6 +466,7 @@ impl Demo {
                 self.model.wheels.push((h, d));
             }
             Ev::Hit(Hit::System(i), MouseButton::Left) => {
+                self.last_hit = Some((Hit::System(i), MouseButton::Left));
                 let Some(&k) = SYS_KINDS.get(i) else { return };
                 let state = self.island.state();
                 if state == PillState::Panel(k) {
@@ -470,7 +478,14 @@ impl Demo {
                     self.open(k);
                 }
             }
-            Ev::Hit(h, b) => println!("hit {h:?} {b:?}"),
+            Ev::Hit(h, b) => {
+                println!("hit {h:?} {b:?}");
+                self.last_hit = Some((h, b));
+            }
+            Ev::ContextMenu => {
+                println!("context menu");
+                self.menus += 1;
+            }
             Ev::Focus(on) => {
                 println!("keyboard focus {on}");
                 self.model.focus_events.push(on);
@@ -600,6 +615,12 @@ impl Demo {
             SendMessageW(self.island.hwnd(), msg, Some(WPARAM(wparam)), Some(LPARAM(0)));
         }
         self.drain_events();
+    }
+
+    fn rclick(&mut self, x: i32, y: i32) {
+        self.mouse(WM_MOUSEMOVE, 0, x, y);
+        self.mouse(WM_RBUTTONDOWN, 2, x, y);
+        self.mouse(WM_RBUTTONUP, 0, x, y);
     }
 
     fn click(&mut self, x: i32, y: i32) {
@@ -890,6 +911,12 @@ fn line_script(d: &mut Demo, c: &mut Checks) {
     d.pump(400);
     c.check(d.snap().state == PillState::Line, "still line after leaving early");
 
+    // Chuột phải lên vạch: nuốt, không menu.
+    let menus = d.menus;
+    d.rclick(lx, 1);
+    d.send(WM_MOUSELEAVE, 0);
+    c.check(d.menus == menus && d.snap().state == PillState::Line, "right-click on the line: no context menu");
+
     // Đứng yên 300 ms trên vạch → idle.
     d.mouse(WM_MOUSEMOVE, 0, lx, 1);
     d.send(WM_TIMER, REVEAL_TIMER);
@@ -909,6 +936,19 @@ fn line_script(d: &mut Demo, c: &mut Checks) {
     d.island.set_state(PillState::Idle);
     d.settle("expanded->idle");
     c.check(d.snap().collapse_armed, "back at idle re-arms");
+
+    // Chuột phải lên thân viên thuốc (idle) → on_context_menu (không qua on_hit); demo không mở menu thật.
+    let (px, py) = { let (p, _) = pill_rect(shape_idle(), scale, true); (((p.left + p.right) / 2.0) as i32, 10) };
+    let (menus, last_hit) = (d.menus, d.last_hit);
+    d.rclick(px, py);
+    d.send(WM_MOUSELEAVE, 0);
+    c.check(d.menus == menus + 1 && d.last_hit == last_hit, "right-click on the pill body: context-menu callback");
+    // Menu của app khay: chặn thu; chuột quay lại island thì thôi.
+    d.island.set_tray_menu_open(true);
+    c.check(!d.snap().collapse_armed, "tray-app menu blocks collapse");
+    d.mouse(WM_MOUSEMOVE, 0, px, py);
+    d.send(WM_MOUSELEAVE, 0);
+    c.check(d.snap().collapse_armed, "pointer back on the island clears the tray-app menu");
 
     // Tương tác trong 2 s đặt lại timer.
     d.pump(1200);

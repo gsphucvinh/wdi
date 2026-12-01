@@ -169,6 +169,8 @@ enum Out {
     Closed,
     Wheel(Hit, i16),
     Focus(bool),
+    /// Chuột phải lên thân viên thuốc: toạ độ màn hình.
+    ContextMenu(i32, i32),
 }
 
 #[derive(Default)]
@@ -179,6 +181,7 @@ struct Callbacks {
     on_closed: Option<Box<dyn FnMut()>>,
     on_wheel: Option<Box<dyn FnMut(Hit, i16)>>,
     on_focus: Option<Box<dyn FnMut(bool)>>,
+    on_context_menu: Option<Box<dyn FnMut(i32, i32)>>,
     hook: Option<MessageHook>,
 }
 
@@ -197,6 +200,11 @@ struct Inner {
     auto: AutoHide,
     /// Menu chuột phải của app đang mở (`set_menu_open`): coi như đang tương tác.
     menu_open: bool,
+    /// Vừa chuyển chuột phải cho app khay (menu của nó có thể đang mở, `set_tray_menu_open`): cũng là tương tác.
+    /// Island tự thôi khi chuột quay lại (rê tới chỗ khác chỗ đã bấm, nhấn nút, lăn).
+    tray_menu: bool,
+    /// Toạ độ khung của chuột lúc đặt `tray_menu` (WM_MOUSEMOVE giả do Windows phát tại chỗ cũ không tính).
+    tray_menu_at: Option<(i32, i32)>,
     scale: f32,
     window: Rect,
     state: PillState,
@@ -350,7 +358,7 @@ impl Inner {
             open: matches!(self.state, PillState::Expanded | PillState::Panel(_)),
             text_focus: self.focus,
             dragging: self.drag.is_some(),
-            menu_open: self.menu_open,
+            menu_open: self.menu_open || self.tray_menu,
         };
         let on_line = self.state == PillState::Line && self.cursor.is_some_and(|(x, y)| self.hit(x, y) != Hit::Transparent);
         (a, on_line)
@@ -1105,6 +1113,10 @@ impl Inner {
         match hit {
             Hit::Panel(id) if button == MouseButton::Left => self.outbox.push_back(Out::Input(PanelInput::Click(id))),
             Hit::Panel(_) => {}
+            // Thân viên thuốc (không phải icon hay widget): menu của island.
+            Hit::Pill | Hit::PanelBody if button == MouseButton::Right => {
+                self.outbox.push_back(Out::ContextMenu(self.window.left + x, self.window.top + y));
+            }
             _ => {
                 let (sx, sy) = (self.window.left + x, self.window.top + y);
                 self.outbox.push_back(Out::Hit(hit, button, sx as i16, sy as i16));
@@ -1154,11 +1166,15 @@ impl Inner {
         match m {
             WinMsg::Move(sx, sy) => {
                 let (x, y) = self.to_frame(sx, sy);
+                if self.tray_menu_at != Some((x, y)) {
+                    self.tray_menu = false;
+                }
                 self.on_move(x, y)
             }
             WinMsg::Leave => self.on_leave(),
             WinMsg::Timer(id) => self.on_timer(id),
             WinMsg::Down(b, sx, sy) => {
+                self.tray_menu = false;
                 let (x, y) = self.to_frame(sx, sy);
                 self.on_down(b, x, y)
             }
@@ -1166,7 +1182,10 @@ impl Inner {
                 let (x, y) = self.to_frame(sx, sy);
                 self.on_up(b, x, y)
             }
-            WinMsg::Wheel(x, y, d) => self.on_wheel(x, y, d),
+            WinMsg::Wheel(x, y, d) => {
+                self.tray_menu = false;
+                self.on_wheel(x, y, d)
+            }
             WinMsg::Char(u) => {
                 if self.focus {
                     if let Some(c) = typed_char(&mut self.high_surrogate, u) {
@@ -1338,6 +1357,7 @@ impl Shared {
             Out::Closed => invoke!(on_closed, |f| f()),
             Out::Wheel(hit, d) => invoke!(on_wheel, |f| f(hit, d)),
             Out::Focus(on) => invoke!(on_focus, |f| f(on)),
+            Out::ContextMenu(x, y) => invoke!(on_context_menu, |f| f(x, y)),
         }
     }
 
@@ -1441,6 +1461,8 @@ impl Island {
                     look: defaults,
                     auto: AutoHide::new(defaults.auto_hide),
                     menu_open: false,
+                    tray_menu: false,
+                    tray_menu_at: None,
                     scale,
                     window: Rect { left: 0, top: 0, right: 0, bottom: 0 },
                     state: PillState::Idle,
@@ -1698,6 +1720,21 @@ impl Island {
     /// Menu chuột phải của app đang mở: coi như đang tương tác (không thu về vạch).
     pub fn set_menu_open(&mut self, open: bool) {
         self.run(|inner| inner.menu_open = open);
+    }
+
+    /// Vừa chuyển chuột phải cho app khay (menu của nó có thể đang mở): coi như đang tương tác. Island tự thôi khi
+    /// chuột quay lại viên thuốc; app thôi khi menu đó đóng hoặc foreground đổi sang app khác.
+    pub fn set_tray_menu_open(&mut self, open: bool) {
+        self.run(|inner| {
+            inner.tray_menu = open;
+            inner.tray_menu_at = if open { inner.cursor } else { None };
+        });
+    }
+
+    /// Chuột phải lên thân viên thuốc (idle, mở rộng, nền bảng; không phải icon hay widget): toạ độ màn hình.
+    /// Vạch không có menu.
+    pub fn on_context_menu(&mut self, f: Box<dyn FnMut(i32, i32)>) {
+        self.shared.cbs.borrow_mut().on_context_menu = Some(f);
     }
 
     pub fn relayout(&mut self, monitor: Rect, scale: f32) {
