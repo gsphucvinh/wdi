@@ -7,7 +7,7 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 
 ## Status
 Giai đoạn 1a xong và đã merge vào `main` (44b65eb); báo cáo `docs/spike/system-panels-results.md`.
-Giai đoạn 1b trên nhánh `feat/dashboard-modules`: thiết kế lại thành dashboard nhiều trang + trình chuyển app (spec Bill duyệt 2026-12-02); plan 10 task đã viết, chờ Bill đọc; chưa có code.
+Giai đoạn 1b trên nhánh `feat/dashboard-modules`: thiết kế lại thành dashboard nhiều trang + trình chuyển app (spec Bill duyệt 2026-12-02); plan 11 task (thêm Task 7b nguồn tìm kiếm) đã viết, chờ Bill đọc; chưa có code.
 
 ## Decisions
 **Sản phẩm**
@@ -28,7 +28,7 @@ Giai đoạn 1b trên nhánh `feat/dashboard-modules`: thiết kế lại thành
 - Dashboard (1b): rê viên thuốc chỉ kéo dài (đồng hồ + icon hệ thống, bỏ hàng khay); bấm hoặc Alt+Space mới mở dashboard (not rê để mở: dễ bật nhầm)
 - Dashboard nhiều trang lật bằng con lăn, cột chấm mép phải; trang 1 = ô tìm + dải icon app đang mở (gom theo app, thứ tự cố định theo lúc mở, tối đa 2 hàng rồi `⋯ +N` ra danh sách, rê 400 ms hiện thumbnail DWM sống); trang 2 = ô Điều khiển nhanh; footer chỉ icon ⚙ ⌃ ⏻ ⊞, tắt được
 - Dashboard là bảng trong cửa sổ island (not cửa sổ riêng; not thumbnail bằng PrintWindow); danh sách cửa sổ kéo từ Giai đoạn 2 lên 1b
-- Ô tìm: cửa sổ đang mở + lệnh module (tìm app/file/web để Giai đoạn 4); tuỳ biến ô bằng menu chuột phải + ô "+" (not kéo thả)
+- Ô tìm đa năng như search taskbar (Bill chọn 2026-12-02, kéo từ Giai đoạn 4 lên): cửa sổ đang mở · app đã cài · trang Settings · lệnh · file (chỉ mục Windows Search) · web (mở trình duyệt, WindyPill không tự gọi mạng); tuỳ biến ô bằng menu chuột phải + ô "+" (not kéo thả)
 - Thông tin chọn theo cài đặt ở viên thuốc mở rộng (RAM, nhiệt độ CPU, thời tiết) để 1c
 - Thay hẳn PowerToys, giữ phím tắt quen; dashboard module cần vòng thiết kế với Bill; dùng cá nhân, gói cài offline Inno Setup, không ký số
 

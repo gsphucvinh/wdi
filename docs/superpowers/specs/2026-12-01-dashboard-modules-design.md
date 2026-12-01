@@ -11,7 +11,7 @@ Danh sách cửa sổ được kéo từ Giai đoạn 2 lên Giai đoạn 1b vì
 
 **Xong khi:** Bill dùng island thay taskbar để chuyển app cả ngày (chuột hoặc Alt+Space + gõ), mở được khay, cài đặt, nguồn, Start từ footer; ngân sách lúc nghỉ không đổi.
 
-**Không làm (non-goals):** app ghim / jump list (Giai đoạn 2), kéo thả sắp xếp app, quản lý desktop ảo, danh sách riêng theo từng màn hình, tìm app chưa mở / file / web (Giai đoạn 4), trang Nhạc / Hệ thống (1c).
+**Không làm (non-goals):** app ghim / jump list (Giai đoạn 2), kéo thả sắp xếp app, quản lý desktop ảo, danh sách riêng theo từng màn hình, tự quét ổ đĩa / tự đánh chỉ mục file, gợi ý web khi gõ (cần mạng), trang Nhạc / Hệ thống (1c).
 
 **Thất bại dù chạy đúng (anti-goals):** dashboard bật nhầm và che thứ đang làm; bấm icon mà cửa sổ không lên trước (Windows chặn đổi foreground); app nhảy chỗ liên tục khiến tay không quen vị trí; lúc nghỉ tốn hơn trước.
 
@@ -43,7 +43,7 @@ Danh sách cửa sổ được kéo từ Giai đoạn 2 lên Giai đoạn 1b vì
 - Thứ tự trang 1b cố định: (1) App, (2) Điều khiển nhanh. Module 1c thêm trang vào sau.
 
 **Trang 1 · App**
-- Trên: ô tìm cao 36 DIP, gợi ý `Tìm app, ô hoặc lệnh…`.
+- Trên: ô tìm cao 36 DIP, gợi ý `Tìm app, cài đặt, file hoặc web…`.
 - Dưới: dải icon 44 DIP kèm tên app 11 DIP, gom các cửa sổ theo app. Tối đa **2 hàng**; nếu không đủ chỗ, ô cuối là `⋯ +N` → bấm mở **danh sách** (hàng icon + tiêu đề cửa sổ) các app còn lại, có `←` quay lại.
 - App có nhiều cửa sổ: số đếm góc trên phải. App đang có cửa sổ foreground: gạch xanh dưới icon. App đang nháy cần chú ý (`HSHELL_FLASH`): chấm cam.
 - Thứ tự: **cố định theo thứ tự mở** (cửa sổ đầu tiên của app mở trước thì đứng trước). Cửa sổ có sẵn lúc WindyPill khởi động xếp theo z-order lúc đó. App đóng hết cửa sổ thì biến mất, các app khác dồn lại.
@@ -57,7 +57,22 @@ Danh sách cửa sổ được kéo từ Giai đoạn 2 lên Giai đoạn 1b vì
   - app nhiều cửa sổ → đưa cửa sổ dùng gần nhất của app lên trước.
 - Rê icon 400 ms → **dải thumbnail** ngay dưới dashboard (island tạm cao thêm): mỗi cửa sổ của app một thumbnail rộng 160 DIP giữ tỉ lệ, tiêu đề dưới; tối đa 3 mỗi hàng, 2 hàng; nhiều hơn thì hàng cuối là danh sách tiêu đề. Thumbnail sống (DWM). Cửa sổ thu nhỏ: icon app + `Đã thu nhỏ`. Rê thumbnail hiện nút `×` đóng cửa sổ đó. Bấm thumbnail → đưa cửa sổ đó lên.
 - Chuột phải icon app: menu `Mở cửa sổ mới` · `Đóng tất cả cửa sổ` (gửi `WM_CLOSE`, app tự hỏi lưu).
-- Gõ trong ô tìm → thay dải icon bằng danh sách kết quả: **cửa sổ đang mở** (khớp tiêu đề hoặc tên app) xếp trước, sau đó lệnh module. ↑/↓ chọn, Enter chạy, bấm chuột chạy. Khớp không phân biệt hoa thường và dấu tiếng Việt, bỏ `-` và khoảng trắng; khớp đầu tên xếp trước khớp giữa tên. Không kết quả: `Không tìm thấy`.
+**Tìm kiếm đa năng** (Bill duyệt 2026-12-02, thay PowerToys Run và ô search taskbar)
+- Gõ tiếng Việt bình thường (EVKey/Telex qua hook bàn phím như ô nhập 1a), Ctrl+V dán được. Gõ → thay dải icon bằng danh sách kết quả **chia nhóm**, mỗi nhóm có tiêu đề nhỏ, theo thứ tự và giới hạn:
+
+| Nhóm | Nguồn | Tối đa | Enter / bấm |
+|---|---|---|---|
+| Cửa sổ đang mở | danh sách app (tiêu đề, tên app) | 5 | đưa cửa sổ lên |
+| App | app đã cài: mọi mục trong `shell:AppsFolder` (Start Menu + app Store) | 5 | mở app |
+| Cài đặt | bảng trang Settings có tên + từ khoá tiếng Việt → `ms-settings:…` | 3 | mở trang Settings |
+| Lệnh | lệnh module (Bật/Tắt Wi-Fi…) | 3 | chạy lệnh |
+| File | chỉ mục Windows Search có sẵn (tên file/thư mục), hỏi ở luồng phụ sau khi ngừng gõ 150 ms | 5 | mở file / thư mục; Ctrl+Enter mở thư mục chứa |
+| Web | luôn có một hàng `Tìm trên Google: <chữ>`; Tab đổi sang `Tìm trên YouTube` | 1 | mở trình duyệt mặc định |
+
+- Hàng đầu tiên có kết quả được chọn sẵn; ↑/↓ đi qua mọi nhóm (bỏ tiêu đề nhóm). Nhóm File hiện `Đang tìm…` tới khi có kết quả; Windows Search tắt hoặc lỗi thì nhóm File chỉ có hàng `Tìm file trong Explorer` (mở `search-ms:`).
+- Khớp không phân biệt hoa thường và dấu tiếng Việt, bỏ `-` và khoảng trắng; khớp đầu tên xếp trước khớp giữa tên, khớp từ khoá xếp sau. Nhóm không có kết quả thì không hiện (trừ Web).
+- WindyPill không tự gọi mạng: hàng Web chỉ mở trình duyệt khi người dùng chọn.
+- Danh sách app đã cài đọc ở luồng phụ khi ô tìm nhận chữ đầu tiên, giữ tới khi dashboard đóng (không giữ lúc nghỉ). Icon chỉ đọc cho hàng đang hiện.
 
 **Trang 2 · Điều khiển nhanh**
 - Lưới ô 5 cột, ô cao 72 DIP, khe 8 DIP, bo 10 DIP, nền trắng 8%, hover 14%; icon, tên 13 DIP, dòng phụ 11 DIP trắng 62%.
