@@ -291,7 +291,8 @@ impl App {
             Ev::AppBar(AppBarNotify::FullScreen(on)) => {
                 log_line(&format!("appbar_notify fullscreen={on}"));
                 self.fullscreen = on;
-                self.island.show(self.user_visible && !on);
+                // Không ẩn hẳn: island thu về vạch (và về idle khi hết, nếu tự ẩn tắt).
+                self.island.set_fullscreen(on);
                 // Game toàn màn hình hay dùng ` mở console: để phím đi thẳng.
                 self.sync_chord();
             }
@@ -301,7 +302,7 @@ impl App {
                 log_line(&format!("hotkey user_visible={} fullscreen={}", self.user_visible, self.fullscreen));
                 if self.user_visible {
                     self.register_appbar();
-                    self.island.show(!self.fullscreen);
+                    self.island.show(true);
                 } else {
                     self.island.show(false);
                     if let Some(bar) = &mut self.appbar {

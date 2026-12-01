@@ -30,9 +30,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windypill_core::appearance::{Appearance, PillColor};
 use windypill_core::geometry::{
-    idle_region, input_region, panel_content_rect, pill_rect, shape_panel, sys_icon_slot, window_height_for, Hit,
-    PillState, Rect,
+    idle_region, input_region, panel_content_rect, pill_rect, shape_idle, shape_line, shape_panel, sys_icon_slot,
+    window_height_for, Hit, PillState, Rect,
 };
+use windypill_render::island::REVEAL_TIMER;
 use windypill_core::glyphs::{battery_svg, network_svg, volume_svg, Net};
 use windypill_core::panel::layout::{layout_panel, slider_track, PanelLayout, ROW_DIP};
 use windypill_core::panel::text_field::{FieldEvent, FieldKind, TextField};
@@ -75,6 +76,8 @@ fn main() -> Result<()> {
         if let Some(c) = flag("--color").and_then(|v| v.parse::<u32>().ok()) {
             look.color = PillColor::from_index(c);
         }
+        // `--auto-hide`: idle 2 s không tương tác thu về vạch, rê 300 ms lên vạch thì hiện lại.
+        look.auto_hide = has("--auto-hide");
         demo.island.set_appearance(&look.clamped());
         if has("--script") {
             let ok = script(&mut demo, has("--focus").then(|| flag("--first").unwrap_or_else(|| "type".into())));
@@ -838,11 +841,131 @@ fn script(d: &mut Demo, focus: Option<String>) -> bool {
     d.settle("panel->idle");
     check_rects(d, &mut c, "idle-after");
 
+    line_script(d, &mut c);
+
     for (name, frames, ms) in &d.anims {
         let fps = if *ms > 0 { *frames as f64 * 1000.0 / *ms as f64 } else { 0.0 };
         println!("anim {name}: frames={frames} ms={ms} fps={fps:.0}");
+        if name.contains("line") && *ms > 100 {
+            c.check(fps >= 50.0, &format!("{name}: >= 50 fps"));
+        }
     }
     c.ok
+}
+
+/// Bơm message tới khi island vào vạch (tối đa `max_ms`); trả về số ms đã chờ.
+fn wait_line(d: &mut Demo, max_ms: u64) -> u128 {
+    let t = Instant::now();
+    while d.snap().state != PillState::Line && t.elapsed() < Duration::from_millis(max_ms) {
+        d.pump(20);
+    }
+    t.elapsed().as_millis()
+}
+
+/// Tự ẩn / vạch: timer 2 s thật, hiện lại bằng `WM_TIMER(REVEAL_TIMER)` gửi đồng bộ (chuột giả gửi bằng
+/// SendMessage bị `TrackMouseEvent` báo rời ngay, nên không thể "đứng yên" 300 ms thật).
+fn line_script(d: &mut Demo, c: &mut Checks) {
+    let scale = d.scale;
+    let look = Appearance::default();
+    let line = shape_line(&look, scale);
+    d.island.set_auto_hide(true);
+    d.pump(30);
+    c.check(d.snap().collapse_armed, "auto-hide on at idle arms the 2 s timer");
+    let waited = wait_line(d, 4000);
+    println!("idle->line after {waited} ms");
+    c.check(d.snap().state == PillState::Line && (1800..2700).contains(&waited), "idle collapses to line after ~2 s");
+    d.settle("idle->line");
+    let s = d.snap();
+    c.check(s.shape == line && !s.animating, "resting shape = shape_line");
+    let (r, _) = pill_rect(s.shape, scale, true);
+    c.check(r.top == 0.0 && r.height() == look.line_thickness_px as f32, "line touches the top edge, 4 px tall");
+    check_rects(d, c, "line");
+    let lx = ((r.left + r.right) / 2.0) as i32;
+
+    // Rời vạch trước 300 ms: vẫn là vạch.
+    d.mouse(WM_MOUSEMOVE, 0, lx, 1);
+    c.check(d.snap().reveal_armed, "pointer on line arms the 300 ms timer");
+    d.send(WM_MOUSELEAVE, 0);
+    c.check(!d.snap().reveal_armed, "leaving the line cancels it");
+    d.pump(400);
+    c.check(d.snap().state == PillState::Line, "still line after leaving early");
+
+    // Đứng yên 300 ms trên vạch → idle.
+    d.mouse(WM_MOUSEMOVE, 0, lx, 1);
+    d.send(WM_TIMER, REVEAL_TIMER);
+    c.check(d.snap().state == PillState::Idle, "300 ms on the line reveals idle");
+    d.settle("line->idle");
+    c.check(d.snap().shape == shape_idle(), "back to idle shape");
+    c.check(d.snap().collapse_armed, "pointer gone: 2 s timer re-armed");
+
+    // Tương tác chặn thu: menu, mở rộng, chuột trên viên thuốc.
+    d.island.set_menu_open(true);
+    c.check(!d.snap().collapse_armed, "menu open blocks collapse");
+    d.island.set_menu_open(false);
+    c.check(d.snap().collapse_armed, "menu closed re-arms");
+    d.island.set_state(PillState::Expanded);
+    d.settle("idle->expanded");
+    c.check(!d.snap().collapse_armed, "expanded blocks collapse");
+    d.island.set_state(PillState::Idle);
+    d.settle("expanded->idle");
+    c.check(d.snap().collapse_armed, "back at idle re-arms");
+
+    // Tương tác trong 2 s đặt lại timer.
+    d.pump(1200);
+    let (ix, iy) = { let (p, _) = pill_rect(shape_idle(), scale, true); (((p.left + p.right) / 2.0) as i32, 10) };
+    d.mouse(WM_MOUSEMOVE, 0, ix, iy);
+    c.check(!d.snap().collapse_armed && d.snap().state == PillState::Idle, "pointer over pill cancels the timer");
+    d.send(WM_MOUSELEAVE, 0);
+    c.check(d.snap().collapse_armed, "pointer leaves: timer restarts");
+    let waited = wait_line(d, 4000);
+    println!("reset idle->line after {waited} ms");
+    c.check(d.snap().state == PillState::Line && waited >= 1800, "collapse counted from the end of the interaction");
+    d.settle("idle->line (reset)");
+
+    // Tắt tự ẩn khi đang ở vạch → idle ngay.
+    d.island.set_auto_hide(false);
+    c.check(d.snap().state == PillState::Idle && !d.snap().collapse_armed, "auto-hide off on line reveals idle at once");
+    d.settle("line->idle (auto-hide off)");
+
+    // Toàn màn hình (tự ẩn tắt): vạch ngay; rê → idle; trong lúc đó luật tự ẩn; hết → idle, không đếm.
+    d.island.set_fullscreen(true);
+    c.check(d.snap().state == PillState::Line, "fullscreen enters line immediately (auto-hide off)");
+    d.settle("idle->line (fullscreen)");
+    d.mouse(WM_MOUSEMOVE, 0, lx, 1);
+    d.send(WM_TIMER, REVEAL_TIMER);
+    d.settle("line->idle (fullscreen)");
+    c.check(d.snap().state == PillState::Idle && d.snap().collapse_armed, "during fullscreen: reveal, then 2 s rule");
+    d.island.set_fullscreen(false);
+    c.check(d.snap().state == PillState::Idle && !d.snap().collapse_armed, "fullscreen off + auto-hide off: idle, no timer");
+
+    // Cú nháy lúc khởi động (bật rồi tắt ngay): về idle, không còn gì dở.
+    d.island.set_fullscreen(true);
+    d.island.set_fullscreen(false);
+    d.settle("fullscreen blip");
+    let s = d.snap();
+    c.check(s.state == PillState::Idle && s.shape == shape_idle() && !s.collapse_armed, "fullscreen on/off blip ends idle");
+
+    // Toàn màn hình khi bảng đang mở: đóng bảng, vạch.
+    d.island.set_state(PillState::Expanded);
+    d.settle("idle->expanded");
+    d.open(PanelKind::Volume);
+    d.settle("->volume");
+    let closed = d.model.closed;
+    d.island.set_fullscreen(true);
+    c.check(d.snap().state == PillState::Line, "fullscreen with a panel open enters line");
+    d.settle("panel->line (fullscreen)");
+    c.check(d.model.closed == closed + 1, "fullscreen closes the panel (on_panel_closed)");
+    check_rects(d, c, "line-fullscreen");
+
+    // ` + Space từ vạch: ẩn hẳn (về idle); hiện lại: idle, luật 2 s (toàn màn hình vẫn bật).
+    d.island.show(false);
+    c.check(!d.island.is_visible() && d.snap().state == PillState::Idle && !d.snap().collapse_armed, "hide from line");
+    d.island.show(true);
+    c.check(d.snap().state == PillState::Idle && d.snap().collapse_armed, "show again: idle, 2 s rule");
+    d.island.set_fullscreen(false);
+    c.check(!d.snap().collapse_armed, "fullscreen off: timer cancelled");
+    d.pump(100);
+    check_rects(d, c, "idle-end");
 }
 
 /// Bảng mạng đang mở (không ô nhập): bấm "Cafe_5G" mở ô nhập và xin nhận phím. Trả về true nếu island

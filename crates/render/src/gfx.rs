@@ -50,6 +50,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPRO
 use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windows_numerics::{Matrix3x2, Vector2};
+use windypill_core::island_anim::{clock_alpha, pill_alpha};
 use windypill_core::geometry::{
     clock_rect, date_rect, dip_to_px, panel_content_rect, pill_rect, shape_expanded, shape_idle, shape_panel,
     sys_icon_slot, tray_icon_slot, Hit, Rect, RectF, Shape, PILL_EXPANDED_DIP, PILL_IDLE_DIP, SHADOW_BLUR_DIP,
@@ -650,11 +651,14 @@ impl Gfx {
 
                 let snap = f.shape == shape_idle()
                     || f.shape == shape_expanded()
+                    || f.shape.lift == 1.0
                     || f.panel.is_some_and(|p| f.shape == shape_panel(p.layout.viewport_height as f32 / f.scale));
                 let (pill, radius) = pill_rect(f.shape, f.scale, snap);
                 // Shadow theo bề ngang: idle → 0, rộng như mở rộng/bảng → đủ (như progress cũ).
                 let widen = (f.shape.w - PILL_IDLE_DIP.0) / (PILL_EXPANDED_DIP.0 - PILL_IDLE_DIP.0);
-                let expand = smoothstep(0.0, 1.0, widen);
+                // Vạch (Line) không có shadow, viền mảnh hay chữ: chỉ nền, mờ dần theo độ nâng.
+                let solid = pill_alpha(f.shape);
+                let expand = smoothstep(0.0, 1.0, widen) * solid;
 
                 if expand > 0.01 {
                     self.draw_shadow(shadow, pill, SHADOW_OFFSET_DIP * f.scale, SHADOW_ALPHA * expand);
@@ -671,9 +675,21 @@ impl Gfx {
                     radiusX: radius - 0.5,
                     radiusY: radius - 0.5,
                 };
-                dc.DrawRoundedRectangle(&inset, &brushes.hair, 1.0, None);
+                if solid > 0.003 {
+                    brushes.hair.SetOpacity(solid);
+                    dc.DrawRoundedRectangle(&inset, &brushes.hair, 1.0, None);
+                    brushes.hair.SetOpacity(1.0);
+                }
 
-                self.draw_text(f.clock, &fonts.clock, clock_rect(f.scale), &brushes.white);
+                let clock_a = clock_alpha(f.shape);
+                if clock_a >= 1.0 {
+                    self.draw_text(f.clock, &fonts.clock, clock_rect(f.scale), &brushes.white);
+                } else if clock_a > 0.003 {
+                    // Giữa idle và vạch: cắt theo viên thuốc đang thấp đi, mờ theo độ nâng.
+                    push_layer(dc, rf(pill), clock_a);
+                    self.draw_text(f.clock, &fonts.clock, clock_rect(f.scale), &brushes.white);
+                    dc.PopLayer();
+                }
 
                 let hover_brush = &brushes.hover;
                 let hover_pad = dip_to_px(5.0, f.scale) as f32;

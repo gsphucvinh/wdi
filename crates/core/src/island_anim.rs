@@ -27,6 +27,18 @@ pub fn content_alpha(widen: f32) -> f32 {
     smoothstep(0.55, 0.95, widen)
 }
 
+/// Độ đậm của đồng hồ (hàng idle) theo độ nâng của hình: mờ hẳn ở nửa đầu đường từ idle lên vạch, nên khi
+/// về idle chỉ hiện ở nửa cuối. Theo hình chứ không theo tiến độ: một lần vào vạch bị huỷ ngay (hình gần như
+/// chưa đổi) không làm đồng hồ chớp.
+pub fn clock_alpha(shape: Shape) -> f32 {
+    1.0 - smoothstep(0.0, 0.5, shape.lift)
+}
+
+/// Phần "viên thuốc" của hình (shadow, viền mảnh): 1 ở mọi hình thường, 0 ở vạch (vạch chỉ có nền).
+pub fn pill_alpha(shape: Shape) -> f32 {
+    (1.0 - shape.lift).clamp(0.0, 1.0)
+}
+
 /// Độ đậm từng phần của một khung, 0..=1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Alphas {

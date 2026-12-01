@@ -1,4 +1,5 @@
 pub mod appearance;
+pub mod auto_hide;
 pub mod chord;
 pub mod geometry;
 pub mod glyphs;

@@ -46,9 +46,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windypill_core::appearance::Appearance;
+use windypill_core::auto_hide::{Activity, AutoHide, Cmd, COLLAPSE_MS, REVEAL_MS};
 use windypill_core::geometry::{
     hit_test, hit_test_shown, idle_region, lerp_shape, max_tray_icons, panel_content_rect,
-    shape_expanded, shape_idle, shape_panel, window_size_max, Hit, PillState, Rect, Shape,
+    shape_expanded, shape_idle, shape_line, shape_panel, window_size_max, Hit, PillState, Rect, Shape,
 };
 use windypill_core::island_anim::{alphas, wheel_scroll, window_plan, Alphas, LIVE_ALPHA};
 use windypill_core::log;
@@ -74,6 +75,10 @@ const LEAVE_MS: u32 = 800;
 /// Mở rộng: chuột ở trong cửa sổ nhưng ngoài viên thuốc (viền khử răng cưa, dải sát mép trên) quá lâu → thu.
 const GRACE_TIMER: usize = 3;
 const GRACE_MS: u32 = 150;
+/// Tự ẩn (`auto_hide::AutoHide`): idle 2 s không tương tác → vạch; chuột trên vạch 300 ms → idle. Một lần.
+/// Công khai cho script của demo (gửi `WM_TIMER` thay cho chờ chuột thật).
+pub const COLLAPSE_TIMER: usize = 4;
+pub const REVEAL_TIMER: usize = 5;
 /// Giãn (idle → mở rộng/bảng, bảng cao lên): nảy nhẹ. Thu về idle: nhanh, gần như không nảy.
 /// Bảng thấp xuống / về mở rộng: giữa hai cái.
 const EXPAND_SPRING: SpringSpec = SpringSpec { damping_ratio: 0.72, duration_s: 0.50 };
@@ -104,6 +109,9 @@ pub struct IslandDebug {
     pub focus: bool,
     pub hold_open: bool,
     pub leave_armed: bool,
+    /// Timer tự ẩn 2 s / hiện lại 300 ms đang chạy.
+    pub collapse_armed: bool,
+    pub reveal_armed: bool,
     /// Cửa sổ nhận chuột đã đặt (toạ độ khung) và bán kính góc của vùng bo.
     pub region: Option<(Rect, i32)>,
     /// Khung (toạ độ màn hình): gốc toạ độ của hình học, cỡ `window_size_max`.
@@ -183,6 +191,12 @@ struct Inner {
     gfx_rebuilt: bool,
     /// Nền viên thuốc (màu, độ đục) theo `set_appearance`; đặt lại cho Gfx mới sau khi dựng lại.
     fill: ((u8, u8, u8), f32),
+    /// Giao diện đã kẹp (vạch: dày, rộng; tự ẩn).
+    look: Appearance,
+    /// Luật tự ẩn / toàn màn hình; lệnh của nó chạy ở `apply`, trạng thái báo lại ở `sync_auto`.
+    auto: AutoHide,
+    /// Menu chuột phải của app đang mở (`set_menu_open`): coi như đang tương tác.
+    menu_open: bool,
     scale: f32,
     window: Rect,
     state: PillState,
@@ -279,9 +293,14 @@ fn typed_char(high: &mut Option<u16>, unit: u16) -> Option<char> {
     (!c.is_control()).then_some(c)
 }
 
-/// Lò xo cho một lần đổi hình: về idle thu nhanh; to ra thì nảy; nhỏ lại (không về idle) thì êm.
+/// Lò xo cho một lần đổi hình: về idle / vào vạch thu nhanh; từ vạch hiện lại, to ra thì nảy; nhỏ lại
+/// (không về idle) thì êm.
 fn spring_for(from: Shape, to: Shape, to_state: PillState) -> SpringSpec {
-    if to_state == PillState::Idle {
+    if to_state == PillState::Line {
+        COLLAPSE_SPRING
+    } else if to_state == PillState::Idle && from.lift > 0.5 {
+        EXPAND_SPRING
+    } else if to_state == PillState::Idle {
         COLLAPSE_SPRING
     } else if to.h >= from.h && to.w >= from.w {
         EXPAND_SPRING
@@ -316,6 +335,98 @@ impl Inner {
             PillState::Panel(_) => {
                 shape_panel(self.panel.as_ref().map_or(0, |p| p.layout.viewport_height) as f32 / self.scale)
             }
+            PillState::Line => self.line_shape(),
+        }
+    }
+
+    fn line_shape(&self) -> Shape {
+        shape_line(&self.look, self.scale)
+    }
+
+    /// Tương tác đang diễn ra và chuột có đang trên vạch không (cho `AutoHide::observe`).
+    fn activity(&self) -> (Activity, bool) {
+        let a = Activity {
+            pointer: self.cursor.is_some(),
+            open: matches!(self.state, PillState::Expanded | PillState::Panel(_)),
+            text_focus: self.focus,
+            dragging: self.drag.is_some(),
+            menu_open: self.menu_open,
+        };
+        let on_line = self.state == PillState::Line && self.cursor.is_some_and(|(x, y)| self.hit(x, y) != Hit::Transparent);
+        (a, on_line)
+    }
+
+    /// Báo trạng thái hiện tại cho máy tự ẩn và làm theo lệnh của nó tới khi ổn định
+    /// (gọi sau mỗi lần xử lý trong `Shared::run`).
+    fn sync_auto(&mut self) {
+        // Mỗi vòng chỉ có thể vào/rời vạch một lần; 4 vòng là quá đủ.
+        for _ in 0..4 {
+            let (a, on_line) = self.activity();
+            let cmds = self.auto.observe(self.state == PillState::Line, on_line, a);
+            if cmds.is_empty() {
+                return;
+            }
+            self.apply(cmds);
+        }
+    }
+
+    fn apply(&mut self, cmds: Vec<Cmd>) {
+        for c in cmds {
+            match c {
+                Cmd::ArmCollapse => self.set_timer(COLLAPSE_TIMER, COLLAPSE_MS),
+                Cmd::CancelCollapse => self.kill_timer(COLLAPSE_TIMER),
+                Cmd::ArmReveal => self.set_timer(REVEAL_TIMER, REVEAL_MS),
+                Cmd::CancelReveal => self.kill_timer(REVEAL_TIMER),
+                Cmd::EnterLine => {
+                    log::line(&format!(
+                        "line_enter from={:?} auto_hide={} fullscreen={}",
+                        self.state,
+                        self.auto.auto_hide(),
+                        self.auto.fullscreen()
+                    ));
+                    match self.state {
+                        PillState::Line => {}
+                        PillState::Panel(_) => self.close_by_island(PillState::Line),
+                        PillState::Idle | PillState::Expanded => {
+                            let target = self.line_shape();
+                            self.transition(PillState::Line, target);
+                        }
+                    }
+                }
+                Cmd::LeaveLine => {
+                    log::line(&format!(
+                        "line_leave auto_hide={} fullscreen={}",
+                        self.auto.auto_hide(),
+                        self.auto.fullscreen()
+                    ));
+                    if self.state == PillState::Line {
+                        self.transition(PillState::Idle, shape_idle());
+                    }
+                }
+            }
+        }
+    }
+
+    /// Giao diện mới (đã kẹp): nền, hình vạch (đang ở vạch thì chạy spring sang hình mới), tự ẩn.
+    fn set_look(&mut self, a: Appearance) {
+        let fill = (a.color.rgb(), a.opacity);
+        let old = std::mem::replace(&mut self.look, a);
+        if self.fill != fill {
+            self.fill = fill;
+            if let Some(gfx) = self.gfx.as_mut() {
+                gfx.set_fill(fill.0, fill.1);
+            }
+            self.redraw();
+        }
+        if (old.line_thickness_px, old.line_width_dip) != (a.line_thickness_px, a.line_width_dip)
+            && self.state == PillState::Line
+        {
+            let target = self.line_shape();
+            self.anim = Some(ShapeAnim { from: self.shape, to: target, spec: SHRINK_SPRING, start: Instant::now() });
+        }
+        if old.auto_hide != a.auto_hide {
+            let cmds = self.auto.set_auto_hide(a.auto_hide);
+            self.apply(cmds);
         }
     }
 
@@ -522,10 +633,11 @@ impl Inner {
         self.end_drag();
         self.disarm_grace();
         self.disarm_leave();
-        if to == PillState::Idle {
+        if matches!(to, PillState::Idle | PillState::Line) {
             self.disarm_hover();
         }
-        if from == PillState::Idle && to != PillState::Idle {
+        let small = |s: PillState| matches!(s, PillState::Idle | PillState::Line);
+        if small(from) && !small(to) {
             self.outbox.push_back(Out::Expand);
         }
     }
@@ -535,6 +647,8 @@ impl Inner {
         match (self.state, s) {
             (a, b) if a == b => {}
             (_, PillState::Panel(_)) => log::line("set_state_panel_ignored use open_panel"),
+            // Vạch do luật tự ẩn quyết định (`set_auto_hide`, `set_fullscreen`).
+            (_, PillState::Line) => log::line("set_state_line_ignored"),
             (PillState::Panel(_), to) => self.close_by_island(to),
             (_, PillState::Idle) => self.transition(PillState::Idle, shape_idle()),
             (_, PillState::Expanded) => self.transition(PillState::Expanded, shape_expanded()),
@@ -596,6 +710,7 @@ impl Inner {
         let (to, target) = match to {
             PillState::Idle => (PillState::Idle, shape_idle()),
             PillState::Expanded | PillState::Panel(_) => (PillState::Expanded, shape_expanded()),
+            PillState::Line => (PillState::Line, self.line_shape()),
         };
         self.release_focus();
         self.hold_open = false;
@@ -725,7 +840,7 @@ impl Inner {
         self.draw();
         if !running {
             self.refresh_hover();
-            if self.state == PillState::Idle {
+            if matches!(self.state, PillState::Idle | PillState::Line) {
                 // Đã thu về nghỉ: trả bộ nhớ tạm của driver (không timer, chỉ ở cuối hiệu ứng).
                 if let Some(g) = &self.gfx {
                     g.trim();
@@ -777,6 +892,10 @@ impl Inner {
     fn hit(&self, x: i32, y: i32) -> Hit {
         let tray = &self.tray_ids[..self.visible_tray()];
         let panel = self.panel.as_ref().map(|p| (&p.layout, p.scroll));
+        if self.state == PillState::Line {
+            // Vạch (đứng yên hay đang thu/giãn): chỉ chính vạch, theo hình đang vẽ.
+            return hit_test_shown(x, y, self.state, self.shape, self.scale, &[], 0, None);
+        }
         if !self.animating() {
             return hit_test(x, y, self.state, self.scale, tray, self.sys.len(), panel);
         }
@@ -808,7 +927,7 @@ impl Inner {
 
     fn set_hover(&mut self, hit: Hit) {
         let hover = matches!(hit, Hit::TrayIcon(_) | Hit::System(_) | Hit::Panel(_)).then_some(hit);
-        let hover = if self.state == PillState::Idle { None } else { hover };
+        let hover = if matches!(self.state, PillState::Idle | PillState::Line) { None } else { hover };
         if hover != self.hover {
             self.hover = hover;
             self.redraw();
@@ -871,6 +990,8 @@ impl Inner {
                     self.disarm_leave();
                 }
             }
+            // Rê lên vạch: `sync_auto` thấy chuột trên vạch và đặt timer 300 ms.
+            PillState::Line => {}
         }
         self.set_hover(hit);
     }
@@ -896,7 +1017,7 @@ impl Inner {
         self.disarm_hover();
         self.pressed = None;
         match self.state {
-            PillState::Idle => {}
+            PillState::Idle | PillState::Line => {}
             PillState::Expanded => self.transition(PillState::Idle, shape_idle()),
             PillState::Panel(_) => self.arm_leave_if_free(),
         }
@@ -923,6 +1044,14 @@ impl Inner {
                 if !self.hold_open {
                     self.close_by_island(PillState::Idle);
                 }
+            }
+            COLLAPSE_TIMER => {
+                let cmds = self.auto.collapse_elapsed();
+                self.apply(cmds);
+            }
+            REVEAL_TIMER => {
+                let cmds = self.auto.reveal_elapsed();
+                self.apply(cmds);
             }
             _ => {}
         }
@@ -964,6 +1093,10 @@ impl Inner {
         if matches!(down, Some((_, Hit::Panel(_)))) {
             self.redraw();
         }
+        if self.state == PillState::Line {
+            // Vạch không có nút nào: chỉ rê 300 ms mới hiện lại.
+            return;
+        }
         let hit = self.hit(x, y);
         // Click chỉ khi nhấn và thả trên cùng một chỗ (kéo từ chỗ khác thả lên icon không phải click).
         if down != Some((button, hit)) {
@@ -981,6 +1114,9 @@ impl Inner {
 
     /// `sx, sy`: toạ độ màn hình của `WM_MOUSEWHEEL`.
     fn on_wheel(&mut self, sx: i32, sy: i32, delta: i16) {
+        if self.state == PillState::Line {
+            return;
+        }
         let (x, y) = self.to_frame(sx, sy);
         let hit = self.hit(x, y);
         if matches!(self.state, PillState::Panel(_)) && !matches!(hit, Hit::System(_) | Hit::Transparent) {
@@ -1140,7 +1276,14 @@ impl Shared {
                 let next = self.queue.borrow_mut().pop_front();
                 match next {
                     Some(m) => st.handle(m),
-                    None => break,
+                    None => {
+                        // Mọi thay đổi trạng thái đi qua đây: báo máy tự ẩn (có thể vào/rời vạch, gửi thêm
+                        // message đồng bộ vào hàng đợi — xử lý tiếp rồi báo lại).
+                        st.sync_auto();
+                        if self.queue.borrow().is_empty() {
+                            break;
+                        }
+                    }
                 }
             }
             r
@@ -1295,6 +1438,9 @@ impl Island {
                     gfx: Some(gfx),
                     gfx_rebuilt: false,
                     fill,
+                    look: defaults,
+                    auto: AutoHide::new(defaults.auto_hide),
+                    menu_open: false,
                     scale,
                     window: Rect { left: 0, top: 0, right: 0, bottom: 0 },
                     state: PillState::Idle,
@@ -1428,6 +1574,8 @@ impl Island {
             focus: st.focus,
             hold_open: st.hold_open,
             leave_armed: st.leave_armed,
+            collapse_armed: st.auto.collapse_armed(),
+            reveal_armed: st.auto.reveal_armed(),
             region: st.region,
             window: st.window,
             input: window_rect(st.hwnd),
@@ -1520,19 +1668,36 @@ impl Island {
         });
     }
 
-    /// Giao diện đã lưu: nền viên thuốc = `color` với độ đục `opacity` ở mọi trạng thái (chữ/icon vẫn đục).
-    /// Mặc định (trước lần gọi đầu) là `Appearance::default()`. Không đọc registry: app truyền vào.
+    /// Giao diện đã lưu: nền viên thuốc (và vạch) = `color` với độ đục `opacity` ở mọi trạng thái (chữ/icon vẫn
+    /// đục); hình vạch (`line_thickness_px`, `line_width_dip`); tự ẩn (`auto_hide`, như `set_auto_hide`).
+    /// Kẹp trước khi dùng. Mặc định (trước lần gọi đầu) là `Appearance::default()`. Không đọc registry: app truyền vào.
     pub fn set_appearance(&mut self, a: &Appearance) {
-        let fill = (a.color.rgb(), a.opacity);
+        let a = a.clamped();
+        self.run(|inner| inner.set_look(a));
+    }
+
+    /// Tự ẩn: bật thì idle 2 s không tương tác thu về vạch; tắt khi đang ở vạch (và không toàn màn hình) thì
+    /// hiện lại idle ngay.
+    pub fn set_auto_hide(&mut self, on: bool) {
         self.run(|inner| {
-            if inner.fill != fill {
-                inner.fill = fill;
-                if let Some(gfx) = inner.gfx.as_mut() {
-                    gfx.set_fill(fill.0, fill.1);
-                }
-                inner.redraw();
-            }
+            let look = Appearance { auto_hide: on, ..inner.look };
+            inner.set_look(look);
         });
+    }
+
+    /// App toàn màn hình (`ABN_FULLSCREENAPP`): bật → thu về vạch ngay (kể cả tự ẩn tắt; đang mở bảng thì
+    /// đóng bảng, báo `on_panel_closed`); trong lúc đó áp luật tự ẩn. Tắt → tự ẩn tắt thì về idle.
+    /// Không ẩn hẳn island.
+    pub fn set_fullscreen(&mut self, on: bool) {
+        self.run(|inner| {
+            let cmds = inner.auto.set_fullscreen(on);
+            inner.apply(cmds);
+        });
+    }
+
+    /// Menu chuột phải của app đang mở: coi như đang tương tác (không thu về vạch).
+    pub fn set_menu_open(&mut self, open: bool) {
+        self.run(|inner| inner.menu_open = open);
     }
 
     pub fn relayout(&mut self, monitor: Rect, scale: f32) {
@@ -1547,16 +1712,27 @@ impl Island {
         self.run(|st| std::mem::take(&mut st.gfx_rebuilt))
     }
 
-    /// Ẩn: về idle ngay, đóng bảng (báo `on_panel_closed`), thôi nhận phím, tắt timer.
+    /// Ẩn: về idle ngay (cả từ vạch), đóng bảng (báo `on_panel_closed`), thôi nhận phím, tắt timer.
+    /// Hiện: ở idle; luật tự ẩn đếm 2 s như thường.
     pub fn show(&mut self, visible: bool) {
         let (hwnd, visual) = self.read(|st| (st.hwnd, st.visual));
         if !visible {
-            self.run(|st| st.reset_hidden());
+            self.run(|st| {
+                let cmds = st.auto.set_visible(false);
+                st.apply(cmds);
+                st.reset_hidden();
+            });
         }
         unsafe {
             let cmd = if visible { SW_SHOWNOACTIVATE } else { SW_HIDE };
             let _ = ShowWindow(visual, cmd);
             let _ = ShowWindow(hwnd, cmd);
+        }
+        if visible {
+            self.run(|st| {
+                let cmds = st.auto.set_visible(true);
+                st.apply(cmds);
+            });
         }
     }
 
@@ -1640,7 +1816,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_MOUSEMOVE => WinMsg::Move(x, y),
         WM_MOUSELEAVE => WinMsg::Leave,
-        WM_TIMER if matches!(wparam.0, HOVER_TIMER | LEAVE_TIMER | GRACE_TIMER) => WinMsg::Timer(wparam.0),
+        WM_TIMER if matches!(wparam.0, HOVER_TIMER | LEAVE_TIMER | GRACE_TIMER | COLLAPSE_TIMER | REVEAL_TIMER) => {
+            WinMsg::Timer(wparam.0)
+        }
         WM_LBUTTONDOWN => WinMsg::Down(MouseButton::Left, x, y),
         WM_RBUTTONDOWN => WinMsg::Down(MouseButton::Right, x, y),
         WM_LBUTTONUP => WinMsg::Up(MouseButton::Left, x, y),
@@ -1722,5 +1900,8 @@ mod tests {
         assert!(eq(spring_for(shape_panel(200.0), shape_panel(100.0), p), SHRINK_SPRING));
         assert!(eq(spring_for(shape_panel(200.0), shape_expanded(), PillState::Expanded), SHRINK_SPRING));
         assert!(eq(spring_for(shape_panel(200.0), shape_idle(), PillState::Idle), COLLAPSE_SPRING));
+        let line = windypill_core::geometry::shape_line(&windypill_core::appearance::Appearance::default(), 1.0);
+        assert!(eq(spring_for(shape_idle(), line, PillState::Line), COLLAPSE_SPRING));
+        assert!(eq(spring_for(line, shape_idle(), PillState::Idle), EXPAND_SPRING));
     }
 }
