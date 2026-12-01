@@ -6,7 +6,6 @@
 //! huỷ đăng ký. Callback chạy ở luồng của hệ thống: đọc lại trạng thái, chỉ gọi closure khi trạng thái đổi.
 
 use std::ffi::c_void;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
@@ -187,7 +186,7 @@ unsafe extern "system" fn on_power_setting(context: *const c_void, kind: u32, _s
         return 0;
     }
     let id = context as usize;
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+    let _ = crate::worker::guard_callback(|| {
         // Đọc ngoài khoá (gọi dịch vụ nguồn).
         let snap = snapshot();
         let mut list = watchers();
@@ -198,7 +197,7 @@ unsafe extern "system" fn on_power_setting(context: *const c_void, kind: u32, _s
                 (w.notify)(snap);
             }
         }
-    }));
+    });
     0
 }
 

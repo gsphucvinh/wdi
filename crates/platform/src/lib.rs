@@ -8,6 +8,7 @@ pub mod hotkey;
 pub mod keyhook;
 pub mod power;
 pub mod radios;
+pub mod secret;
 pub mod settings;
 pub mod state_store;
 pub mod sysstatus;

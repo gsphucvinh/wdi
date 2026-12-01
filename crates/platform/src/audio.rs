@@ -5,7 +5,6 @@
 //! không đụng UI. Lệnh đổi mức/tắt tiếng của chính WindyPill mang `OWN_CONTEXT`, callback bỏ qua chúng (app đã tự
 //! cập nhật), nên thanh trượt không giật lùi khi kéo nhanh.
 
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows::core::{implement, Result, GUID, HSTRING, PCWSTR};
@@ -181,7 +180,7 @@ pub fn set_default_output(id: &str) -> Result<()> {
 
 /// Gọi closure của bên đăng ký từ callback COM: panic không được vượt ra ngoài ranh giới FFI.
 fn guarded(f: impl FnOnce()) {
-    if catch_unwind(AssertUnwindSafe(f)).is_err() {
+    if crate::worker::guard_callback(f).is_none() {
         log::line("audio_callback_panicked");
     }
 }

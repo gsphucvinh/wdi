@@ -104,7 +104,16 @@ pub fn signal_bars(signal: u8) -> u8 {
 
 /// Escape XML; ký tự XML 1.0 không cho phép (điều khiển < 0x20, U+FFFE/U+FFFF) thành `?` (SSID thật nằm ở `<hex>`).
 fn xml_escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 8);
+    let mut out = String::with_capacity(s.len() * XML_ESCAPE_MAX);
+    xml_escape_into(&mut out, s);
+    out
+}
+
+/// Mỗi byte vào thành tối đa 6 byte ra (`&quot;`, `&apos;`).
+const XML_ESCAPE_MAX: usize = 6;
+
+/// Như `xml_escape`, ghi thẳng vào `out` (không chuỗi trung gian: dùng cho mật khẩu).
+fn xml_escape_into(out: &mut String, s: &str) {
     for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
@@ -116,7 +125,6 @@ fn xml_escape(s: &str) -> String {
             c => out.push(c),
         }
     }
-    out
 }
 
 /// Tên profile Windows lưu cho mạng mới (giá trị `<name>` của `profile_xml` sau khi bỏ escape): SSID đọc lossy,
@@ -130,7 +138,8 @@ pub fn profile_name(ssid: &[u8]) -> String {
 
 /// Profile WLAN (XML) cho mạng mới: tên profile = tên mạng, SSID bằng `<hex>`, tự nối (`auto`).
 /// WPA2-PSK / WPA3-SAE cần mật khẩu (`None` → `None`); mạng mở bỏ qua mật khẩu; doanh nghiệp / khác → `None`
-/// (nối trong Settings). Chuỗi trả về chứa mật khẩu: bên gọi xoá sau khi đưa cho Windows.
+/// (nối trong Settings). Chuỗi trả về chứa mật khẩu: bên gọi xoá sau khi đưa cho Windows. Mật khẩu chỉ được escape
+/// thẳng vào chuỗi kết quả, cấp đủ chỗ từ đầu (không chuỗi trung gian, không cấp lại để lại bản sao).
 pub fn profile_xml(ssid: &[u8], auth: WifiAuth, password: Option<&str>) -> Option<String> {
     if ssid.is_empty() || ssid.len() > 32 {
         return None;
@@ -143,28 +152,53 @@ pub fn profile_xml(ssid: &[u8], auth: WifiAuth, password: Option<&str>) -> Optio
     };
     let name = xml_escape(&profile_name(ssid));
     let hex: String = ssid.iter().map(|b| format!("{b:02X}")).collect();
-    let shared = match key {
-        Some(k) => format!(
-            "<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>{}</keyMaterial></sharedKey>",
-            xml_escape(k)
-        ),
-        None => String::new(),
-    };
-    Some(format!(
-        concat!(
-            r#"<?xml version="1.0"?><WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">"#,
-            "<name>{name}</name><SSIDConfig><SSID><hex>{hex}</hex><name>{name}</name></SSID></SSIDConfig>",
-            "<connectionType>ESS</connectionType><connectionMode>auto</connectionMode>",
-            "<MSM><security><authEncryption><authentication>{authentication}</authentication>",
-            "<encryption>{encryption}</encryption><useOneX>false</useOneX></authEncryption>{shared}</security></MSM>",
-            "</WLANProfile>"
-        ),
-        name = name,
-        hex = hex,
-        authentication = authentication,
-        encryption = encryption,
-        shared = shared,
-    ))
+    const HEAD: &str = r#"<?xml version="1.0"?><WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">"#;
+    const KEY_OPEN: &str =
+        "<sharedKey><keyType>passPhrase</keyType><protected>false</protected><keyMaterial>";
+    const KEY_CLOSE: &str = "</keyMaterial></sharedKey>";
+    let pieces: [&str; 14] = [
+        HEAD,
+        "<name>",
+        "</name><SSIDConfig><SSID><hex>",
+        "</hex><name>",
+        "</name></SSID></SSIDConfig><connectionType>ESS</connectionType><connectionMode>auto</connectionMode>",
+        "<MSM><security><authEncryption><authentication>",
+        authentication,
+        "</authentication><encryption>",
+        encryption,
+        "</encryption><useOneX>false</useOneX></authEncryption>",
+        KEY_OPEN,
+        KEY_CLOSE,
+        "</security></MSM>",
+        "</WLANProfile>",
+    ];
+    let cap = pieces.iter().map(|p| p.len()).sum::<usize>()
+        + 2 * name.len()
+        + hex.len()
+        + key.map_or(0, |k| k.len() * XML_ESCAPE_MAX);
+    let mut out = String::with_capacity(cap);
+    out.push_str(HEAD);
+    out.push_str("<name>");
+    out.push_str(&name);
+    out.push_str("</name><SSIDConfig><SSID><hex>");
+    out.push_str(&hex);
+    out.push_str("</hex><name>");
+    out.push_str(&name);
+    out.push_str(pieces[4]);
+    out.push_str(pieces[5]);
+    out.push_str(authentication);
+    out.push_str(pieces[7]);
+    out.push_str(encryption);
+    out.push_str(pieces[9]);
+    if let Some(k) = key {
+        out.push_str(KEY_OPEN);
+        xml_escape_into(&mut out, k);
+        out.push_str(KEY_CLOSE);
+    }
+    out.push_str("</security></MSM></WLANProfile>");
+    // Đủ chỗ từ đầu: bộ đệm không bị cấp lại (không bản sao mật khẩu nào bị bỏ lại chưa xoá).
+    debug_assert_eq!(out.capacity(), cap);
+    Some(out)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

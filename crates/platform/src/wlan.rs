@@ -5,13 +5,12 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use windows::core::{Error, Result, GUID, HRESULT, PCWSTR, PWSTR};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::NetworkManagement::WiFi::{
     dot11_BSS_type_infrastructure, wlan_connection_mode_profile, wlan_interface_state_connected,
-    wlan_notification_acm_connection_attempt_fail, wlan_notification_acm_connection_complete,
+    wlan_notification_acm_connection_complete,
     wlan_notification_acm_disconnected, wlan_notification_acm_scan_complete, wlan_notification_acm_scan_fail,
     WlanCloseHandle, WlanConnect, WlanDeleteProfile, WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory,
     WlanGetAvailableNetworkList, WlanGetProfile, WlanOpenHandle, WlanRegisterNotification, WlanScan, WlanSetProfile,
@@ -23,6 +22,9 @@ use windows::Win32::NetworkManagement::WiFi::{
 };
 use windypill_core::log;
 use windypill_core::panel::wifi::{profile_name, profile_xml, RawNetwork};
+
+use crate::secret::{wide, wipe, wipe_u16};
+use crate::worker::guard_callback;
 use windypill_core::panel::WifiAuth;
 
 /// Thông báo của WLAN cho bảng. `Debug` không in SSID.
@@ -65,10 +67,6 @@ fn check(code: u32) -> Result<()> {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
 fn ssid_bytes(s: &DOT11_SSID) -> Vec<u8> {
     s.ucSSID[..(s.uSSIDLength as usize).min(s.ucSSID.len())].to_vec()
 }
@@ -92,21 +90,18 @@ fn map_auth(algo: DOT11_AUTH_ALGORITHM, secured: bool) -> WifiAuth {
     }
 }
 
-/// Ghi đè 0 rồi để trình biên dịch không bỏ lượt ghi.
-fn wipe_u16(v: &mut [u16]) {
-    v.fill(0);
-    std::hint::black_box(v);
-}
-
-fn wipe_string(s: &mut String) {
-    // SAFETY: toàn 0 là UTF-8 hợp lệ.
-    unsafe { s.as_bytes_mut().fill(0) };
-    std::hint::black_box(s);
+/// Thông báo nối xong (`connection_complete`, luôn kết thúc một lần nối): mã 0 = nối được, khác 0 = thất bại.
+/// `connection_attempt_fail` là từng lần thử (vd. mỗi BSSID) nên không dùng.
+fn connection_event(ssid: Vec<u8>, reason: u32) -> WlanEvent {
+    match reason {
+        0 => WlanEvent::Connected { ssid },
+        reason => WlanEvent::ConnectFailed { ssid, reason },
+    }
 }
 
 unsafe extern "system" fn on_notification(data: *mut L2_NOTIFICATION_DATA, ctx: *mut c_void) {
-    // Panic ở callback của hệ thống sẽ huỷ tiến trình: nuốt lại.
-    let _ = catch_unwind(AssertUnwindSafe(|| unsafe { notification(data, ctx) }));
+    // Panic ở callback của hệ thống sẽ huỷ tiến trình: nuốt lại (hook panic không trả taskbar).
+    let _ = guard_callback(|| unsafe { notification(data, ctx) });
 }
 
 // Hằng `wlan_notification_acm_*` của windows-rs viết thường.
@@ -125,19 +120,13 @@ unsafe fn notification(data: *mut L2_NOTIFICATION_DATA, ctx: *mut c_void) {
         wlan_notification_acm_scan_complete => WlanEvent::ScanDone,
         wlan_notification_acm_scan_fail => WlanEvent::ScanFailed,
         wlan_notification_acm_disconnected => WlanEvent::Disconnected,
-        wlan_notification_acm_connection_complete | wlan_notification_acm_connection_attempt_fail => {
+        wlan_notification_acm_connection_complete => {
             let min = std::mem::offset_of!(WLAN_CONNECTION_NOTIFICATION_DATA, strProfileXml);
             if d.pData.is_null() || (d.dwDataSize as usize) < min {
                 return;
             }
             let cd = unsafe { &*(d.pData as *const WLAN_CONNECTION_NOTIFICATION_DATA) };
-            let ssid = ssid_bytes(&cd.dot11Ssid);
-            match (code == wlan_notification_acm_connection_complete, cd.wlanReasonCode) {
-                (true, 0) => WlanEvent::Connected { ssid },
-                // Thử nối một BSSID thất bại nhưng không có mã: chờ thông báo nối xong.
-                (false, 0) => return,
-                (_, reason) => WlanEvent::ConnectFailed { ssid, reason },
-            }
+            connection_event(ssid_bytes(&cd.dot11Ssid), cd.wlanReasonCode)
         }
         _ => return,
     };
@@ -238,7 +227,7 @@ impl WlanSession {
     pub fn connect_new(&self, ssid: &[u8], auth: WifiAuth, password: Option<&str>) -> Result<()> {
         let mut xml = profile_xml(ssid, auth, password).ok_or_else(|| Error::new(E_INVALIDARG, "unsupported auth"))?;
         let mut xml_w = wide(&xml);
-        wipe_string(&mut xml);
+        wipe(&mut xml);
         let name = profile_name(ssid);
         let name_w = wide(&name);
         let existed = self.profile_exists(&name_w);
@@ -369,9 +358,15 @@ mod tests {
         s.uSSIDLength = 2;
         assert_eq!(ssid_bytes(&s), b"AA");
         assert_eq!(from_wide(&[0x4E, 0x68, 0, 0x41]), "Nh");
-        let mut x = String::from("secret");
-        wipe_string(&mut x);
-        assert!(x.bytes().all(|b| b == 0));
+    }
+
+    #[test]
+    fn only_completion_reason_decides() {
+        assert!(matches!(connection_event(b"A".to_vec(), 0), WlanEvent::Connected { ssid } if ssid == b"A"));
+        assert!(matches!(
+            connection_event(b"A".to_vec(), 0x48014),
+            WlanEvent::ConnectFailed { reason: 0x48014, .. }
+        ));
     }
 
     /// Chỉ đọc (mở phiên, đọc danh sách, quét; không nối, không tạo profile). In số mạng và thời gian, không in SSID.
