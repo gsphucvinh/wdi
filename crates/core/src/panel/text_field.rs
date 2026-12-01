@@ -145,7 +145,9 @@ impl TextField {
 
     /// Trả nội dung rồi xoá sạch bộ đệm.
     pub fn take(&mut self) -> String {
-        let s = self.buf.iter().collect();
+        // Cấp đủ chỗ một lần: `collect` có thể cấp lại giữa chừng, để lại bản sao chưa xoá trong vùng nhớ đã trả.
+        let mut s = String::with_capacity(self.buf.iter().map(|c| c.len_utf8()).sum());
+        s.extend(self.buf.iter());
         self.clear();
         s
     }

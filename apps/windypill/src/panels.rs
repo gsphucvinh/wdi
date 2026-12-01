@@ -281,22 +281,63 @@ fn open_wifi(hwnd: isize, gen: u32) -> Opened {
 pub const TAG_BT_DISCOVERY: u32 = 0x0D10;
 pub const TAG_BT_PAIRING: u32 = 0x0D11;
 
-/// Đối tượng Bluetooth dựng ở luồng phụ (MTA; lời gọi WinRT chặn), đưa về để giữ trong `BtKeep`.
+/// Đối tượng Bluetooth dựng ở luồng phụ (MTA; lời gọi WinRT chặn), đưa về để giữ trong `BtKeep`. Lượt ghép đôi
+/// mang số lượt (`attempt`), không phải id thiết bị: ghép lại cùng thiết bị không nhầm với lượt cũ đã huỷ.
 pub enum BtStarted {
     Discovery(std::result::Result<Discovery, u32>),
-    Pairing(String, std::result::Result<Pairing, u32>),
+    Pairing(u32, std::result::Result<Pairing, u32>),
+}
+
+/// Lời hỏi / kết quả của một lượt ghép đôi (callback của Windows, tag `bt::TAG_PROMPT` / `bt::TAG_PAIR_RESULT`).
+/// Panels chỉ chuyển cho model khi `attempt` là lượt hiện tại.
+pub struct BtPairEvent {
+    pub attempt: u32,
+    pub id: String,
+    pub ev: BtPairEv,
+}
+
+pub enum BtPairEv {
+    Prompt(bt::PairPrompt),
+    Done(PairOutcome),
 }
 
 /// Tài nguyên của bảng Bluetooth đang mở: phiên tìm thiết bị và lượt ghép đôi đang dở. Drop (mọi đường đóng bảng):
 /// `Discovery` dừng tìm, `Pairing` từ chối lời hỏi đang chờ và huỷ lượt ghép.
 pub struct BtKeep {
     hwnd: isize,
+    /// `false` chỉ trong test: không chạy việc nền thật (tìm / ghép đôi).
+    live: bool,
     /// Model đang ở màn thêm thiết bị (chờ `Discovery` từ luồng phụ).
     want_discovery: bool,
     discovery: Option<Discovery>,
-    /// Thiết bị đang ghép đôi theo model (chờ `Pairing` từ luồng phụ).
-    pair_id: Option<String>,
+    /// Số cho lượt ghép đôi kế tiếp.
+    next_attempt: u32,
+    /// Lượt ghép đôi model đang chờ (số lượt, id thiết bị); `Pairing` của lượt này có thể chưa về từ luồng phụ.
+    attempt: Option<(u32, String)>,
     pairing: Option<Pairing>,
+}
+
+impl BtKeep {
+    fn new(hwnd: isize) -> Self {
+        Self { hwnd, live: true, want_discovery: false, discovery: None, next_attempt: 0, attempt: None, pairing: None }
+    }
+
+    /// Chạy việc WinRT của bảng ở luồng phụ (test: không chạy, chỉ theo dõi trạng thái).
+    fn spawn<T: Send + 'static>(&self, tag: u32, job: impl FnOnce() -> T + Send + 'static) {
+        if self.live {
+            run_in_background(self.hwnd, tag, job);
+        }
+    }
+
+    fn is_current(&self, attempt: u32) -> bool {
+        self.attempt.as_ref().is_some_and(|a| a.0 == attempt)
+    }
+
+    /// Thôi lượt ghép đôi hiện tại (drop `Pairing` = huỷ nếu chưa xong).
+    fn end_pairing(&mut self) {
+        self.attempt = None;
+        self.pairing = None;
+    }
 }
 
 /// Bảng Bluetooth: model `new(false)` (Ruling Task 12: "Nối"/"Ngắt" mở Settings); radio và danh sách đã ghép đôi
@@ -305,7 +346,7 @@ fn open_bluetooth(hwnd: isize, gen: u32) -> Opened {
     run_in_background(hwnd, stamp(bt::TAG_RADIO, gen), || radios::radio_state(RadioKind::Bluetooth));
     run_in_background(hwnd, stamp(bt::TAG_PAIRED, gen), btsys::paired_devices);
     log_line(&format!("bluetooth_open gen={gen}"));
-    let keep = BtKeep { hwnd, want_discovery: false, discovery: None, pair_id: None, pairing: None };
+    let keep = BtKeep::new(hwnd);
     Opened { model: Box::new(BluetoothModel::new(false)), keep: Some(Box::new(keep)) }
 }
 
@@ -491,23 +532,25 @@ impl Panels {
             }
             Err(p) => p,
         };
-        if tag == bt::TAG_PAIR_RESULT {
-            if let Some((id, o)) = payload.downcast_ref::<(String, PairOutcome)>() {
-                self.bt_pair_finished(id, o);
+        let payload = match payload.downcast::<BtPairEvent>() {
+            Ok(e) => {
+                let actions = self.bt_pair_event(*e);
+                self.run(actions, view);
+                return;
             }
+            Err(p) => p,
+        };
+        if payload.is::<WorkerPanicked>() && matches!(tag, TAG_BT_PAIRING | TAG_BT_DISCOVERY) {
+            // Luồng dựng không chạy được (job tự bắt panic, nên chỉ còn lỗi tạo luồng): báo như dựng lỗi.
+            log_line(&format!("panel_posted_worker_panicked tag={tag}"));
+            let actions = self.bt_start_failed(tag == TAG_BT_PAIRING, None, 0);
+            self.run(actions, view);
+            return;
         }
         let Some(model) = self.model.as_mut() else { return };
         let actions = if payload.is::<WorkerPanicked>() {
             log_line(&format!("panel_posted_worker_panicked tag={tag}"));
-            if tag == TAG_BT_PAIRING {
-                // Dựng lượt ghép đôi hỏng: model hết ghép đôi (hết giữ bảng), báo lỗi.
-                if let Some(k) = self.keep.as_mut().and_then(|k| k.downcast_mut::<BtKeep>()) {
-                    k.pair_id = None;
-                }
-                model.worker_failed(bt::TAG_PAIR_RESULT)
-            } else {
-                model.worker_failed(tag)
-            }
+            model.worker_failed(tag)
         } else {
             model.posted(tag, payload)
         };
@@ -515,7 +558,7 @@ impl Panels {
     }
 
     /// `Discovery` / `Pairing` dựng xong ở luồng phụ: giữ nếu model vẫn cần, không thì drop ngay (dừng tìm / huỷ
-    /// lượt ghép). Dựng ghép đôi lỗi → kết quả thất bại cho model.
+    /// lượt ghép). Dựng lỗi → báo model.
     fn bt_started(&mut self, s: BtStarted) -> Vec<Action> {
         let Some(k) = self.keep_mut::<BtKeep>() else {
             log_line("bt_started_no_panel");
@@ -531,46 +574,72 @@ impl Panels {
             }
             BtStarted::Discovery(Err(code)) => {
                 log_line(&format!("bt_discovery_failed {code:#x}"));
+                self.bt_start_failed(false, None, code)
+            }
+            BtStarted::Pairing(attempt, Ok(p)) => {
+                let wanted = k.is_current(attempt);
+                log_line(&format!("bt_pairing_started attempt={attempt} kept={wanted}"));
+                if wanted {
+                    k.pairing = Some(p);
+                }
                 Vec::new()
             }
-            BtStarted::Pairing(id, r) => {
-                let wanted = k.pair_id.as_deref() == Some(id.as_str());
-                match r {
-                    Ok(p) => {
-                        log_line(&format!("bt_pairing_started kept={wanted}"));
-                        if wanted {
-                            k.pairing = Some(p);
-                        }
-                        Vec::new()
-                    }
-                    Err(code) => {
-                        log_line(&format!("bt_pairing_start_failed {code:#x}"));
-                        if !wanted {
-                            return Vec::new();
-                        }
-                        k.pair_id = None;
-                        let failed = Box::new((id, PairOutcome::Failed(format!("start {code:#x}"))));
-                        self.model.as_mut().map_or_else(Vec::new, |m| m.posted(bt::TAG_PAIR_RESULT, failed))
-                    }
-                }
+            BtStarted::Pairing(attempt, Err(code)) => {
+                log_line(&format!("bt_pairing_start_failed attempt={attempt} {code:#x}"));
+                self.bt_start_failed(true, Some(attempt), code)
             }
         }
     }
 
-    /// Kết quả ghép đôi của Windows: bỏ lượt ghép đã xong; ghép được thì đọc lại danh sách đã ghép đôi (tên, loại,
-    /// trạng thái nối thật) ở luồng phụ.
-    fn bt_pair_finished(&mut self, id: &str, o: &PairOutcome) {
-        let tag = self.tag(bt::TAG_PAIRED);
-        let Some(k) = self.keep_mut::<BtKeep>() else { return };
-        if k.pair_id.as_deref() != Some(id) {
-            return;
+    /// Dựng `Discovery` (`pairing == false`) hoặc `Pairing` lỗi. Chỉ báo model khi nó vẫn chờ (màn thêm thiết bị /
+    /// đúng lượt ghép; `attempt == None` = lượt hiện tại): tìm lỗi → dòng lỗi, thôi giữ bảng; ghép lỗi → kết quả thất
+    /// bại.
+    fn bt_start_failed(&mut self, pairing: bool, attempt: Option<u32>, code: u32) -> Vec<Action> {
+        let Some(k) = self.keep_mut::<BtKeep>() else { return Vec::new() };
+        let failed: Option<(u32, Option<Box<dyn Any + Send>>)> = if pairing {
+            let current = k.attempt.take_if(|a| attempt.is_none_or(|n| n == a.0));
+            match current {
+                Some((_, id)) => {
+                    k.pairing = None;
+                    let o = PairOutcome::Failed(format!("start {code:#x}"));
+                    Some((bt::TAG_PAIR_RESULT, Some(Box::new((id, o)))))
+                }
+                None => None,
+            }
+        } else if std::mem::take(&mut k.want_discovery) {
+            Some((bt::TAG_FOUND, None))
+        } else {
+            None
+        };
+        let Some(model) = self.model.as_mut() else { return Vec::new() };
+        match failed {
+            Some((tag, Some(payload))) => model.posted(tag, payload),
+            Some((tag, None)) => model.worker_failed(tag),
+            None => Vec::new(),
         }
-        log_line(&format!("bt_pair_result paired={}", *o == PairOutcome::Paired));
-        k.pair_id = None;
-        k.pairing = None;
-        if *o == PairOutcome::Paired {
-            run_in_background(k.hwnd, tag, btsys::paired_devices);
+    }
+
+    /// Lời hỏi / kết quả của một lượt ghép đôi: lượt cũ (đã huỷ, đã thay) bị bỏ. Kết quả bỏ lượt ghép đã xong; ghép
+    /// được thì đọc lại danh sách đã ghép đôi (tên, loại, trạng thái nối thật) ở luồng phụ.
+    fn bt_pair_event(&mut self, e: BtPairEvent) -> Vec<Action> {
+        let paired_tag = self.tag(bt::TAG_PAIRED);
+        let Some(k) = self.keep_mut::<BtKeep>() else { return Vec::new() };
+        if !k.is_current(e.attempt) {
+            log_line(&format!("bt_pair_event_stale attempt={}", e.attempt));
+            return Vec::new();
         }
+        let (tag, payload): (u32, Box<dyn Any + Send>) = match e.ev {
+            BtPairEv::Prompt(p) => (bt::TAG_PROMPT, Box::new((e.id, p))),
+            BtPairEv::Done(o) => {
+                log_line(&format!("bt_pair_result attempt={} paired={}", e.attempt, o == PairOutcome::Paired));
+                k.end_pairing();
+                if o == PairOutcome::Paired {
+                    k.spawn(paired_tag, btsys::paired_devices);
+                }
+                (bt::TAG_PAIR_RESULT, Box::new((e.id, o)))
+            }
+        };
+        self.model.as_mut().map_or_else(Vec::new, |m| m.posted(tag, payload))
     }
 
     /// Lệnh Bluetooth của model: việc WinRT chặn chạy ở luồng phụ, kết quả về model qua `posted` (tag gắn thế hệ).
@@ -592,7 +661,7 @@ impl Panels {
         match a {
             Action::BtSetRadio(on) => {
                 log_line(&format!("bt_set_radio {on}"));
-                run_in_background(hwnd, radio_tag, move || {
+                k.spawn(radio_tag, move || {
                     if let Err(e) = radios::set_radio(RadioKind::Bluetooth, on) {
                         windypill_core::log::line(&format!("bt_set_radio_failed {:#x}", e.code().0));
                     }
@@ -607,7 +676,7 @@ impl Panels {
                 };
                 // Không xảy ra với `new(false)` (nút mở Settings); giữ đường đi cho khi có cách nối đã kiểm chứng.
                 log_line(&format!("bt_audio connect={connect}"));
-                run_in_background(hwnd, op_tag, move || {
+                k.spawn(op_tag, move || {
                     let r = if connect { btsys::connect_audio(&id) } else { btsys::disconnect_audio(&id) };
                     if let Err(e) = &r {
                         windypill_core::log::line(&format!("bt_audio_failed connect={connect} {:#x}", e.code().0));
@@ -621,7 +690,7 @@ impl Panels {
                     return;
                 }
                 log_line("bt_discovery_start");
-                run_in_background(hwnd, disc_tag, move || {
+                k.spawn(disc_tag, move || {
                     let on = move |ev| match ev {
                         DiscoveryEvent::Found(d) => post_to(hwnd, found_tag, d),
                         DiscoveryEvent::Lost(id) => post_to(hwnd, lost_tag, id),
@@ -635,17 +704,26 @@ impl Panels {
                 k.discovery = None;
             }
             Action::BtPair(id) => {
-                log_line("bt_pair_start");
-                // Lượt cũ (nếu còn) huỷ trước.
-                k.pairing = None;
-                k.pair_id = Some(id.clone());
-                run_in_background(hwnd, pair_tag, move || {
+                // Lượt cũ (nếu còn) huỷ trước; lượt mới mang số riêng.
+                k.end_pairing();
+                let attempt = k.next_attempt;
+                k.next_attempt = k.next_attempt.wrapping_add(1);
+                k.attempt = Some((attempt, id.clone()));
+                log_line(&format!("bt_pair_start attempt={attempt}"));
+                k.spawn(pair_tag, move || {
                     let pid = id.clone();
-                    let on_prompt = move |p| post_to(hwnd, prompt_tag, (pid.clone(), p));
+                    let on_prompt = move |p| {
+                        post_to(hwnd, prompt_tag, BtPairEvent { attempt, id: pid.clone(), ev: BtPairEv::Prompt(p) })
+                    };
                     let rid = id.clone();
-                    let on_done = move |o| post_to(hwnd, result_tag, (rid, o));
-                    let r = Pairing::start(&id, Box::new(on_prompt), Box::new(on_done));
-                    BtStarted::Pairing(id, r.map_err(|e| e.code().0 as u32))
+                    let on_done =
+                        move |o| post_to(hwnd, result_tag, BtPairEvent { attempt, id: rid, ev: BtPairEv::Done(o) });
+                    // Bắt panic ngay trong job: lỗi luôn mang số lượt (WorkerPanicked thì không).
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        Pairing::start(&id, Box::new(on_prompt), Box::new(on_done)).map_err(|e| e.code().0 as u32)
+                    }))
+                    .unwrap_or(Err(0xDEAD));
+                    BtStarted::Pairing(attempt, r)
                 });
             }
             Action::BtPairRespond { accept, mut pin } => {
@@ -658,8 +736,8 @@ impl Panels {
                     wipe(p);
                 }
                 if !accept {
-                    k.pairing = None;
-                    k.pair_id = None;
+                    // `Pairing` chưa về thì lượt này cũng thôi: khi về, nó bị drop (huỷ).
+                    k.end_pairing();
                 }
             }
             other => log_line(&format!("bt_action_unexpected {other:?}")),
@@ -1629,10 +1707,83 @@ mod tests {
                 let mut m = BluetoothModel::new(false);
                 m.set_radio(Some(true));
                 m.set_paired(vec![BtDevice { id: "h".into(), name: "Tai nghe".into(), kind: BtKind::Audio, connected: false }]);
-                Opened::model(Box::new(m))
+                Opened { model: Box::new(m), keep: Some(Box::new(BtKeep { live: false, ..BtKeep::new(0) })) }
             }),
             record_uri,
         )
+    }
+
+    fn pair_event(attempt: u32, ev: BtPairEv) -> Box<BtPairEvent> {
+        Box::new(BtPairEvent { attempt, id: "p".into(), ev })
+    }
+
+    fn rows_of(p: &Panels) -> Vec<Row> {
+        p.model.as_ref().unwrap().rows()
+    }
+
+    fn has_status(p: &Panels, text: &str) -> bool {
+        rows_of(p).iter().any(|r| matches!(r, Row::Status { text: t, .. } if t.contains(text)))
+    }
+
+    #[test]
+    fn bluetooth_discovery_failure_releases_hold() {
+        // Dựng lỗi.
+        let (mut p, mut v) = (bt_panels(), FakeView::new());
+        p.toggle(SysPanel::Bluetooth, &mut v);
+        p.input(PanelInput::Click(bt::ADD), &mut v);
+        assert_eq!(v.calls.last(), Some(&Call::Hold(true)));
+        assert!(p.keep::<BtKeep>().unwrap().want_discovery);
+        v.take();
+        p.posted(p.tag(TAG_BT_DISCOVERY), Box::new(BtStarted::Discovery(Err(0x8007_001F))), &mut v);
+        assert_eq!(v.take()[1..], [Call::Focus(false), Call::Hold(false)]);
+        assert!(has_status(&p, "Không tìm được thiết bị"));
+        assert!(!has_status(&p, "Đang tìm"));
+        assert!(!p.keep::<BtKeep>().unwrap().want_discovery);
+        assert!(v.leave_elapsed(), "panel closes on mouse leave");
+
+        // Luồng dựng không chạy được (WorkerPanicked).
+        let (mut p, mut v) = (bt_panels(), FakeView::new());
+        p.toggle(SysPanel::Bluetooth, &mut v);
+        p.input(PanelInput::Click(bt::ADD), &mut v);
+        v.take();
+        p.posted(p.tag(TAG_BT_DISCOVERY), Box::new(WorkerPanicked), &mut v);
+        assert_eq!(v.take().last(), Some(&Call::Hold(false)));
+        assert!(has_status(&p, "Không tìm được thiết bị"));
+
+        // Lỗi tới sau khi đã Quay lại: không đổi gì.
+        let (mut p, mut v) = (bt_panels(), FakeView::new());
+        p.toggle(SysPanel::Bluetooth, &mut v);
+        p.input(PanelInput::Click(bt::ADD), &mut v);
+        p.input(PanelInput::Click(bt::BACK), &mut v);
+        p.posted(p.tag(TAG_BT_DISCOVERY), Box::new(BtStarted::Discovery(Err(1))), &mut v);
+        assert!(!has_status(&p, "Không tìm được"));
+    }
+
+    #[test]
+    fn bluetooth_stale_pair_attempt_is_ignored() {
+        use windypill_core::panel::bluetooth::{PairPrompt, FOUND_BASE};
+        let (mut p, mut v) = (bt_panels(), FakeView::new());
+        bt_pairing_with_pin(&mut p, &mut v);
+        // Huỷ lượt 0 (Pairing chưa về), ghép lại cùng thiết bị: lượt 1.
+        p.input(PanelInput::Click(bt::CANCEL), &mut v);
+        assert!(p.keep::<BtKeep>().unwrap().attempt.is_none());
+        p.input(PanelInput::Click(WidgetId(FOUND_BASE)), &mut v);
+        assert_eq!(p.keep::<BtKeep>().unwrap().attempt, Some((1, "p".to_owned())));
+        // Kết quả / lỗi dựng muộn của lượt 0: bỏ, lượt 1 vẫn chạy.
+        p.posted(p.tag(bt::TAG_PAIR_RESULT), pair_event(0, BtPairEv::Done(PairOutcome::Failed("canceled".into()))), &mut v);
+        p.posted(p.tag(TAG_BT_PAIRING), Box::new(BtStarted::Pairing(0, Err(5))), &mut v);
+        p.posted(p.tag(bt::TAG_PROMPT), pair_event(0, BtPairEv::Prompt(PairPrompt::ConfirmOnly)), &mut v);
+        assert!(p.model.as_ref().unwrap().holds_open_without_focus(), "attempt 1 still pairing");
+        assert!(!has_status(&p, "Không ghép đôi"));
+        assert!(!has_status(&p, "Ghép đôi với"), "stale prompt not shown");
+        assert!(p.keep::<BtKeep>().unwrap().attempt.is_some());
+        // Lượt 1: hỏi rồi ghép được → về danh sách, hết lượt.
+        p.posted(p.tag(bt::TAG_PROMPT), pair_event(1, BtPairEv::Prompt(PairPrompt::ConfirmOnly)), &mut v);
+        assert!(has_status(&p, "Ghép đôi với Phone"));
+        p.posted(p.tag(bt::TAG_PAIR_RESULT), pair_event(1, BtPairEv::Done(PairOutcome::Paired)), &mut v);
+        assert!(!p.model.as_ref().unwrap().holds_open());
+        assert!(p.keep::<BtKeep>().unwrap().attempt.is_none());
+        assert!(rows_of(&p).iter().any(|r| matches!(r, Row::Item { title, .. } if title == "Phone")));
     }
 
     /// Mở màn thêm thiết bị, tìm thấy "Phone", bấm ghép đôi, Windows hỏi PIN.
@@ -1643,7 +1794,7 @@ mod tests {
         let phone = BtDevice { id: "p".into(), name: "Phone".into(), kind: BtKind::Phone, connected: false };
         p.posted(p.tag(bt::TAG_FOUND), Box::new(phone), v);
         p.input(PanelInput::Click(WidgetId(FOUND_BASE)), v);
-        p.posted(p.tag(bt::TAG_PROMPT), Box::new(("p".to_owned(), PairPrompt::ProvidePin)), v);
+        p.posted(p.tag(bt::TAG_PROMPT), pair_event(0, BtPairEv::Prompt(PairPrompt::ProvidePin)), v);
     }
 
     #[test]

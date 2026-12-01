@@ -6,8 +6,9 @@
 //! Mã ghép đôi / PIN không bao giờ ghi log.
 
 use std::collections::{HashMap, HashSet};
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex, MutexGuard};
+
+use crate::worker::guard_callback;
 
 use windows::core::{Error, Interface, Result, HRESULT, HSTRING};
 use windows::Devices::Bluetooth::{BluetoothAdapter, BluetoothConnectionStatus, BluetoothDevice, BluetoothLEDevice};
@@ -32,9 +33,10 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Gọi từ callback WinRT: panic không được vượt ranh giới FFI.
+/// Gọi từ callback WinRT (luồng threadpool của hệ thống): `guard_callback` bắt panic (không vượt FFI) và đánh dấu
+/// luồng để hook panic không trả taskbar khi app vẫn chạy.
 fn guarded(what: &str, f: impl FnOnce()) {
-    if catch_unwind(AssertUnwindSafe(f)).is_err() {
+    if guard_callback(f).is_none() {
         log::line(&format!("bt_callback_panicked {what}"));
     }
 }
@@ -150,7 +152,8 @@ type Seen = Arc<Mutex<HashMap<String, DeviceInformation>>>;
 /// Tìm thiết bị Bluetooth Classic chưa ghép đôi ở gần. Drop: gỡ callback, dừng watcher (Windows thôi tìm).
 pub struct Discovery {
     watcher: DeviceWatcher,
-    tokens: [i64; 3],
+    /// Added / Updated / Removed; `None` = chưa đăng ký (lỗi giữa chừng lúc dựng).
+    tokens: [Option<i64>; 3],
 }
 
 /// Thiết bị từ thông tin AEP; chưa có tên thì chưa hiện (thường `Updated` mang tên tới sau).
@@ -179,9 +182,11 @@ pub fn start_discovery(on: Box<dyn Fn(DiscoveryEvent) + Send + Sync>) -> Result<
         DeviceInformationKind::AssociationEndpoint,
     )?;
     let seen: Seen = Arc::new(Mutex::new(HashMap::new()));
+    // Guard dựng trước: lỗi ở bất kỳ bước nào sau đây (`?`) thì Drop gỡ những callback đã đăng ký.
+    let mut d = Discovery { watcher, tokens: [None; 3] };
 
     let (s, o) = (seen.clone(), on.clone());
-    let added = watcher.Added(&TypedEventHandler::<DeviceWatcher, DeviceInformation>::new(move |_, di| {
+    d.tokens[0] = Some(d.watcher.Added(&TypedEventHandler::<DeviceWatcher, DeviceInformation>::new(move |_, di| {
         guarded("added", || {
             let Ok(di) = di.ok() else { return };
             let Ok(id) = di.Id() else { return };
@@ -191,10 +196,10 @@ pub fn start_discovery(on: Box<dyn Fn(DiscoveryEvent) + Send + Sync>) -> Result<
             }
         });
         Ok(())
-    }))?;
+    }))?);
 
     let (s, o) = (seen.clone(), on.clone());
-    let updated = watcher.Updated(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, u| {
+    d.tokens[1] = Some(d.watcher.Updated(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, u| {
         guarded("updated", || {
             let Ok(u) = u.ok() else { return };
             let Ok(id) = u.Id() else { return };
@@ -211,10 +216,10 @@ pub fn start_discovery(on: Box<dyn Fn(DiscoveryEvent) + Send + Sync>) -> Result<
             }
         });
         Ok(())
-    }))?;
+    }))?);
 
     let (s, o) = (seen, on);
-    let removed = watcher.Removed(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, u| {
+    d.tokens[2] = Some(d.watcher.Removed(&TypedEventHandler::<DeviceWatcher, DeviceInformationUpdate>::new(move |_, u| {
         guarded("removed", || {
             let Ok(u) = u.ok() else { return };
             let Ok(id) = u.Id() else { return };
@@ -223,10 +228,8 @@ pub fn start_discovery(on: Box<dyn Fn(DiscoveryEvent) + Send + Sync>) -> Result<
             o(DiscoveryEvent::Lost(id));
         });
         Ok(())
-    }))?;
+    }))?);
 
-    // Từ đây Drop dọn dẹp (gỡ callback) kể cả khi Start lỗi.
-    let d = Discovery { watcher, tokens: [added, updated, removed] };
     d.watcher.Start()?;
     Ok(d)
 }
@@ -234,9 +237,15 @@ pub fn start_discovery(on: Box<dyn Fn(DiscoveryEvent) + Send + Sync>) -> Result<
 impl Drop for Discovery {
     fn drop(&mut self) {
         let w = &self.watcher;
-        let _ = w.RemoveAdded(self.tokens[0]);
-        let _ = w.RemoveUpdated(self.tokens[1]);
-        let _ = w.RemoveRemoved(self.tokens[2]);
+        if let Some(t) = self.tokens[0] {
+            let _ = w.RemoveAdded(t);
+        }
+        if let Some(t) = self.tokens[1] {
+            let _ = w.RemoveUpdated(t);
+        }
+        if let Some(t) = self.tokens[2] {
+            let _ = w.RemoveRemoved(t);
+        }
         if matches!(w.Status(), Ok(DeviceWatcherStatus::Started | DeviceWatcherStatus::EnumerationCompleted)) {
             if let Err(e) = w.Stop() {
                 log::line(&format!("bt_discovery_stop_failed {:#x}", e.code().0));

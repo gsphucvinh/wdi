@@ -139,6 +139,8 @@ pub struct BluetoothModel {
     next_serial: u32,
     pairing: Option<Pairing>,
     pair_error: Option<String>,
+    /// Không bắt đầu tìm được (màn thêm thiết bị): hiện lỗi thay cho "Đang tìm…" và thôi giữ bảng.
+    search_failed: bool,
     pin: TextField,
     reveal: bool,
 }
@@ -157,6 +159,7 @@ impl BluetoothModel {
             next_serial: 0,
             pairing: None,
             pair_error: None,
+            search_failed: false,
             pin: TextField::new(FieldKind::Pin),
             reveal: false,
         }
@@ -267,6 +270,7 @@ impl BluetoothModel {
         self.reveal = false;
         self.found.clear();
         self.pair_error = None;
+        self.search_failed = false;
         self.screen = Screen::List;
         out.push(Action::BtStopDiscovery);
         out
@@ -375,6 +379,8 @@ impl BluetoothModel {
                 enabled: false,
             });
             self.prompt_rows(p, rows);
+        } else if self.search_failed {
+            rows.push(Row::Status { text: "Không tìm được thiết bị".to_owned(), tone: Tone::Error });
         } else if self.found.is_empty() {
             rows.push(Row::Status { text: "Đang tìm thiết bị gần đây…".to_owned(), tone: Tone::Busy });
         } else {
@@ -488,6 +494,7 @@ impl PanelModel for BluetoothModel {
                 self.screen = Screen::Add;
                 self.found.clear();
                 self.pair_error = None;
+                self.search_failed = false;
                 vec![Action::BtStartDiscovery]
             }
             BACK => self.leave_add(),
@@ -510,9 +517,9 @@ impl PanelModel for BluetoothModel {
         self.waiting_for_pin().then_some(PIN_INPUT)
     }
 
-    /// Màn thêm thiết bị (đang tìm hoặc đang ghép đôi) giữ bảng mở.
+    /// Màn thêm thiết bị (đang tìm hoặc đang ghép đôi) giữ bảng mở; tìm không bắt đầu được thì thôi giữ.
     fn holds_open(&self) -> bool {
-        self.screen == Screen::Add
+        self.screen == Screen::Add && (!self.search_failed || self.is_pairing())
     }
 
     fn holds_open_without_focus(&self) -> bool {
@@ -568,9 +575,15 @@ impl PanelModel for BluetoothModel {
     }
 
     /// Việc nối/ngắt panic: coi như thất bại để gỡ trạng thái bận. Việc ghép đôi hỏng (`TAG_PAIR_RESULT`): hết
-    /// ghép đôi (hết giữ bảng), báo lỗi, xoá PIN; vẫn ở màn thêm thiết bị để thử lại.
+    /// ghép đôi (hết giữ bảng), báo lỗi, xoá PIN; vẫn ở màn thêm thiết bị để thử lại. Tìm thiết bị không bắt đầu
+    /// được (`TAG_FOUND`, lớp hệ thống báo thay cho kết quả tìm): dòng lỗi thay "Đang tìm…", thôi giữ bảng.
     fn worker_failed(&mut self, tag: u32) -> Vec<Action> {
         match tag {
+            TAG_FOUND if self.screen == Screen::Add && !self.search_failed => {
+                crate::log::line("bt_search_failed");
+                self.search_failed = true;
+                return vec![Action::BtStopDiscovery];
+            }
             TAG_OP => {
                 if let Some(id) = self.busy.as_ref().map(|b| b.id.clone()) {
                     self.op_done(&id, false);

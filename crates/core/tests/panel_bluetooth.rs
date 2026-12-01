@@ -1,6 +1,6 @@
 use windypill_core::panel::bluetooth::{
     kind_from_cod, BluetoothModel, BtDevice, BtKind, PairOutcome, PairPrompt, ADD, BACK, PIN_INPUT, RADIO, SETTINGS,
-    SETTINGS_URI, TAG_PAIR_RESULT, TAG_RADIO,
+    SETTINGS_URI, TAG_FOUND, TAG_PAIR_RESULT, TAG_RADIO,
 };
 use windypill_core::panel::widgets::{Button, Row, Tone};
 use windypill_core::panel::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
@@ -312,6 +312,27 @@ fn radio_lost_while_pairing_cancels_and_stops() {
     assert_eq!(out, vec![Action::BtPairRespond { accept: false, pin: None }, Action::BtStopDiscovery]);
     assert!(!m.holds_open());
     assert!(!m.holds_open_without_focus());
+}
+
+#[test]
+fn discovery_failure_shows_status_and_releases_hold() {
+    let mut m = ready(true);
+    assert_eq!(click(&mut m, ADD), vec![Action::BtStartDiscovery]);
+    assert!(m.holds_open());
+    assert_eq!(m.worker_failed(TAG_FOUND), vec![Action::BtStopDiscovery]);
+    assert!(!m.holds_open(), "failed search must not hold the panel");
+    let rows = m.rows();
+    assert!(rows.contains(&Row::Status { text: "Không tìm được thiết bị".into(), tone: Tone::Error }), "{rows:?}");
+    assert!(!status_texts(&rows).iter().any(|t| t.contains("Đang tìm")));
+    // Quay lại rồi thêm lại: tìm lại, giữ bảng.
+    assert_eq!(click(&mut m, BACK), vec![Action::BtStopDiscovery]);
+    assert_eq!(click(&mut m, ADD), vec![Action::BtStartDiscovery]);
+    assert!(m.holds_open());
+    assert!(status_texts(&m.rows()).iter().any(|t| t.contains("Đang tìm")));
+    // Ngoài màn thêm thiết bị: bỏ qua.
+    click(&mut m, BACK);
+    assert_eq!(m.worker_failed(TAG_FOUND), vec![]);
+    assert!(!m.holds_open());
 }
 
 #[test]
