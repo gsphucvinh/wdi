@@ -12,6 +12,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::SHDefExtractIconW;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetWindowThreadProcessId, HICON};
 
+use crate::windows_watch::app_process_window;
+
 /// Tiến trình chứa hộ icon của thành phần khác: icon exe của chúng không nói gì về icon khay.
 const HOSTS: [&str; 9] = [
     "explorer.exe",
@@ -67,7 +69,8 @@ pub struct AppIcons {
 impl AppIcons {
     /// `(khoá, HICON)` của icon exe sở hữu `owner`, cỡ `px`. HICON thuộc bộ nhớ đệm này.
     pub fn for_window(&mut self, owner: HWND, px: i32) -> Option<(u64, isize)> {
-        let path = self.owners.entry(owner.0 as isize).or_insert_with(|| exe_of_window(owner)).clone()?;
+        // Cửa sổ UWP: exe của tiến trình app thật, không phải `ApplicationFrameHost` (app vỏ → không icon).
+        let path = self.owners.entry(owner.0 as isize).or_insert_with(|| exe_of_window(app_process_window(owner))).clone()?;
         let entry = self.cache.entry((path.clone(), px)).or_insert_with(|| {
             if is_host(&path) {
                 return None;

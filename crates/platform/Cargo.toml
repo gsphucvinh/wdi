@@ -13,6 +13,8 @@ windows = { workspace = true, features = [
   "Networking_Connectivity",
   # Lệnh nguồn của footer (1b Task 6): ExitWindowsEx, LockWorkStation.
   "Win32_System_Shutdown",
+  # AUMID của tiến trình app đóng gói (windows_watch: danh tính app, mở cửa sổ mới).
+  "Win32_Storage_Packaging_Appx",
 ] }
 windows-core.workspace = true
 
