@@ -14,7 +14,8 @@ use windows::Win32::NetworkManagement::WiFi::{
     wlan_interface_state_discovering, wlan_intf_opcode_current_connection, wlan_intf_opcode_interface_state,
     wlan_notification_acm_connection_attempt_fail, wlan_notification_acm_connection_complete,
     wlan_notification_acm_connection_start, wlan_notification_acm_disconnected, wlan_notification_acm_scan_complete,
-    wlan_notification_acm_scan_fail, wlan_notification_msm_disassociating, wlan_notification_msm_disconnected,
+    wlan_notification_acm_scan_fail, wlan_notification_msm_associating, wlan_notification_msm_disassociating,
+    wlan_notification_msm_disconnected,
     WlanCloseHandle, WlanConnect, WlanDeleteProfile, WlanDisconnect, WlanEnumInterfaces, WlanFreeMemory,
     WlanGetAvailableNetworkList, WlanGetProfile, WlanOpenHandle, WlanQueryInterface, WlanRegisterNotification,
     WlanScan, WlanSetProfile, DOT11_AUTH_ALGORITHM, DOT11_AUTH_ALGO_80211_OPEN, DOT11_AUTH_ALGO_RSNA,
@@ -44,6 +45,8 @@ pub enum WlanEvent {
     /// lý do `auth_phase`), vd. 0x48014 "PSK mismatch suspected" mỗi ~3,5 s khi khoá sai (C4). Lượt nối có thể vẫn
     /// chạy tiếp.
     AuthFailed { ssid: Vec<u8>, reason: u32 },
+    /// MSM `associating`: Windows bắt đầu liên kết với SSID này (một lần thử của lượt nối đang chạy).
+    Associating { ssid: Vec<u8> },
     Disconnected,
 }
 
@@ -56,6 +59,7 @@ impl std::fmt::Debug for WlanEvent {
             Self::Connected { .. } => f.write_str("Connected"),
             Self::ConnectFailed { reason, .. } => write!(f, "ConnectFailed({reason:#x})"),
             Self::AuthFailed { reason, .. } => write!(f, "AuthFailed({reason:#x})"),
+            Self::Associating { .. } => f.write_str("Associating"),
             Self::Disconnected => f.write_str("Disconnected"),
         }
     }
@@ -173,19 +177,35 @@ unsafe fn acm_event(d: &L2_NOTIFICATION_DATA) -> Option<WlanEvent> {
     }
 }
 
-/// MSM: chỉ `disassociating` / `disconnected` (dữ liệu là `WLAN_MSM_NOTIFICATION_DATA`; mã MSM khác mang kiểu dữ
-/// liệu khác) mà lý do thuộc pha xác thực.
-#[allow(non_upper_case_globals)]
+/// Mã MSM được dùng (đều mang `WLAN_MSM_NOTIFICATION_DATA`; mã MSM khác mang kiểu dữ liệu khác).
+fn msm_used(code: WLAN_NOTIFICATION_MSM) -> bool {
+    code == wlan_notification_msm_associating
+        || code == wlan_notification_msm_disassociating
+        || code == wlan_notification_msm_disconnected
+}
+
+/// MSM → sự kiện: `associating` → `Associating` (lượt sau Huỷ chỉ tính `AuthFailed` sau nó, review M2);
+/// `disassociating` / `disconnected` mà lý do thuộc pha xác thực → `AuthFailed`.
+fn msm_kind(code: WLAN_NOTIFICATION_MSM, ssid: Vec<u8>, reason: u32) -> Option<WlanEvent> {
+    if code == wlan_notification_msm_associating {
+        Some(WlanEvent::Associating { ssid })
+    } else if msm_used(code) {
+        auth_event(ssid, reason)
+    } else {
+        None
+    }
+}
+
 unsafe fn msm_event(d: &L2_NOTIFICATION_DATA) -> Option<WlanEvent> {
     let code = WLAN_NOTIFICATION_MSM(d.NotificationCode as i32);
-    if code != wlan_notification_msm_disassociating && code != wlan_notification_msm_disconnected {
+    if !msm_used(code) {
         return None;
     }
     if d.pData.is_null() || (d.dwDataSize as usize) < std::mem::size_of::<WLAN_MSM_NOTIFICATION_DATA>() {
         return None;
     }
     let md = unsafe { &*(d.pData as *const WLAN_MSM_NOTIFICATION_DATA) };
-    auth_event(ssid_bytes(&md.dot11Ssid), md.wlanReasonCode)
+    msm_kind(code, ssid_bytes(&md.dot11Ssid), md.wlanReasonCode)
 }
 
 /// Trạng thái giao diện (`WlanQueryInterface(interface_state)`) → `LinkState`. Đã nối mà không đọc được SSID:
@@ -498,6 +518,20 @@ mod tests {
         assert!(auth_event(b"A".to_vec(), 0x38001).is_none(), "user cancelled is not an auth failure");
         assert!(auth_event(b"A".to_vec(), 0x2800B).is_none());
         assert_eq!(format!("{:?}", WlanEvent::AuthFailed { ssid: b"Nha_Bill".to_vec(), reason: 0x48014 }), "AuthFailed(0x48014)");
+    }
+
+    #[test]
+    fn msm_mapping() {
+        use windows::Win32::NetworkManagement::WiFi::wlan_notification_msm_signal_quality_change;
+        let assoc = msm_kind(wlan_notification_msm_associating, b"A".to_vec(), 0);
+        assert!(matches!(assoc, Some(WlanEvent::Associating { ref ssid }) if ssid == b"A"));
+        assert_eq!(format!("{:?}", assoc.unwrap()), "Associating", "SSID hidden");
+        assert!(matches!(
+            msm_kind(wlan_notification_msm_disconnected, b"A".to_vec(), 0x48014),
+            Some(WlanEvent::AuthFailed { reason: 0x48014, .. })
+        ));
+        assert!(msm_kind(wlan_notification_msm_disassociating, b"A".to_vec(), 0).is_none());
+        assert!(msm_kind(wlan_notification_msm_signal_quality_change, b"A".to_vec(), 0x48014).is_none());
     }
 
     #[test]

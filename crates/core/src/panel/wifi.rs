@@ -262,6 +262,8 @@ pub enum WifiUpdate {
     /// Một lần thử của lượt nối tới SSID này hỏng ở pha bảo mật (thông báo MSM / `connection_attempt_fail`), kèm mã
     /// lý do; Windows có thể còn thử tiếp (C4: ~18 s với khoá sai).
     AuthFailed(Vec<u8>, u32),
+    /// Windows bắt đầu liên kết với SSID này (MSM `associating`): một lần thử mới của lượt đang chạy.
+    Associating(Vec<u8>),
     /// Kết nối Wi-Fi có Internet không: `Some(true)` có, `Some(false)` đã nối mà không có (chỉ mạng cục bộ / bị chặn),
     /// `None` = chưa biết / không nối.
     Internet(Option<bool>),
@@ -275,6 +277,17 @@ pub enum LinkState {
     /// Không nối, không đang nối.
     Idle,
     Connected(Vec<u8>),
+}
+
+/// Hết giờ lượt nối tới `target` (review M1): ngắt chỉ khi giao diện còn bận với nó — đang dò / liên kết / xác thực
+/// (`Busy`; lúc này không đọc được SSID, coi là lượt đích; `Busy` cũng gồm đang ngắt / đọc lỗi, ngắt thêm vô hại),
+/// hoặc đã nối đúng `target`. Rảnh, hoặc Windows đã bỏ lượt đích và nối lại mạng cũ: không ngắt.
+pub fn timeout_disconnects(link: &LinkState, target: &[u8]) -> bool {
+    match link {
+        LinkState::Busy => true,
+        LinkState::Connected(s) => s == target,
+        LinkState::Idle => false,
+    }
 }
 
 /// `WLAN_REASON_CODE_NETWORK_NOT_AVAILABLE` (0x2800B): Windows kết thúc lượt nối tay bằng profile sai mật khẩu bằng mã
@@ -311,6 +324,10 @@ struct Attempt {
     started: bool,
     /// Ngay trước đó vừa huỷ một lượt tới cùng SSID: thất bại tới trước `started` có thể là "đã huỷ" của lượt cũ.
     after_cancel: bool,
+    /// Đã thấy MSM `associating` của SSID này sau `started`. Lượt sau huỷ chỉ tính `AuthFailed` khi có cờ này (review
+    /// M2): thông báo ngắt muộn của lượt vừa dừng có thể tới sau `connection_start` của lượt mới, nhưng luôn trước khi
+    /// lượt mới tự liên kết.
+    associating: bool,
     /// Đã thấy một lần thử hỏng ở pha xác thực (`AuthFailed`).
     auth_failed: bool,
     /// Hạn của lượt (Ruling C3), gắn mốc ở lần `arm` đầu sau khi gửi lệnh nối.
@@ -497,28 +514,39 @@ impl WifiModel {
 
     /// Bảng tự dừng lượt nối Windows còn đang thử (hết giờ, hoặc khoá sai chắc chắn): như Huỷ (ngắt + xoá profile
     /// vừa tạo: `WifiCancel`; kết quả muộn của lượt bị bỏ), rồi báo lỗi như `fail`.
-    fn stop(&mut self, o: ConnectOutcome) {
+    /// `timed_out`: hết giờ → `WifiTimedOut` (chỉ ngắt nếu giao diện còn bận với mạng đích, review M1); dừng vì khoá
+    /// sai → `WifiCancel` (Windows chắc chắn đang thử mạng đích: ngắt luôn).
+    fn stop(&mut self, o: ConnectOutcome, timed_out: bool) {
         let Some(a) = self.connecting.take() else { return };
         self.cancelled = Some(a.ssid.clone());
-        self.out.push(Action::WifiCancel { ssid: a.ssid.clone() });
+        let ssid = a.ssid.clone();
+        self.out.push(if timed_out { Action::WifiTimedOut { ssid } } else { Action::WifiCancel { ssid } });
         let text = Self::failure_text(&a, o);
         self.show_error(a.ssid, text, a.kind == AttemptKind::NewSecured);
     }
 
     /// Một lần thử của lượt đang chờ hỏng ở pha xác thực (C4). Chỉ tính khi lượt đã bắt đầu và đúng SSID. Mạng mới có
     /// khoá mà lý do thuộc nhóm khoá: dừng ngay ("Sai mật khẩu") thay vì chờ Windows thử ~18 s. Mạng đã lưu: chỉ ghi
-    /// nhận, chờ kết quả / hết giờ (khoá từng dùng được, không kết luận theo một lần thử).
+    /// nhận, chờ kết quả / hết giờ (khoá từng dùng được, không kết luận theo một lần thử). Lượt ngay sau Huỷ / dừng
+    /// cùng SSID: chỉ tính sau MSM `associating` của chính nó (review M2).
     fn auth_failed(&mut self, ssid: &[u8], reason: u32) {
         if !auth_phase(reason) {
             return;
         }
         let Some(a) = self.connecting.as_mut() else { return };
-        if !a.started || !(a.ssid == ssid || ssid.is_empty()) {
+        if !a.started || (a.after_cancel && !a.associating) || !(a.ssid == ssid || ssid.is_empty()) {
             return;
         }
         a.auth_failed = true;
         if a.kind == AttemptKind::NewSecured && classify_reason(reason) == ConnectOutcome::WrongPassword {
-            self.stop(ConnectOutcome::WrongPassword);
+            self.stop(ConnectOutcome::WrongPassword, false);
+        }
+    }
+
+    /// Windows liên kết với `ssid` (MSM `associating`): một lần thử của lượt đang chạy (chỉ sau `started`).
+    fn associating(&mut self, ssid: &[u8]) {
+        if let Some(a) = self.connecting.as_mut().filter(|a| a.started && a.ssid == ssid) {
+            a.associating = true;
         }
     }
 
@@ -635,7 +663,15 @@ impl WifiModel {
         self.error = None;
         let after_cancel = self.cancelled.as_ref() == Some(&ssid);
         let timeout = Deadline::after(CONNECT_TIMEOUT_MS);
-        self.connecting = Some(Attempt { ssid, kind, started: false, after_cancel, auth_failed: false, timeout });
+        self.connecting = Some(Attempt {
+            ssid,
+            kind,
+            started: false,
+            after_cancel,
+            associating: false,
+            auth_failed: false,
+            timeout,
+        });
     }
 
     /// "Kết nối" trong dải nút: đã lưu → nối bằng profile; mở → nối thẳng; có khoá chưa lưu → mở ô mật khẩu.
@@ -743,6 +779,7 @@ impl WifiModel {
             WifiUpdate::Started(ssid) => self.started(&ssid),
             WifiUpdate::Link(l) => self.link(l),
             WifiUpdate::AuthFailed(ssid, reason) => self.auth_failed(&ssid, reason),
+            WifiUpdate::Associating(ssid) => self.associating(&ssid),
             WifiUpdate::Internet(v) => self.internet = v,
         }
         std::mem::take(&mut self.out)
@@ -934,7 +971,7 @@ impl PanelModel for WifiModel {
         }
         if self.connecting.as_ref().is_some_and(|a| a.timeout.passed(now)) {
             crate::log::line("wifi_connect_timeout");
-            self.stop(ConnectOutcome::Failed(0));
+            self.stop(ConnectOutcome::Failed(0), true);
         }
         std::mem::take(&mut self.out)
     }

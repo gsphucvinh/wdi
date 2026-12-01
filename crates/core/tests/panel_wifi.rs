@@ -3,6 +3,7 @@ use windypill_core::panel::wifi::{
     auth_phase, classify_reason, merge_networks, net_id, profile_xml, ConnectOutcome, LinkState, Network, RawNetwork,
     WifiModel, WifiUpdate, CANCEL, CONNECT, CONNECT_TIMEOUT_MS, DISCONNECT, FORGET, INPUT, OPEN_SETTINGS,
     REASON_NETWORK_NOT_AVAILABLE, SETTINGS, SETTINGS_URI, SUBMIT, TAG_INTERNET, TAG_RADIO, TAG_UPDATE, TOGGLE,
+    timeout_disconnects,
 };
 use windypill_core::panel::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId, WifiAuth};
 
@@ -770,7 +771,7 @@ fn connect_times_out_after_20s() {
     assert_eq!(m.deadline(), Some(21_000));
     assert_eq!(m.tick(20_999), vec![]);
     assert!(busy(&m));
-    assert_eq!(m.tick(21_000), vec![Action::WifiCancel { ssid: b"B".to_vec() }]);
+    assert_eq!(m.tick(21_000), vec![Action::WifiTimedOut { ssid: b"B".to_vec() }]);
     assert!(!busy(&m));
     assert_eq!(statuses(&m.rows()), vec![err("Không kết nối được", 3)]);
     // Kết quả muộn của lượt đã hết giờ: bỏ (như sau Huỷ).
@@ -793,7 +794,7 @@ fn timeout_on_new_secured_network_reopens_password() {
     let mut m = model();
     submit_c(&mut m);
     m.arm(0);
-    assert_eq!(m.tick(CONNECT_TIMEOUT_MS), vec![Action::WifiCancel { ssid: b"C".to_vec() }]);
+    assert_eq!(m.tick(CONNECT_TIMEOUT_MS), vec![Action::WifiTimedOut { ssid: b"C".to_vec() }]);
     assert_eq!(statuses(&m.rows()), vec![err("Không kết nối được — kiểm tra mật khẩu", 3)]);
     run_out(&mut m, CONNECT_TIMEOUT_MS);
     let (_, display, _) = input_row(&m.rows()).expect("password box back");
@@ -839,6 +840,49 @@ fn new_network_wrong_key_fails_at_first_handshake() {
     assert_eq!(statuses(&m.rows()), vec![err("Sai mật khẩu", 3)]);
     m.arm(0);
     assert_eq!(m.deadline(), Some(1_000), "no connect timeout left, only the countdown");
+}
+
+/// Review M1: hết giờ chỉ ngắt khi giao diện còn bận với mạng đích (đang dò / liên kết / xác thực, hoặc đã nối đúng
+/// SSID đó); rảnh hoặc đã về mạng khác (Windows tự nối lại mạng cũ) → không ngắt.
+#[test]
+fn timeout_disconnects_only_when_busy_with_target() {
+    assert!(timeout_disconnects(&LinkState::Busy, b"C"));
+    assert!(timeout_disconnects(&LinkState::Connected(b"C".to_vec()), b"C"));
+    assert!(!timeout_disconnects(&LinkState::Connected(b"Old".to_vec()), b"C"));
+    assert!(!timeout_disconnects(&LinkState::Idle, b"C"));
+}
+
+/// Review M2: sau khi bảng dừng một lượt (sai khoá / Huỷ), thông báo ngắt muộn của lượt cũ có thể tới sau
+/// `connection_start` của lượt thử lại. Lượt sau-huỷ chỉ tính `AuthFailed` khi đã thấy MSM `associating` của chính nó.
+#[test]
+fn late_auth_failure_of_stopped_attempt_does_not_stop_retry() {
+    let mut m = model();
+    submit_c(&mut m);
+    assert_eq!(
+        update(&mut m, WifiUpdate::AuthFailed(b"C".to_vec(), 0x48014)),
+        vec![Action::WifiCancel { ssid: b"C".to_vec() }]
+    );
+    run_out(&mut m, 0);
+    assert!(input_row(&m.rows()).is_some(), "password box back");
+    type_str(&mut m, "rightpass");
+    assert_eq!(m.input(PanelInput::Key(EditKey::Enter)).len(), 1);
+    update(&mut m, WifiUpdate::Started(b"C".to_vec()));
+    // Ngắt muộn của lượt đã dừng (trước khi lượt mới tự liên kết): bỏ, lượt mới vẫn chạy.
+    assert!(update(&mut m, WifiUpdate::AuthFailed(b"C".to_vec(), 0x48014)).is_empty());
+    assert!(busy(&m));
+    assert!(!statuses(&m.rows()).iter().any(|(_, t)| *t == Tone::Error), "no error shown");
+    // Lượt mới đã liên kết: lần bắt tay hỏng sau đó là của nó.
+    assert!(update(&mut m, WifiUpdate::Associating(b"C".to_vec())).is_empty());
+    assert_eq!(
+        update(&mut m, WifiUpdate::AuthFailed(b"C".to_vec(), 0x48014)),
+        vec![Action::WifiCancel { ssid: b"C".to_vec() }]
+    );
+    assert_eq!(statuses(&m.rows()), vec![err("Sai mật khẩu", 3)]);
+
+    // Lượt đầu (không sau huỷ): không cần `associating`.
+    let mut m = model();
+    submit_c(&mut m);
+    assert_eq!(update(&mut m, WifiUpdate::AuthFailed(b"C".to_vec(), 0x48014)).len(), 1);
 }
 
 #[test]

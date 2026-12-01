@@ -146,9 +146,6 @@ fn mouse() -> String {
 fn phone() -> String {
     svg(r##"<rect x="7" y="2.5" width="10" height="19" rx="2.2"/><path d="M11 18.3h2"/>"##)
 }
-fn plus() -> String {
-    svg(r##"<path d="M12 5v14M5 12h14"/>"##)
-}
 fn gear() -> String {
     svg(r##"<circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/>"##)
 }
@@ -256,7 +253,6 @@ impl Model {
                 item(2, headphones(), "WH-1000XM4", Some("Đã kết nối"), Some((3, "Ngắt")), true),
                 item(4, mouse(), "MX Master 3", Some("Đã kết nối"), None, true),
                 item(5, phone(), "Pixel 8", Some("Chưa kết nối"), Some((6, "Nối")), false),
-                item(7, plus(), "Thêm thiết bị", None, None, false),
                 link(8, "Cài đặt Bluetooth"),
             ],
             // Chỉ để xem bố cục; thao tác không đổi gì (model thật nằm ở app).

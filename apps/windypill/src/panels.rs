@@ -19,15 +19,15 @@ use windypill_platform::radios::{self, RadioKind};
 use windypill_platform::secret::wipe;
 use windypill_platform::wlan::{WlanEvent, WlanSession};
 use windypill_platform::{audio, post_to, power, run_in_background, sysstatus, WorkerPanicked};
+use windypill_render::Island;
+
+use crate::log::log_line;
 
 /// Mili giây từ lần gọi đầu (đồng hồ đơn điệu) cho hạn của bảng (`PanelModel::arm` / `tick`, Ruling C1/C3).
 pub fn now_ms() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64
 }
-use windypill_render::Island;
-
-use crate::log::log_line;
 
 /// Phần island mà `Panels` dùng (tách ra để test không cần cửa sổ thật).
 pub trait PanelView {
@@ -668,6 +668,7 @@ impl Panels {
                 log_line(&format!("wifi_auth_failed reason={reason:#x}"));
                 vec![WifiUpdate::AuthFailed(ssid.clone(), *reason)]
             }
+            WlanEvent::Associating { ssid } => vec![WifiUpdate::Associating(ssid.clone())],
             WlanEvent::ConnectFailed { ssid, reason } => {
                 let o = classify_reason(*reason);
                 log_line(&format!("wifi_connect_failed reason={reason:#x} wrong_password={}", o == ConnectOutcome::WrongPassword));
@@ -777,6 +778,19 @@ impl Panels {
                 log_line("wifi_cancel");
                 vec![WifiUpdate::Networks(merge_networks(k.session.networks()))]
             }
+            Action::WifiTimedOut { ssid } => {
+                // Review M1: Windows có thể đã bỏ mạng đích và nối lại mạng cũ — chỉ ngắt khi giao diện còn bận với
+                // mạng đích (cùng lần đọc với lưới an toàn `Link`). Profile phiên vừa tạo luôn bị xoá.
+                let disconnect = wifi::timeout_disconnects(&k.session.link_state(), &ssid);
+                if disconnect {
+                    if let Err(e) = k.session.disconnect() {
+                        log_line(&format!("wifi_timeout_disconnect_failed {:#x}", code(&e)));
+                    }
+                }
+                k.session.forget_created(&ssid);
+                log_line(&format!("wifi_timeout disconnect={disconnect}"));
+                vec![WifiUpdate::Networks(merge_networks(k.session.networks()))]
+            }
             other => {
                 log_line(&format!("wifi_action_unexpected {other:?}"));
                 Vec::new()
@@ -798,6 +812,7 @@ impl Panels {
                 | Action::WifiDisconnect
                 | Action::WifiForget { .. }
                 | Action::WifiCancel { .. }
+                | Action::WifiTimedOut { .. }
                 | Action::WifiDropCreated { .. }) => {
                     let updates = self.wifi_action(a);
                     queue.extend(self.feed_wifi(updates));
@@ -1787,7 +1802,7 @@ mod tests {
         p.tick(&mut v);
         let acts = wifi_actions();
         assert_eq!(acts.len(), 1, "{acts:?}");
-        assert!(acts[0].starts_with("WifiCancel"), "{acts:?}");
+        assert!(acts[0].starts_with("WifiTimedOut"), "{acts:?}");
         assert!(has_status(&p, "Không kết nối được · 3"));
         assert_eq!(p.deadline(), Some(2_000 + CONNECT_TIMEOUT_MS));
     }

@@ -208,7 +208,7 @@ struct App {
     bt_dirty: bool,
     /// Wi-Fi đang nối có Internet không (đọc ở luồng phụ khi island giãn, và từ bảng Wi-Fi): `Some(false)` → icon mạng
     /// có chấm than (Ruling C5).
-    wifi_internet: Option<bool>,
+    wifi_internet: WifiInternet,
     /// Mốc `PANEL_TIMER` đang đặt (ms, `now_ms`); `None` = không có timer.
     panel_timer: Option<u64>,
 }
@@ -217,6 +217,36 @@ struct App {
 const TAG_BT_PRESENT: u32 = 0x0E01;
 const TAG_BT_STATE: u32 = 0x0E02;
 const TAG_NET_INTERNET: u32 = 0x0E03;
+
+/// "Có Internet không" của Wi-Fi cho icon mạng (review M3). Lúc island giãn mà bảng Wi-Fi không mở, giá trị cũ bị bỏ
+/// (không vẽ chấm than cũ tới khi lượt đọc mới về). Lượt đọc lúc giãn không gắn thế hệ bảng: mỗi lượt có số thứ tự,
+/// kết quả chỉ nhận khi vẫn là lượt mới nhất — lượt giãn sau hoặc tin của bảng Wi-Fi (mới hơn) làm nó cũ.
+#[derive(Default)]
+struct WifiInternet {
+    value: Option<bool>,
+    seq: u32,
+}
+
+impl WifiInternet {
+    /// Island giãn: trả số thứ tự cho lượt đọc mới; bảng Wi-Fi không mở thì bỏ giá trị cũ.
+    fn expanding(&mut self, wifi_panel_open: bool) -> u32 {
+        if !wifi_panel_open {
+            self.value = None;
+        }
+        self.seq = self.seq.wrapping_add(1);
+        self.seq
+    }
+
+    /// Kết quả lượt đọc lúc giãn số `seq` còn dùng được (chưa có lượt / tin nào mới hơn).
+    fn current(&self, seq: u32) -> bool {
+        seq == self.seq
+    }
+
+    /// Tin của bảng Wi-Fi tới: mới hơn mọi lượt đọc lúc giãn đang chạy.
+    fn panel_reading(&mut self) {
+        self.seq = self.seq.wrapping_add(1);
+    }
+}
 
 /// Icon mạng: Wi-Fi đã nối mà Windows báo không có Internet → có chấm than.
 fn net_glyph(net: Net, internet: Option<bool>) -> Net {
@@ -295,7 +325,7 @@ impl App {
             svgs.push(bluetooth_svg(bt_glyph(s)));
         }
         items.push(SysItem::Network);
-        svgs.push(network_svg(net_glyph(sysstatus::network(), self.wifi_internet)));
+        svgs.push(network_svg(net_glyph(sysstatus::network(), self.wifi_internet.value)));
         self.volume = audio::master();
         if let Some((level, muted)) = self.volume {
             items.push(SysItem::Volume);
@@ -375,18 +405,18 @@ impl App {
         };
         let Some(i) = self.sys_items.iter().position(|s| matches!(s, SysItem::Network)) else { return };
         if let Some(svg) = self.sys_svgs.get_mut(i) {
-            *svg = network_svg(net_glyph(net, self.wifi_internet));
+            *svg = network_svg(net_glyph(net, self.wifi_internet.value));
             self.island.set_system_icons(self.sys_svgs.clone());
         }
     }
 
     /// Có Internet không (Wi-Fi) đổi: vẽ lại icon mạng (chỉ khi đổi).
     fn set_wifi_internet(&mut self, v: Option<bool>) {
-        if self.wifi_internet == v {
+        if self.wifi_internet.value == v {
             return;
         }
         log_line(&format!("wifi_internet {v:?}"));
-        self.wifi_internet = v;
+        self.wifi_internet.value = v;
         if self.panels.wifi_open() {
             self.refresh_network_icon();
         } else if let Some(i) = self.sys_items.iter().position(|s| matches!(s, SysItem::Network)) {
@@ -653,12 +683,14 @@ impl App {
                 if self.tray.prune_dead() {
                     self.refresh_tray();
                 }
+                // Có Internet không (WinRT, luồng phụ): giá trị cũ bỏ trước khi vẽ (không chấm than cũ), đổi khi
+                // kết quả về.
+                let seq = self.wifi_internet.expanding(self.panels.wifi_open());
                 let t = std::time::Instant::now();
                 self.refresh_system();
                 log_line(&format!("expand system_read_ms={}", t.elapsed().as_millis()));
                 self.read_bt_state();
-                // Có Internet không (WinRT, luồng phụ): icon cũ hiện ngay, đổi khi kết quả về.
-                run_in_background(self.island.hwnd().0 as isize, TAG_NET_INTERNET, net::wifi_internet);
+                run_in_background(self.island.hwnd().0 as isize, TAG_NET_INTERNET, move || (seq, net::wifi_internet()));
             }
             Ev::Hit(..) => {}
             Ev::TaskbarCreated => {
@@ -738,8 +770,9 @@ impl App {
                     self.read_bt_state();
                 }
             }
-            Ev::Posted(TAG_NET_INTERNET, payload) => match payload.downcast::<Option<bool>>() {
-                Ok(v) => self.set_wifi_internet(*v),
+            Ev::Posted(TAG_NET_INTERNET, payload) => match payload.downcast::<(u32, Option<bool>)>() {
+                Ok(r) if self.wifi_internet.current(r.0) => self.set_wifi_internet(r.1),
+                Ok(_) => log_line("net_internet_stale"),
                 Err(p) => log_line(&format!("net_internet_failed panicked={}", p.is::<WorkerPanicked>())),
             },
             Ev::Posted(tag, payload) => {
@@ -751,6 +784,7 @@ impl App {
                 if tag & 0xFFFF == wifi::TAG_INTERNET && self.panels.is_current(tag) {
                     if let Some(WifiUpdate::Internet(v)) = payload.downcast_ref::<WifiUpdate>() {
                         let v = *v;
+                        self.wifi_internet.panel_reading();
                         self.set_wifi_internet(v);
                     }
                 }
@@ -1011,7 +1045,7 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: None, panel_timer: None };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None };
     app.refresh_tray();
     app.refresh_system();
     // Icon Bluetooth hiện khi luồng phụ báo có adapter và đọc xong trạng thái (WinRT chặn, không làm chậm khởi động).
@@ -1105,4 +1139,29 @@ fn run(
     app.appbar = None;
     drop(app);
     Ok(())
+}
+
+#[cfg(test)]
+mod wifi_internet_tests {
+    use super::WifiInternet;
+
+    /// Review M3: giãn lại khi bảng Wi-Fi đóng → không còn chấm than cũ; lượt đọc cũ không đè tin mới hơn.
+    #[test]
+    fn stale_internet_state_is_dropped() {
+        let mut w = WifiInternet { value: Some(false), seq: 0 };
+        let first = w.expanding(false);
+        assert_eq!(w.value, None, "stale '!' dropped before the expand-time draw");
+        assert!(w.current(first));
+        // Tin của bảng Wi-Fi tới trước kết quả đọc lúc giãn: kết quả đó cũ.
+        w.panel_reading();
+        assert!(!w.current(first));
+        // Lượt giãn sau làm lượt trước cũ.
+        let a = w.expanding(false);
+        let b = w.expanding(false);
+        assert!(!w.current(a) && w.current(b));
+        // Bảng Wi-Fi đang mở: giữ giá trị của bảng.
+        w.value = Some(false);
+        w.expanding(true);
+        assert_eq!(w.value, Some(false));
+    }
 }

@@ -122,6 +122,9 @@ pub enum Action {
     WifiForget { profile: String },
     /// Huỷ lượt nối đang chạy tới `ssid`: ngắt, và xoá profile nếu chính phiên vừa tạo cho mạng đó.
     WifiCancel { ssid: Vec<u8> },
+    /// Lượt nối tới `ssid` hết giờ (Ruling C3): chỉ ngắt khi giao diện còn bận với mạng đó
+    /// (`wifi::timeout_disconnects`), luôn xoá profile phiên vừa tạo cho nó.
+    WifiTimedOut { ssid: Vec<u8> },
     /// Lượt nối mạng mới tới `ssid` thất bại (model đã nhận là của lượt đang chờ): xoá profile phiên vừa tạo cho nó.
     WifiDropCreated { ssid: Vec<u8> },
     BtSetRadio(bool),
@@ -164,6 +167,7 @@ impl fmt::Debug for Action {
             Self::WifiDisconnect => f.write_str("WifiDisconnect"),
             Self::WifiForget { profile } => f.debug_struct("WifiForget").field("profile", profile).finish(),
             Self::WifiCancel { ssid } => f.debug_struct("WifiCancel").field("ssid", ssid).finish(),
+            Self::WifiTimedOut { ssid } => f.debug_struct("WifiTimedOut").field("ssid", ssid).finish(),
             Self::WifiDropCreated { ssid } => f.debug_struct("WifiDropCreated").field("ssid", ssid).finish(),
             Self::BtSetRadio(on) => f.debug_tuple("BtSetRadio").field(on).finish(),
             Self::BtConnect(id) => f.debug_tuple("BtConnect").field(id).finish(),
