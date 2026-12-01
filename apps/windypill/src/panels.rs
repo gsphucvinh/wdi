@@ -6,13 +6,12 @@ use std::collections::VecDeque;
 
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windypill_core::geometry::PillState;
-use windypill_core::glyphs::settings_svg;
-use windypill_core::panel::widgets::{Row, Tone};
+use windypill_core::panel::widgets::Row;
 use windypill_core::panel::battery::{self, BatteryModel};
 use windypill_core::panel::bluetooth::{self as bt, BluetoothModel};
 use windypill_core::panel::volume::{self, VolumeModel};
 use windypill_core::panel::wifi::{self, classify_reason, merge_networks, ConnectOutcome, WifiModel, WifiUpdate};
-use windypill_core::panel::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
+use windypill_core::panel::{Action, EditKey, PanelInput, PanelKind, PanelModel};
 use windypill_platform::bluetooth as btsys;
 use windypill_platform::net::{self, NetWatch};
 use windypill_platform::radios::{self, RadioKind};
@@ -83,69 +82,6 @@ impl SysPanel {
             SysPanel::Bluetooth => PanelKind::Bluetooth,
         }
     }
-
-    /// Trang Settings của bảng (hàng "Cài đặt …").
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn settings_uri(self) -> &'static str {
-        match self {
-            SysPanel::Volume => "ms-settings:sound",
-            SysPanel::Battery => "ms-settings:batterysaver",
-            SysPanel::Network => "ms-settings:network-wifi",
-            SysPanel::Bluetooth => "ms-settings:bluetooth",
-        }
-    }
-
-    /// Tiêu đề bảng và chữ của hàng Settings.
-    #[cfg_attr(not(test), allow(dead_code))]
-    fn titles(self) -> (&'static str, &'static str) {
-        match self {
-            SysPanel::Volume => ("Âm lượng", "Cài đặt âm thanh"),
-            SysPanel::Battery => ("Pin", "Cài đặt pin"),
-            SysPanel::Network => ("Wi-Fi", "Cài đặt Wi-Fi"),
-            SysPanel::Bluetooth => ("Bluetooth", "Cài đặt Bluetooth"),
-        }
-    }
-}
-
-/// Model tạm (Task 7): tiêu đề, "Đang làm", hàng Settings. Cả bốn bảng đã có model thật (Task 8–14); chỉ test
-/// còn dùng nó làm bảng giả.
-#[cfg_attr(not(test), allow(dead_code))]
-struct PlaceholderModel {
-    panel: SysPanel,
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-const PLACEHOLDER_LINK: WidgetId = WidgetId(1);
-
-impl PanelModel for PlaceholderModel {
-    fn kind(&self) -> PanelKind {
-        self.panel.kind()
-    }
-
-    fn rows(&self) -> Vec<Row> {
-        let (title, settings) = self.panel.titles();
-        vec![
-            Row::Header { title: title.to_owned(), toggle: None },
-            Row::Status { text: "Đang làm".to_owned(), tone: Tone::Normal },
-            Row::Link { id: PLACEHOLDER_LINK, icon: settings_svg(), title: settings.to_owned() },
-        ]
-    }
-
-    fn input(&mut self, i: PanelInput) -> Vec<Action> {
-        match i {
-            // Như flyout của Windows: mở Settings thì bảng đóng.
-            PanelInput::Click(PLACEHOLDER_LINK) => vec![Action::OpenSettings(self.panel.settings_uri()), Action::Close],
-            _ => Vec::new(),
-        }
-    }
-
-    fn focused_input(&self) -> Option<WidgetId> {
-        None
-    }
-
-    fn holds_open(&self) -> bool {
-        false
-    }
 }
 
 /// Bảng vừa dựng: model và tài nguyên sống cùng bảng (vd. đăng ký theo dõi âm lượng), drop khi bảng đóng.
@@ -189,11 +125,6 @@ pub struct VolumeKeep {
     /// Chỉ giữ để Drop huỷ đăng ký.
     #[allow(dead_code)]
     pub devices: Option<audio::DeviceWatch>,
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-fn placeholder(panel: SysPanel) -> Opened {
-    Opened::model(Box::new(PlaceholderModel { panel }))
 }
 
 /// Bảng âm lượng: đọc mức + loa ra (Core Audio trong tiến trình, vài ms), đăng ký theo dõi mức (phím âm lượng)
@@ -927,7 +858,71 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use windypill_core::appearance::{Appearance, PillColor};
+    use windypill_core::glyphs::settings_svg;
     use windypill_core::panel::customize::{self, CustomizeModel};
+    use windypill_core::panel::widgets::Tone;
+    use windypill_core::panel::WidgetId;
+
+    /// Trang Settings của bảng giả (hàng "Cài đặt …").
+    fn settings_uri(panel: SysPanel) -> &'static str {
+        match panel {
+            SysPanel::Volume => "ms-settings:sound",
+            SysPanel::Battery => "ms-settings:batterysaver",
+            SysPanel::Network => "ms-settings:network-wifi",
+            SysPanel::Bluetooth => "ms-settings:bluetooth",
+        }
+    }
+
+    /// Tiêu đề bảng giả và chữ của hàng Settings.
+    fn titles(panel: SysPanel) -> (&'static str, &'static str) {
+        match panel {
+            SysPanel::Volume => ("Âm lượng", "Cài đặt âm thanh"),
+            SysPanel::Battery => ("Pin", "Cài đặt pin"),
+            SysPanel::Network => ("Wi-Fi", "Cài đặt Wi-Fi"),
+            SysPanel::Bluetooth => ("Bluetooth", "Cài đặt Bluetooth"),
+        }
+    }
+
+    /// Bảng giả cho test: tiêu đề, "Đang làm", hàng Settings (mở Settings rồi đóng).
+    struct PlaceholderModel {
+        panel: SysPanel,
+    }
+
+    const PLACEHOLDER_LINK: WidgetId = WidgetId(1);
+
+    impl PanelModel for PlaceholderModel {
+        fn kind(&self) -> PanelKind {
+            self.panel.kind()
+        }
+
+        fn rows(&self) -> Vec<Row> {
+            let (title, settings) = titles(self.panel);
+            vec![
+                Row::Header { title: title.to_owned(), toggle: None },
+                Row::Status { text: "Đang làm".to_owned(), tone: Tone::Normal },
+                Row::Link { id: PLACEHOLDER_LINK, icon: settings_svg(), title: settings.to_owned() },
+            ]
+        }
+
+        fn input(&mut self, i: PanelInput) -> Vec<Action> {
+            match i {
+                PanelInput::Click(PLACEHOLDER_LINK) => vec![Action::OpenSettings(settings_uri(self.panel)), Action::Close],
+                _ => Vec::new(),
+            }
+        }
+
+        fn focused_input(&self) -> Option<WidgetId> {
+            None
+        }
+
+        fn holds_open(&self) -> bool {
+            false
+        }
+    }
+
+    fn placeholder(panel: SysPanel) -> Opened {
+        Opened::model(Box::new(PlaceholderModel { panel }))
+    }
 
     #[derive(Debug, Clone, PartialEq)]
     enum Call {

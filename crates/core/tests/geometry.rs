@@ -1,13 +1,6 @@
 use windypill_core::geometry::*;
 const FHD: Rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
 
-#[test] fn appbar_100() { assert_eq!(appbar_rect(FHD, 1.0), Rect { left: 0, top: 0, right: 1920, bottom: 32 }); }
-#[test] fn appbar_125() { assert_eq!(appbar_rect(FHD, 1.25).bottom, 40); }
-#[test] fn appbar_left_monitor() {
-    let m = Rect { left: -1920, top: 0, right: 0, bottom: 1080 };
-    assert_eq!(appbar_rect(m, 1.0), Rect { left: -1920, top: 0, right: 0, bottom: 32 });
-}
-
 #[test] fn window_holds_overshoot_and_shadow() {
     for scale in [1.0, 1.25, 1.5, 2.0] {
         let (w, h) = window_size(scale);

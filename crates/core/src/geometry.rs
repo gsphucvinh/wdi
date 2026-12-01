@@ -65,7 +65,6 @@ pub enum PillState {
     Line,
 }
 
-pub const STRIP_HEIGHT_DIP: f32 = 32.0;
 pub const PILL_TOP_DIP: f32 = 3.0;
 pub const PILL_IDLE_DIP: (f32, f32) = (128.0, 26.0);
 pub const PILL_EXPANDED_DIP: (f32, f32) = (380.0, 74.0);
@@ -153,16 +152,6 @@ pub fn dip_to_px(dip: f32, scale: f32) -> i32 {
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
-}
-
-/// Dải AppBar ở mép trên màn hình (toạ độ màn hình).
-pub fn appbar_rect(monitor: Rect, scale: f32) -> Rect {
-    Rect {
-        left: monitor.left,
-        top: monitor.top,
-        right: monitor.right,
-        bottom: monitor.top + dip_to_px(STRIP_HEIGHT_DIP, scale),
-    }
 }
 
 /// Kích thước cửa sổ island (px): đủ cho spring nảy từ hình idle nhỏ nhất cấu hình cho phép (không phụ thuộc

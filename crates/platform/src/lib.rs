@@ -4,7 +4,6 @@ pub mod appbar;
 pub mod bluetooth;
 pub mod context_menu;
 pub mod crash;
-pub mod hotkey;
 pub mod keyhook;
 pub mod net;
 pub mod power;
@@ -24,7 +23,6 @@ pub use context_menu::{open_task_manager, owner_pid, show_island_menu, watch_tra
 pub use crash::{install_crash_restore, restore_taskbar_for_session_end, restore_taskbar_now};
 pub use settings::{load_appearance, save_appearance};
 pub use state_store::RegistryStateStore;
-pub use hotkey::{register_hotkey, unregister_hotkey, HotkeyError};
 pub use keyhook::ChordHook;
 pub use taskbar::{watch_taskbar_shows, TaskbarShowWatch, Win32TaskbarOps, Win32TaskbarOpsAsync};
 pub use tray_host::{explorer_tray_hwnd, TrayEntry, TrayHost};

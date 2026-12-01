@@ -12,7 +12,6 @@ use windows::Win32::NetworkManagement::WiFi::{
     WlanFreeMemory, WlanOpenHandle, WlanQueryInterface, WLAN_CONNECTION_ATTRIBUTES, WLAN_INTERFACE_INFO_LIST,
 };
 use windows::Win32::Networking::WinSock::AF_UNSPEC;
-use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windypill_core::glyphs::Net;
@@ -89,14 +88,9 @@ pub fn network() -> Net {
     }
 }
 
-/// Phần trăm pin và đang sạc; `None` nếu máy không có pin.
+/// Phần trăm pin và đang sạc; `None` nếu máy không có pin. Cùng luật đọc với bảng pin (`power::power_info`).
 pub fn battery() -> Option<(u8, bool)> {
-    let mut s = SYSTEM_POWER_STATUS::default();
-    unsafe { GetSystemPowerStatus(&mut s).ok()? };
-    if s.BatteryFlag & 128 != 0 || s.BatteryFlag == 255 || s.BatteryLifePercent == 255 {
-        return None;
-    }
-    Some((s.BatteryLifePercent, s.ACLineStatus == 1))
+    crate::power::power_info().map(|i| (i.percent, i.on_ac))
 }
 
 fn shell_open(target: PCWSTR, params: PCWSTR) {
