@@ -6,11 +6,13 @@ pub mod crash;
 pub mod hotkey;
 pub mod keyhook;
 pub mod power;
+pub mod radios;
 pub mod settings;
 pub mod state_store;
 pub mod sysstatus;
 pub mod taskbar;
 pub mod tray_host;
+pub mod wlan;
 pub mod worker;
 
 pub use app_icon::AppIcons;

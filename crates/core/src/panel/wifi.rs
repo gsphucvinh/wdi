@@ -119,6 +119,15 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
+/// Tên profile Windows lưu cho mạng mới (giá trị `<name>` của `profile_xml` sau khi bỏ escape): SSID đọc lossy,
+/// ký tự XML không cho phép thành `?`. Dùng để nối / xoá đúng profile vừa tạo.
+pub fn profile_name(ssid: &[u8]) -> String {
+    String::from_utf8_lossy(ssid)
+        .chars()
+        .map(|c| if (c as u32) < 0x20 || c == '\u{FFFE}' || c == '\u{FFFF}' { '?' } else { c })
+        .collect()
+}
+
 /// Profile WLAN (XML) cho mạng mới: tên profile = tên mạng, SSID bằng `<hex>`, tự nối (`auto`).
 /// WPA2-PSK / WPA3-SAE cần mật khẩu (`None` → `None`); mạng mở bỏ qua mật khẩu; doanh nghiệp / khác → `None`
 /// (nối trong Settings). Chuỗi trả về chứa mật khẩu: bên gọi xoá sau khi đưa cho Windows.
@@ -132,7 +141,7 @@ pub fn profile_xml(ssid: &[u8], auth: WifiAuth, password: Option<&str>) -> Optio
         WifiAuth::Wpa3Sae => ("WPA3SAE", "AES", Some(password?)),
         WifiAuth::Enterprise | WifiAuth::Other => return None,
     };
-    let name = xml_escape(&String::from_utf8_lossy(ssid));
+    let name = xml_escape(&profile_name(ssid));
     let hex: String = ssid.iter().map(|b| format!("{b:02X}")).collect();
     let shared = match key {
         Some(k) => format!(

@@ -29,6 +29,7 @@ features = [
   "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WiFi",
   "Win32_Networking_WinSock", "Win32_System_Power", "Win32_System_Registry",
   "Foundation_Numerics",
+  "Devices_Radios", "Foundation", "Foundation_Collections",
 ]
 
 [profile.release]

@@ -28,10 +28,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windypill_core::appearance::Appearance;
 use windypill_core::context_menu::{MenuCmd, MenuState};
 use windypill_core::geometry::{tray_icon_px, Hit, PillState, Rect};
-use windypill_core::glyphs::{battery_svg, network_svg, volume_svg};
+use windypill_core::glyphs::{battery_svg, network_svg, volume_svg, Net};
 use windypill_core::panel::battery::{self, PowerSnapshot};
 use windypill_core::panel::customize::CustomizeModel;
 use windypill_core::panel::volume::{self, wheel_level};
+use windypill_core::panel::wifi::{self, signal_bars};
+use windypill_platform::wlan::WlanEvent;
 use windypill_core::panel::{Action, PanelInput, PanelKind};
 use windypill_core::taskbar_guard::{restore_persisted, TaskbarGuard};
 use windypill_core::tray_proto::MouseButton;
@@ -277,6 +279,21 @@ impl App {
         let Some(i) = self.sys_items.iter().position(|s| matches!(s, SysItem::Battery)) else { return };
         if let Some(svg) = self.sys_svgs.get_mut(i) {
             *svg = battery_svg(percent, on_ac);
+            self.island.set_system_icons(self.sys_svgs.clone());
+        }
+    }
+
+    /// Vẽ lại icon mạng sau khi bảng Wi-Fi thấy nối/ngắt: mạng dây vẫn ưu tiên; không thì sóng của mạng Wi-Fi đang
+    /// nối (đọc từ phiên WLAN của bảng, không chờ DHCP có gateway), không có thì mất mạng.
+    fn refresh_network_icon(&mut self) {
+        let net = match (sysstatus::network(), self.panels.wifi_connected_signal()) {
+            (Net::Ethernet, _) => Net::Ethernet,
+            (_, Some(signal)) => Net::Wifi(signal_bars(signal)),
+            (_, None) => Net::Offline,
+        };
+        let Some(i) = self.sys_items.iter().position(|s| matches!(s, SysItem::Network)) else { return };
+        if let Some(svg) = self.sys_svgs.get_mut(i) {
+            *svg = network_svg(net);
             self.island.set_system_icons(self.sys_svgs.clone());
         }
     }
@@ -594,8 +611,18 @@ impl App {
                         self.set_battery_icon(info.percent, info.on_ac);
                     }
                 }
+                // Bảng Wi-Fi thấy nối/ngắt: icon mạng theo (sau khi bảng đọc lại danh sách).
+                let wifi_link = tag & 0xFFFF == wifi::TAG_WLAN
+                    && self.panels.is_current(tag)
+                    && self.panels.wifi_open()
+                    && payload
+                        .downcast_ref::<WlanEvent>()
+                        .is_some_and(|e| matches!(e, WlanEvent::Connected { .. } | WlanEvent::Disconnected));
                 let reload = payload.is::<Reload>();
                 self.panels.posted(tag, payload, &mut self.island);
+                if wifi_link {
+                    self.refresh_network_icon();
+                }
                 // Loa mặc định đổi / cắm rút: icon theo loa mới.
                 if reload {
                     if let Some((level, muted)) = self.read_master() {
