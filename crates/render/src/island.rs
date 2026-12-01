@@ -201,10 +201,14 @@ enum Out {
     ContextMenu(i32, i32),
     /// Widget của bảng dưới con trỏ đổi (`None` = không trên widget nào / rời island).
     Hover(Option<WidgetId>),
+    /// Island tự bỏ dải thumbnail mà app không yêu cầu (đổi DPI / màn hình, mọi cửa sổ đích đã đóng, đăng ký thất
+    /// bại): model dashboard phải thôi giữ mở / coi như dải chưa hiện.
+    ThumbsGone,
 }
 
 #[derive(Default)]
 struct Callbacks {
+    on_thumbs_gone: Option<Box<dyn FnMut()>>,
     on_hit: Option<HitCallback>,
     on_expand: Option<Box<dyn FnMut()>>,
     on_input: Option<Box<dyn FnMut(PanelInput)>>,
@@ -459,6 +463,9 @@ impl Inner {
                 self.sync_windows();
                 self.redraw();
             }
+            if !wids.is_empty() {
+                self.outbox.push_back(Out::ThumbsGone);
+            }
             return;
         }
         let mut strip = Strip::show(self.visual, wids, self.scale);
@@ -466,6 +473,7 @@ impl Inner {
         if !strip.any_alive() {
             self.sync_windows();
             self.redraw();
+            self.outbox.push_back(Out::ThumbsGone);
             return;
         }
         self.strip = Some(strip);
@@ -490,6 +498,7 @@ impl Inner {
         let died = strip.sync(&geom, force);
         if died && !strip.any_alive() {
             self.hide_thumbs();
+            self.outbox.push_back(Out::ThumbsGone);
         }
     }
 
@@ -1193,7 +1202,9 @@ impl Inner {
     /// bố cục bảng. Hiệu ứng đang chạy kết thúc ngay ở hình đích.
     fn layout(&mut self, monitor: Rect, scale: f32) -> Result<()> {
         // Đổi DPI / màn hình: thumbnail đang đặt theo toạ độ cũ → huỷ hết (app hiện lại sau khi bố cục xong).
-        self.strip = None;
+        if self.strip.take().is_some() {
+            self.outbox.push_back(Out::ThumbsGone);
+        }
         self.flip = None;
         self.flip_pending = None;
         self.scale = scale;
@@ -1769,6 +1780,7 @@ impl Shared {
             Out::Focus(on) => invoke!(on_focus, |f| f(on)),
             Out::ContextMenu(x, y) => invoke!(on_context_menu, |f| f(x, y)),
             Out::Hover(id) => invoke!(on_hover, |f| f(id)),
+            Out::ThumbsGone => invoke!(on_thumbs_gone, |f| f()),
         }
     }
 
@@ -2036,6 +2048,12 @@ impl Island {
     /// `PanelInput::Hover`. Không timer trong island.
     pub fn on_panel_hover(&mut self, f: Box<dyn FnMut(Option<WidgetId>)>) {
         self.shared.cbs.borrow_mut().on_hover = Some(f);
+    }
+
+    /// Island tự bỏ dải thumbnail (đổi DPI / màn hình, mọi cửa sổ đích đã đóng hay không đăng ký được): app báo
+    /// cho model (`PanelInput::Hover(None)`) để nó thôi giữ mở. Không gọi khi chính app gọi `hide_thumbs`.
+    pub fn on_thumbs_gone(&mut self, f: Box<dyn FnMut()>) {
+        self.shared.cbs.borrow_mut().on_thumbs_gone = Some(f);
     }
 
     /// Thao tác trên widget của bảng (click, kéo thanh trượt, phím, dán).

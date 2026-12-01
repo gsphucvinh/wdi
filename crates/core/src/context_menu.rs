@@ -6,6 +6,8 @@
 pub enum MenuCmd {
     TaskManager,
     QuickCustomize,
+    /// Mở dashboard ở màn App chạy nền (chỉ khi footer tắt: footer đã có nút ⌃).
+    Tray,
     AutoHide,
     Settings,
     HideIsland,
@@ -13,9 +15,10 @@ pub enum MenuCmd {
 }
 
 impl MenuCmd {
-    pub const ALL: [MenuCmd; 6] = [
+    pub const ALL: [MenuCmd; 7] = [
         MenuCmd::TaskManager,
         MenuCmd::QuickCustomize,
+        MenuCmd::Tray,
         MenuCmd::AutoHide,
         MenuCmd::Settings,
         MenuCmd::HideIsland,
@@ -30,6 +33,7 @@ impl MenuCmd {
             MenuCmd::Settings => 4,
             MenuCmd::HideIsland => 5,
             MenuCmd::Quit => 6,
+            MenuCmd::Tray => 7,
         }
     }
 
@@ -42,6 +46,7 @@ impl MenuCmd {
         match self {
             MenuCmd::TaskManager => "Mở Task Manager",
             MenuCmd::QuickCustomize => "Tuỳ chỉnh nhanh…",
+            MenuCmd::Tray => "App chạy nền",
             MenuCmd::AutoHide => "Tự ẩn",
             MenuCmd::Settings => "Cài đặt WindyPill (sắp có)",
             MenuCmd::HideIsland => "Ẩn island\t` + Space",
@@ -62,20 +67,29 @@ pub struct MenuState {
     pub auto_hide: bool,
     /// Bảng Tuỳ chỉnh đã có chưa (O6); chưa thì mục mờ.
     pub quick_customize: bool,
+    /// Footer của dashboard đang bật (tắt thì menu có thêm App chạy nền).
+    pub footer: bool,
 }
 
-/// Sáu mục theo spec, nhóm bằng đường kẻ: Task Manager | Tuỳ chỉnh, Tự ẩn, Cài đặt | Ẩn | Thoát.
+/// Sáu mục theo spec (bảy khi footer tắt: thêm App chạy nền), nhóm bằng đường kẻ:
+/// Task Manager | Tuỳ chỉnh, [App chạy nền], Tự ẩn, Cài đặt | Ẩn | Thoát.
 pub fn island_menu(s: MenuState) -> Vec<MenuEntry> {
     let item = |cmd, enabled, checked| MenuEntry::Item { cmd, enabled, checked };
-    vec![
+    let mut m = vec![
         item(MenuCmd::TaskManager, true, false),
         MenuEntry::Separator,
         item(MenuCmd::QuickCustomize, s.quick_customize, false),
+    ];
+    if !s.footer {
+        m.push(item(MenuCmd::Tray, true, false));
+    }
+    m.extend([
         item(MenuCmd::AutoHide, true, s.auto_hide),
         item(MenuCmd::Settings, false, false),
         MenuEntry::Separator,
         item(MenuCmd::HideIsland, true, false),
         MenuEntry::Separator,
         item(MenuCmd::Quit, true, false),
-    ]
+    ]);
+    m
 }

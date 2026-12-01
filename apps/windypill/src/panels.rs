@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windypill_core::geometry::PillState;
 use windypill_core::panel::widgets::Row;
+use windypill_core::panel::back::WithBack;
 use windypill_core::panel::battery::{self, BatteryModel};
 use windypill_core::panel::bluetooth::{self as bt, BluetoothModel};
 use windypill_core::panel::volume::{self, VolumeModel};
@@ -37,6 +38,8 @@ pub trait PanelView {
     fn set_keyboard_focus(&mut self, on: bool);
     fn set_hold_open(&mut self, hold: bool);
     fn has_keyboard_focus(&self) -> bool;
+    /// Chấm trang của bảng (PanelModel::page_dots), gọi TRƯỚC open_panel / set_panel_rows.
+    fn set_page(&mut self, _page: Option<(usize, usize)>) {}
 }
 
 impl PanelView for Island {
@@ -60,6 +63,9 @@ impl PanelView for Island {
     }
     fn has_keyboard_focus(&self) -> bool {
         Island::has_keyboard_focus(self)
+    }
+    fn set_page(&mut self, page: Option<(usize, usize)>) {
+        Island::set_page(self, page)
     }
 }
 
@@ -291,6 +297,8 @@ pub struct Panels {
     keep: Option<Box<dyn Any>>,
     /// Bảng hệ thống đang mở (để tải lại); `None` với bảng mở bằng `toggle_with`.
     sys: Option<SysPanel>,
+    /// Bảng hệ thống mở từ dashboard (có hàng `← Dashboard`): tải lại cũng phải bọc lại.
+    back: bool,
     /// Thế hệ của model đang mở (16 bit, tăng mỗi lần dựng model): kết quả gắn thế hệ khác bị bỏ.
     gen: u32,
     open: OpenFn,
@@ -313,6 +321,7 @@ impl Panels {
             model: None,
             keep: None,
             sys: None,
+            back: false,
             gen: 0,
             open,
             open_uri,
@@ -392,7 +401,16 @@ impl Panels {
         self.drop_model();
         let gen = self.next_gen();
         let opened = (self.open)(panel, gen);
-        self.show(opened, Some(panel), view);
+        self.show(opened, Some(panel), false, view);
+    }
+
+    /// Mở bảng hệ thống từ dashboard (bấm icon hệ thống hoặc ô / lệnh): bảng có hàng `← Dashboard` ở đầu.
+    /// Luôn mở lại (không bật/tắt): dashboard đang là bảng mở.
+    pub fn open_sys_with_back(&mut self, panel: SysPanel, view: &mut impl PanelView) {
+        self.drop_model();
+        let gen = self.next_gen();
+        let opened = (self.open)(panel, gen);
+        self.show(opened, Some(panel), true, view);
     }
 
     /// Như `toggle`, model mới dựng bằng `make` (bảng cần dữ liệu của app, vd. Tuỳ chỉnh nhanh cần giao diện đã lưu).
@@ -408,7 +426,7 @@ impl Panels {
         }
         self.drop_model();
         self.next_gen();
-        self.show(Opened::model(make()), None, view);
+        self.show(Opened::model(make()), None, false, view);
     }
 
     fn toggle_close(&mut self, view: &mut impl PanelView) {
@@ -419,22 +437,47 @@ impl Panels {
     }
 
     /// Đổi bảng: island tự thôi nhận phím/giữ mở của bảng cũ.
-    fn show(&mut self, opened: Opened, sys: Option<SysPanel>, view: &mut impl PanelView) {
+    fn show(&mut self, mut opened: Opened, sys: Option<SysPanel>, back: bool, view: &mut impl PanelView) {
+        if back {
+            opened.model = Box::new(WithBack::new(opened.model));
+        }
         let kind = opened.model.kind();
         log_line(&format!("panel_open {kind:?}"));
         // Mở lại trước khi hiệu ứng đóng xong: không trả RAM khi bảng đang mở.
         self.trim_pending = false;
+        view.set_page(opened.model.page_dots());
         view.open_panel(kind, opened.model.rows());
         self.model = Some(opened.model);
         self.keep = opened.keep;
         self.sys = sys;
+        self.back = back;
         self.sync(view);
+    }
+
+    /// Đóng bảng đang mở về idle (Alt+Space, sau khi chọn app / lệnh từ app). Không có bảng thì không làm gì.
+    pub fn dismiss(&mut self, view: &mut impl PanelView) {
+        if self.model.is_some() {
+            self.close(view, PillState::Idle);
+        }
+    }
+
+    /// Gửi lại chấm trang và hàng của bảng đang mở (sau khi island bố cục lại vì đổi DPI / màn hình).
+    pub fn refresh(&mut self, view: &mut impl PanelView) {
+        let Some(model) = self.model.as_ref() else { return };
+        view.set_page(model.page_dots());
+        view.set_panel_rows(model.rows());
+    }
+
+    /// Hàng hiện tại của bảng đang mở (app đọc khoá icon cần nạp).
+    pub fn current_rows(&self) -> Vec<Row> {
+        self.model.as_ref().map(|m| m.rows()).unwrap_or_default()
     }
 
     /// Thao tác trên widget của bảng đang mở.
     pub fn input(&mut self, i: PanelInput, view: &mut impl PanelView) {
         let Some(model) = self.model.as_mut() else { return };
-        if i == PanelInput::Key(EditKey::Escape) {
+        // Dashboard tự quyết Esc (xoá chữ → về từ màn phụ → đóng); các bảng khác đóng ngay.
+        if i == PanelInput::Key(EditKey::Escape) && model.kind() != PanelKind::Dashboard {
             // Phím chỉ tới khi island đang nhận phím (Ruling R10): Esc đóng bảng như Alt+F4.
             log_line("panel_escape_close");
             self.close(view, PillState::Idle);
@@ -555,13 +598,20 @@ impl Panels {
             return;
         }
         log_line(&format!("panel_reload {panel:?}"));
+        // `drop_model` xoá cờ: đọc trước.
+        let back = self.back;
         self.drop_model();
         let gen = self.next_gen();
-        let opened = (self.open)(panel, gen);
+        let mut opened = (self.open)(panel, gen);
+        if back {
+            opened.model = Box::new(WithBack::new(opened.model));
+        }
+        view.set_page(opened.model.page_dots());
         view.set_panel_rows(opened.model.rows());
         self.model = Some(opened.model);
         self.keep = opened.keep;
         self.sys = Some(panel);
+        self.back = back;
         self.sync(view);
     }
 
@@ -793,6 +843,8 @@ impl Panels {
             return;
         }
         let Some(model) = self.model.as_ref() else { return };
+        // Chấm trang trước hàng: trang đổi thì island chạy hiệu ứng lật ở lần `set_panel_rows` kế tiếp.
+        view.set_page(model.page_dots());
         view.set_panel_rows(model.rows());
         self.sync(view);
     }
@@ -844,7 +896,7 @@ impl Panels {
         let Some(mut model) = self.model.take() else { return false };
         for a in model.on_close() {
             match a {
-                a @ (Action::PreviewAppearance(_) | Action::SaveAppearance(_)) => self.actions.push(a),
+                a @ (Action::PreviewAppearance(_) | Action::SaveAppearance(_) | Action::HideThumbs) => self.actions.push(a),
                 // Huỷ lượt nối mạng mới (review I1): phiên WLAN còn sống (`keep` bỏ sau model), `WifiCancel` ngắt và
                 // xoá profile phiên vừa tạo. Cập nhật trả về bỏ qua (model đã đóng).
                 a @ Action::WifiCancel { .. } => drop(self.wifi_action(a)),
@@ -854,6 +906,7 @@ impl Panels {
         drop(model);
         self.keep = None;
         self.sys = None;
+        self.back = false;
         true
     }
 
@@ -951,6 +1004,8 @@ mod tests {
         Close(PillState),
         Focus(bool),
         Hold(bool),
+        /// `set_page(Some((trang, tổng)))`; `None` không ghi (các bảng khác không có chấm trang).
+        Page(usize, usize),
     }
 
     struct FakeView {
@@ -1010,6 +1065,11 @@ mod tests {
         }
         fn has_keyboard_focus(&self) -> bool {
             self.focus
+        }
+        fn set_page(&mut self, page: Option<(usize, usize)>) {
+            if let Some((p, n)) = page {
+                self.calls.push(Call::Page(p, n));
+            }
         }
     }
 
@@ -1880,5 +1940,172 @@ mod tests {
         p.toggle(SysPanel::Volume, &mut v);
         p.toggle(SysPanel::Volume, &mut v);
         assert!(!p.take_trim_pending(), "a panel is open again: no trim");
+    }
+
+    // ---- Dashboard (1b, Task 9) ----
+
+    use windypill_core::app_list::{AppEntry, WinView};
+    use windypill_core::module::{ModuleLayout, SnapshotFill, SysSnapshot};
+    use windypill_core::panel::back::BACK_ID;
+    use windypill_core::panel::dashboard::{self, DashboardModel};
+
+    fn app(key: &str, wid: isize, active: bool) -> AppEntry {
+        AppEntry {
+            app_key: key.to_owned(),
+            app_name: key.to_owned(),
+            windows: vec![WinView { wid, title: "t".to_owned(), minimized: false }],
+            active,
+            flashing: false,
+        }
+    }
+
+    fn dash_model(apps: Vec<AppEntry>, focus: bool) -> Box<dyn PanelModel> {
+        Box::new(DashboardModel::new(SysSnapshot::default(), ModuleLayout::default_core(), apps, true, focus, false))
+    }
+
+    fn open_dash(p: &mut Panels, v: &mut FakeView, apps: Vec<AppEntry>, focus: bool) {
+        p.toggle_with(PanelKind::Dashboard, move || dash_model(apps, focus), v);
+    }
+
+    /// Dòng phụ của ô Wi-Fi trên trang 2.
+    fn wifi_subtitle(p: &Panels) -> String {
+        for r in p.model.as_ref().unwrap().rows() {
+            if let Row::TileGrid { tiles, .. } = r {
+                return tiles.iter().find(|t| t.title == "Wi-Fi").map(|t| t.subtitle.clone()).unwrap_or_default();
+            }
+        }
+        String::new()
+    }
+
+    fn fill(ssid: &str) -> SnapshotFill {
+        SnapshotFill { wifi_radio: Some(true), ssid: Some(ssid.to_owned()), ..SnapshotFill::default() }
+    }
+
+    #[test]
+    fn stale_fill_is_dropped() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        open_dash(&mut p, &mut v, Vec::new(), false);
+        p.input(PanelInput::Page(1), &mut v);
+        assert_eq!(wifi_subtitle(&p), "…");
+        let old = p.tag(dashboard::TAG_FILL);
+        // Đóng rồi mở lại trước khi lượt đọc cũ về.
+        p.toggle_with(PanelKind::Dashboard, || unreachable!(), &mut v);
+        open_dash(&mut p, &mut v, Vec::new(), false);
+        p.input(PanelInput::Page(1), &mut v);
+        p.posted(old, Box::new(fill("Cu")), &mut v);
+        assert_eq!(wifi_subtitle(&p), "…", "the old open's snapshot must not reach the new model");
+        assert!(!p.is_current(old));
+        p.posted(p.tag(dashboard::TAG_FILL), Box::new(fill("Moi")), &mut v);
+        assert_eq!(wifi_subtitle(&p), "Moi");
+    }
+
+    #[test]
+    fn open_with_back_has_back_row() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        open_dash(&mut p, &mut v, Vec::new(), false);
+        v.take();
+        p.open_sys_with_back(SysPanel::Volume, &mut v);
+        assert_eq!(v.take(), vec![Call::Open(PanelKind::Volume, 4), Call::Focus(false), Call::Hold(false)]);
+        let rows = p.model.as_ref().unwrap().rows();
+        assert!(matches!(&rows[0], Row::Link { id, .. } if *id == BACK_ID), "back row first");
+        assert_eq!(p.open_kind(), Some(PanelKind::Volume));
+        // Một bảng mở không từ dashboard thì không có hàng quay lại.
+        p.toggle(SysPanel::Battery, &mut v);
+        let rows = p.model.as_ref().unwrap().rows();
+        assert!(!rows.iter().any(|r| matches!(r, Row::Link { id, .. } if *id == BACK_ID)));
+    }
+
+    #[test]
+    fn back_click_emits_open_dashboard() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        p.open_sys_with_back(SysPanel::Network, &mut v);
+        v.take();
+        p.input(PanelInput::Click(BACK_ID), &mut v);
+        assert_eq!(p.take_actions(), vec![Action::OpenDashboard]);
+        assert_eq!(p.open_kind(), Some(PanelKind::Network), "the app swaps the panel, not Panels");
+    }
+
+    #[test]
+    fn reload_keeps_the_back_row() {
+        let opens = Rc::new(RefCell::new(Vec::new()));
+        let (mut p, mut v) = (counting_panels(opens.clone()), FakeView::new());
+        p.open_sys_with_back(SysPanel::Volume, &mut v);
+        p.posted(p.tag(TAG_AUDIO_DEVICES), Box::new(Reload(SysPanel::Volume)), &mut v);
+        assert_eq!(opens.borrow().len(), 2);
+        let rows = p.model.as_ref().unwrap().rows();
+        assert!(matches!(&rows[0], Row::Link { id, .. } if *id == BACK_ID));
+    }
+
+    #[test]
+    fn dashboard_actions_go_to_app() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        open_dash(&mut p, &mut v, vec![app("a", 7, false)], false);
+        assert!(p.take_actions().is_empty());
+        for (id, want) in [
+            (dashboard::FOOT_POWER, Action::PowerMenu),
+            (dashboard::FOOT_START, Action::OpenStart),
+            (dashboard::FOOT_SETTINGS, Action::OpenCustomize),
+        ] {
+            p.input(PanelInput::Click(id), &mut v);
+            assert_eq!(p.take_actions(), vec![want]);
+            assert_eq!(p.open_kind(), Some(PanelKind::Dashboard));
+        }
+        p.input(PanelInput::Secondary(dashboard::app_id(0)), &mut v);
+        assert_eq!(p.take_actions(), vec![Action::AppMenu { app_key: "a".to_owned() }]);
+        p.input(PanelInput::Hover(Some(dashboard::app_id(0))), &mut v);
+        assert_eq!(p.take_actions(), vec![Action::ShowThumbs(vec![7])]);
+        // Bấm icon: chuyển cửa sổ rồi đóng dashboard (Close do Panels làm, không đẩy ra app).
+        p.input(PanelInput::Click(dashboard::app_id(0)), &mut v);
+        assert_eq!(
+            p.take_actions(),
+            vec![Action::Switch(windypill_core::app_list::SwitchCmd::Activate(7)), Action::HideThumbs]
+        );
+        assert_eq!(p.open_kind(), None);
+    }
+
+    #[test]
+    fn typing_actions_reach_app() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        open_dash(&mut p, &mut v, Vec::new(), true);
+        p.input(PanelInput::Char('a'), &mut v);
+        let acts = p.take_actions();
+        assert!(matches!(acts.as_slice(), [Action::LoadApps, Action::SearchFiles { seq: 1, .. }]), "{acts:?}");
+    }
+
+    #[test]
+    fn escape_steps_in_dashboard_then_closes() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        open_dash(&mut p, &mut v, Vec::new(), true);
+        p.input(PanelInput::Char('a'), &mut v);
+        p.take_actions();
+        v.take();
+        // Có chữ: Esc xoá chữ, bảng ở lại.
+        p.input(PanelInput::Key(EditKey::Escape), &mut v);
+        assert_eq!(p.open_kind(), Some(PanelKind::Dashboard));
+        assert!(!v.take().iter().any(|c| matches!(c, Call::Close(_))));
+        // Màn phụ: Esc về trang.
+        p.input(PanelInput::Click(dashboard::FOOT_TRAY), &mut v);
+        p.input(PanelInput::Key(EditKey::Escape), &mut v);
+        assert_eq!(p.open_kind(), Some(PanelKind::Dashboard));
+        // Hết bước: đóng về idle.
+        v.take();
+        p.input(PanelInput::Key(EditKey::Escape), &mut v);
+        assert_eq!(v.take(), vec![Call::Close(PillState::Idle)]);
+        assert_eq!(p.open_kind(), None);
+    }
+
+    #[test]
+    fn page_dots_are_set_before_rows() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        open_dash(&mut p, &mut v, Vec::new(), false);
+        let calls = v.take();
+        let page = calls.iter().position(|c| *c == Call::Page(0, 2)).expect("page set on open");
+        let open = calls.iter().position(|c| matches!(c, Call::Open(PanelKind::Dashboard, _))).unwrap();
+        assert!(page < open, "{calls:?}");
+        p.input(PanelInput::Page(1), &mut v);
+        let calls = v.take();
+        let page = calls.iter().position(|c| *c == Call::Page(1, 2)).expect("page set on flip");
+        let rows = calls.iter().position(|c| matches!(c, Call::Rows(_))).unwrap();
+        assert!(page < rows, "{calls:?}");
     }
 }

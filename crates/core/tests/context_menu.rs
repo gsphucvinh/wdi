@@ -11,9 +11,24 @@ fn items(s: MenuState) -> Vec<(MenuCmd, bool, bool)> {
 }
 
 #[test]
-fn six_items_in_spec_order() {
-    let got: Vec<MenuCmd> = items(MenuState { auto_hide: false, quick_customize: false }).iter().map(|i| i.0).collect();
-    assert_eq!(got, MenuCmd::ALL.to_vec());
+fn six_items_in_spec_order_with_footer_on() {
+    let got: Vec<MenuCmd> = items(MenuState { auto_hide: false, quick_customize: false, footer: true }).iter().map(|i| i.0).collect();
+    let six: Vec<MenuCmd> = MenuCmd::ALL.into_iter().filter(|c| *c != MenuCmd::Tray).collect();
+    assert_eq!(six.len(), 6);
+    assert_eq!(got, six);
+}
+
+#[test]
+fn tray_item_only_when_footer_off() {
+    let on = items(MenuState { auto_hide: false, quick_customize: true, footer: true });
+    assert!(on.iter().all(|i| i.0 != MenuCmd::Tray), "footer on: the tray lives in the footer");
+    let off = items(MenuState { auto_hide: false, quick_customize: true, footer: false });
+    let tray = off.iter().find(|i| i.0 == MenuCmd::Tray).expect("footer off: tray item present");
+    assert!(tray.1 && !tray.2, "enabled, no tick");
+    // Đứng ngay sau Tuỳ chỉnh nhanh (nhóm thiết lập), trước Tự ẩn.
+    let pos = |c: MenuCmd| off.iter().position(|i| i.0 == c).unwrap();
+    assert_eq!(pos(MenuCmd::Tray), pos(MenuCmd::QuickCustomize) + 1);
+    assert_eq!(MenuCmd::Tray.label(), "App chạy nền");
 }
 
 #[test]
@@ -29,7 +44,7 @@ fn labels_match_spec() {
 #[test]
 fn auto_hide_tick_follows_state() {
     for on in [false, true] {
-        let it = items(MenuState { auto_hide: on, quick_customize: false });
+        let it = items(MenuState { auto_hide: on, quick_customize: false, footer: true });
         let auto = it.iter().find(|i| i.0 == MenuCmd::AutoHide).unwrap();
         assert!(auto.1 && auto.2 == on);
         assert!(it.iter().filter(|i| i.0 != MenuCmd::AutoHide).all(|i| !i.2), "only Tự ẩn has a tick");
@@ -39,7 +54,7 @@ fn auto_hide_tick_follows_state() {
 #[test]
 fn settings_greyed_quick_customize_until_available() {
     for q in [false, true] {
-        let it = items(MenuState { auto_hide: false, quick_customize: q });
+        let it = items(MenuState { auto_hide: false, quick_customize: q, footer: true });
         let en = |c: MenuCmd| it.iter().find(|i| i.0 == c).unwrap().1;
         assert!(!en(MenuCmd::Settings));
         assert_eq!(en(MenuCmd::QuickCustomize), q);
@@ -59,7 +74,7 @@ fn ids_round_trip_and_never_zero() {
 
 #[test]
 fn separators_never_lead_trail_or_double() {
-    let m = island_menu(MenuState { auto_hide: true, quick_customize: true });
+    let m = island_menu(MenuState { auto_hide: true, quick_customize: true, footer: true });
     assert!(m.first() != Some(&MenuEntry::Separator) && m.last() != Some(&MenuEntry::Separator));
     assert!(m.windows(2).all(|w| !(w[0] == MenuEntry::Separator && w[1] == MenuEntry::Separator)));
 }

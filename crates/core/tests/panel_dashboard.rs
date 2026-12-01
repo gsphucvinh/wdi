@@ -759,3 +759,17 @@ fn page_dots_follow_the_page() {
     let c = CustomizeModel::new(Appearance::default());
     assert_eq!(PanelModel::page_dots(&c), None);
 }
+
+#[test]
+fn start_on_tray_shows_the_tray_grid_even_with_footer_off() {
+    let mut m = DashboardModel::new(snapshot(), ModuleLayout::default_core(), vec![], false, false, false).start_on_tray();
+    assert_eq!(m.screen(), Screen::Tray);
+    let rows = m.rows();
+    assert!(rows.iter().any(|r| matches!(r, Row::TrayGrid)));
+    assert!(!rows.iter().any(|r| matches!(r, Row::Footer { .. })), "footer is off");
+    assert_eq!(m.focused_input(), None);
+    // Esc về trang 1, rồi Esc nữa đóng.
+    assert!(m.input(PanelInput::Key(EditKey::Escape)).is_empty());
+    assert_eq!(m.screen(), Screen::Page);
+    assert_eq!(m.input(PanelInput::Key(EditKey::Escape)), vec![Action::Close]);
+}

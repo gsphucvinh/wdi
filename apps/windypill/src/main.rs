@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod dashboard;
 mod log;
 mod monitor;
 mod panels;
@@ -7,6 +8,7 @@ mod panels;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use log::log_line;
 use monitor::{primary_monitor, primary_work_area};
@@ -21,13 +23,25 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, KillTimer, MsgWaitForMultipleObjectsEx, PeekMessageW, PostQuitMessage, RegisterWindowMessageW,
-    SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PM_REMOVE,
-    QS_ALLINPUT, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_ENDSESSION, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT,
-    WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
+    DispatchMessageW, GetCursorPos, IsIconic, IsWindow, KillTimer, MsgWaitForMultipleObjectsEx, PeekMessageW,
+    PostQuitMessage, RegisterWindowMessageW, SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE,
+    PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PM_REMOVE, QS_ALLINPUT, WM_APP, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_ENDSESSION, WM_HOTKEY, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
 };
+use windows::Win32::Foundation::POINT;
+use windypill_core::app_list::{AppList, SwitchCmd, Wid, WinEvent, WinInfo};
 use windypill_core::appearance::Appearance;
 use windypill_core::context_menu::{MenuCmd, MenuState};
+use windypill_core::module::search::InstalledApp;
+use windypill_core::module::ModuleLayout;
+use windypill_core::panel::dashboard::{self as dash, icon_key, DashboardModel};
+use windypill_core::panel::WidgetId;
+use windypill_platform::search_sources::{icon_for, installed_apps, launch_app, open_path, open_url, search_files};
+use windypill_platform::windows_watch::{self, WindowWatch};
+use windypill_platform::{
+    load_footer, load_modules, open_start, register_dashboard_hotkey, run_power, save_footer, save_modules,
+    show_app_menu, show_power_menu, show_tile_menu, unregister_dashboard_hotkey, AppMenuCmd, DASHBOARD_HOTKEY_ID,
+};
 use windypill_core::geometry::{tray_icon_px, Hit, Rect};
 use windypill_core::glyphs::{battery_svg, bluetooth_svg, network_svg, volume_svg, BtGlyph, Net};
 use windypill_core::panel::battery::{self, PowerSnapshot};
@@ -65,6 +79,14 @@ const REBROADCAST_AFTER_MS: u32 = 2000;
 /// Timer một lần tới hạn của bảng đang mở (đếm ngược lỗi, hạn nối Wi-Fi; Ruling C0/C1/C3): chỉ đặt khi model có
 /// hạn, KillTimer khi hết hạn / bảng đóng.
 const PANEL_TIMER: usize = 103;
+/// Timer một lần: rê icon app (và rời đi) 400 ms mới báo cho dashboard; chỉ đặt khi dashboard mở.
+const HOVER_TIMER: usize = 104;
+const HOVER_MS: u32 = 400;
+/// Timer một lần: ngừng gõ 150 ms thì hỏi chỉ mục file; đặt lại mỗi lần gõ, chỉ khi dashboard mở.
+const FILES_TIMER: usize = 105;
+const FILES_MS: u32 = 150;
+/// Hai lượt liệt kê lại cửa sổ cách nhau tối thiểu (cửa sổ không đọc được `win_info` không được kéo liệt kê mãi).
+const RESEED_MIN_MS: u128 = 2000;
 
 /// Việc cần làm, xếp hàng từ WndProc/callback rồi xử lý trong vòng lặp chính
 /// (không gọi lồng vào Island/TrayHost từ bên trong WndProc của chúng).
@@ -95,6 +117,16 @@ enum Ev {
     PanelTick,
     /// Con lăn ngoài vùng nội dung bảng (trên icon âm lượng: đổi mức).
     Wheel(Hit, i16),
+    /// Alt+Space (`WM_HOTKEY`): mở dashboard với ô tìm có focus, hoặc đóng.
+    DashboardKey,
+    /// Sự kiện danh sách cửa sổ (shell hook đã giải mã).
+    WindowEvent(WinEvent),
+    /// Widget bảng dưới con trỏ đổi (thô, chưa qua timer 400 ms).
+    ThumbHover(Option<WidgetId>),
+    /// Island tự bỏ dải thumbnail (đổi DPI / màn hình, mọi cửa sổ đích đã đóng).
+    ThumbsGone,
+    HoverTick,
+    FilesTick,
     TestPanic,
 }
 
@@ -212,12 +244,43 @@ struct App {
     wifi_internet: WifiInternet,
     /// Mốc `PANEL_TIMER` đang đặt (ms, `now_ms`); `None` = không có timer.
     panel_timer: Option<u64>,
+    /// Danh sách app đang mở, sống suốt phiên (mọi `WinEvent` áp vào đây dù dashboard đóng).
+    list: AppList,
+    watch: Option<Rc<WindowWatch>>,
+    /// Đang có một lượt liệt kê cửa sổ ở luồng phụ; `seeded_once`: đã có Seed đầu; `reseed_again`: có yêu cầu mới
+    /// trong lúc đang chạy; `last_seed`: mốc lượt gần nhất (chặn liệt kê dồn dập).
+    seeding: bool,
+    seeded_once: bool,
+    reseed_again: bool,
+    last_seed: Option<std::time::Instant>,
+    /// Danh sách đổi, chưa gửi cho dashboard (gộp nhiều sự kiện một lần).
+    windows_dirty: bool,
+    /// Đã đăng ký được Alt+Space chưa (mỗi lần mở dashboard thử lại nếu chưa).
+    hotkey_ok: bool,
+    /// Mức module và footer đã lưu (đọc lúc khởi động; dashboard / Tuỳ chỉnh nhanh ghi).
+    modules: ModuleLayout,
+    footer: bool,
+    /// Dashboard đang mở ở lần xử lý event trước (để dọn khi nó đóng, mọi đường).
+    dash_active: bool,
+    /// Rê: mục tiêu đang đếm 400 ms (`Some(None)` = rời đi), và mục tiêu model đã nhận gần nhất.
+    hover_pending: Option<Option<WidgetId>>,
+    hover_sent: Option<WidgetId>,
+    /// Lượt tìm file chờ hết 150 ms.
+    files_pending: Option<(u32, String)>,
+    /// Icon app của dashboard.
+    icons: dashboard::IconBook,
 }
 
 /// Tag của việc nền thuộc app (không gắn thế hệ bảng; bảng chỉ dùng 0x08xx–0x0Dxx).
 const TAG_BT_PRESENT: u32 = 0x0E01;
 const TAG_BT_STATE: u32 = 0x0E02;
 const TAG_NET_INTERNET: u32 = 0x0E03;
+/// Kết quả liệt kê cửa sổ: `Vec<WinInfo>`.
+const TAG_SEED: u32 = 0x0E04;
+/// Icon nạp xong ở luồng phụ: `(khoá, Option<HICON>)`.
+const TAG_ICON: u32 = 0x0E05;
+/// Việc mở app / file / URL / cửa sổ mới / nguồn xong: `(tên việc, thành công)`.
+const TAG_DONE: u32 = 0x0E06;
 
 /// "Có Internet không" của Wi-Fi cho icon mạng (review M3). Lúc island giãn mà bảng Wi-Fi không mở, giá trị cũ bị bỏ
 /// (không vẽ chấm than cũ tới khi lượt đọc mới về). Lượt đọc lúc giãn không gắn thế hệ bảng: mỗi lượt có số thứ tự,
@@ -504,7 +567,12 @@ impl App {
     fn click_system(&mut self, i: usize, button: MouseButton) {
         let Some(&item) = self.sys_items.get(i) else { return };
         if button == MouseButton::Left {
-            self.panels.toggle(item.panel(), &mut self.island);
+            // Từ dashboard sang bảng hệ thống: bảng có hàng `← Dashboard`.
+            if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+                self.panels.open_sys_with_back(item.panel(), &mut self.island);
+            } else {
+                self.panels.toggle(item.panel(), &mut self.island);
+            }
             return;
         }
         if button != MouseButton::Right {
@@ -566,7 +634,7 @@ impl App {
 
     /// Menu chuột phải của island; chờ tới khi menu đóng rồi làm theo lệnh đã chọn.
     fn context_menu(&mut self, x: i32, y: i32) {
-        let state = MenuState { auto_hide: self.look.auto_hide, quick_customize: true };
+        let state = MenuState { auto_hide: self.look.auto_hide, quick_customize: true, footer: self.footer };
         self.island.set_menu_open(true);
         let cmd = show_island_menu(self.island.hwnd(), x, y, state);
         self.island.set_menu_open(false);
@@ -585,17 +653,8 @@ impl App {
                 log_line("menu_quit");
                 unsafe { PostQuitMessage(0) };
             }
-            Some(MenuCmd::QuickCustomize) => {
-                // Đang mở thì để nguyên (không đóng như bấm lại icon). Mở từ idle: island giãn thẳng ra bảng.
-                if self.panels.open_kind() != Some(PanelKind::Customize) {
-                    let saved = self.look;
-                    self.panels.toggle_with(
-                        PanelKind::Customize,
-                        move || Box::new(CustomizeModel::new(saved)),
-                        &mut self.island,
-                    );
-                }
-            }
+            Some(MenuCmd::QuickCustomize) => self.open_customize(),
+            Some(MenuCmd::Tray) => self.open_dashboard(false, true),
             // Mục mờ (chưa có): không bao giờ được chọn.
             Some(MenuCmd::Settings) | None => {}
         }
@@ -604,7 +663,21 @@ impl App {
     /// Lệnh giao diện của bảng (Tuỳ chỉnh nhanh): xem trước chỉ đổi island; lưu ghi registry và thành giao diện
     /// đã lưu (`look`). `auto_hide` luôn lấy từ `look` (menu giữ nó), để bảng không ghi đè lựa chọn của menu.
     fn apply_panel_actions(&mut self) {
-        for a in self.panels.take_actions() {
+        // Lệnh có thể sinh thêm lệnh (menu → lựa chọn → model phát tiếp): làm tới khi hết.
+        loop {
+            let actions = self.panels.take_actions();
+            if actions.is_empty() {
+                break;
+            }
+            for a in actions {
+                self.apply_action(a);
+            }
+        }
+    }
+
+    fn apply_action(&mut self, a: Action) {
+        {
+            let hwnd = self.island.hwnd().0 as isize;
             match a {
                 Action::PreviewAppearance(a) => {
                     let a = Appearance { auto_hide: self.look.auto_hide, ..a };
@@ -652,9 +725,371 @@ impl App {
                         power::power_mode()
                     });
                 }
+                Action::SaveFooter(on) => {
+                    self.footer = on;
+                    if let Err(e) = save_footer(on) {
+                        log_line(&format!("footer_save_failed {e}"));
+                    }
+                }
+                Action::SaveModules(layout) => {
+                    if let Err(e) = save_modules(&layout) {
+                        log_line(&format!("modules_save_failed {e}"));
+                    }
+                    self.modules = layout;
+                }
+                Action::OpenCustomize => self.open_customize(),
+                Action::OpenDashboard => {
+                    if self.panels.open_kind() != Some(PanelKind::Dashboard) {
+                        self.open_dashboard(false, false);
+                    }
+                }
+                Action::OpenPanel(kind) => match sys_panel_of(kind) {
+                    Some(p) => self.panels.open_sys_with_back(p, &mut self.island),
+                    None => log_line(&format!("open_panel_unsupported {kind:?}")),
+                },
+                Action::Switch(cmd) => self.switch_window(cmd),
+                Action::ShowThumbs(wids) => {
+                    let key = self
+                        .list
+                        .apps()
+                        .iter()
+                        .find(|a| wids.first().is_some_and(|w| a.windows.iter().any(|v| v.wid == *w)))
+                        .map(|a| icon_key(&a.app_key));
+                    self.island.set_thumb_icon(key);
+                    self.island.show_thumbs(&wids);
+                }
+                Action::HideThumbs => self.island.hide_thumbs(),
+                Action::CloseWindow(wid) => {
+                    if !windows_watch::close_window(wid) {
+                        log_line(&format!("close_window_failed wid={wid:#x}"));
+                    }
+                }
+                Action::LoadApps => {
+                    run_in_background(hwnd, self.panels.tag(dash::TAG_APPS), installed_apps);
+                }
+                Action::SearchFiles { seq, query } => {
+                    self.files_pending = Some((seq, query));
+                    unsafe { SetTimer(Some(self.island.hwnd()), FILES_TIMER, FILES_MS, None) };
+                }
+                Action::Launch(launch) => {
+                    run_in_background(hwnd, TAG_DONE, move || ("launch_app", launch_app(&launch).is_ok()));
+                }
+                Action::OpenPath { path, reveal } => {
+                    run_in_background(hwnd, TAG_DONE, move || ("open_path", open_path(&path, reveal)));
+                }
+                Action::OpenUrl(url) => {
+                    run_in_background(hwnd, TAG_DONE, move || ("open_url", open_url(&url)));
+                }
+                Action::Quick(cmd) => {
+                    run_in_background(hwnd, self.panels.tag(dash::TAG_QUICK), move || {
+                        if dashboard::run_quick(cmd) {
+                            Ok(())
+                        } else {
+                            Err("quick command failed".to_owned())
+                        }
+                    });
+                }
+                Action::TileMenu { left, right, .. } => {
+                    let (x, y) = cursor_pos();
+                    self.island.set_menu_open(true);
+                    let cmd = show_tile_menu(self.island.hwnd(), x, y, left, right);
+                    self.island.set_menu_open(false);
+                    if let Some(cmd) = cmd {
+                        self.panels.input(PanelInput::TileMenuPick(cmd), &mut self.island);
+                    }
+                }
+                Action::AppMenu { app_key } => {
+                    let (x, y) = cursor_pos();
+                    self.island.set_menu_open(true);
+                    let cmd = show_app_menu(self.island.hwnd(), x, y);
+                    self.island.set_menu_open(false);
+                    match cmd {
+                        Some(AppMenuCmd::NewWindow) => {
+                            // COM / shell chặn: luồng phụ. Mở xong thì như "chuyển sang app": đóng dashboard.
+                            run_in_background(hwnd, TAG_DONE, move || ("launch_new", windows_watch::launch_new(&app_key)));
+                            self.panels.dismiss(&mut self.island);
+                        }
+                        Some(AppMenuCmd::CloseAll) => {
+                            let wids: Vec<Wid> = self
+                                .list
+                                .apps()
+                                .into_iter()
+                                .filter(|a| a.app_key == app_key)
+                                .flat_map(|a| a.windows.into_iter().map(|w| w.wid))
+                                .collect();
+                            for wid in wids {
+                                let _ = windows_watch::close_window(wid);
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                Action::PowerMenu => {
+                    let (x, y) = cursor_pos();
+                    self.island.set_menu_open(true);
+                    let cmd = show_power_menu(self.island.hwnd(), x, y);
+                    self.island.set_menu_open(false);
+                    if let Some(cmd) = cmd {
+                        self.panels.dismiss(&mut self.island);
+                        // `SetSuspendState` chặn tới khi máy thức dậy: luồng phụ.
+                        run_in_background(hwnd, TAG_DONE, move || ("run_power", run_power(cmd).is_ok()));
+                    }
+                }
+                Action::OpenStart => {
+                    // Start lấy foreground: dashboard đóng trước, rồi gửi phím Win.
+                    self.panels.dismiss(&mut self.island);
+                    open_start();
+                }
                 other => log_line(&format!("panel_action_unhandled {other:?}")),
             }
         }
+    }
+
+    /// Chuột trái / thumbnail: đưa cửa sổ lên hoặc thu nhỏ, cập nhật cờ thu nhỏ của danh sách ngay (shell hook không
+    /// báo thu nhỏ).
+    fn switch_window(&mut self, cmd: SwitchCmd) {
+        if !windows_watch::switch(cmd) {
+            log_line(&format!("switch_not_applied {cmd:?}"));
+        }
+        let (wid, minimized) = match cmd {
+            SwitchCmd::Minimize(w) => (w, true),
+            SwitchCmd::Activate(w) => (w, false),
+        };
+        self.list.apply(WinEvent::Minimized(wid, minimized));
+        self.windows_dirty = true;
+    }
+
+    /// Mở bảng Tuỳ chỉnh nhanh (đang mở thì để nguyên, không đóng như bấm lại icon). Mở từ idle: island giãn thẳng
+    /// ra bảng.
+    fn open_customize(&mut self) {
+        if self.panels.open_kind() != Some(PanelKind::Customize) {
+            let (saved, footer) = (self.look, self.footer);
+            self.panels.toggle_with(
+                PanelKind::Customize,
+                move || Box::new(CustomizeModel::new(saved).with_footer(footer)),
+                &mut self.island,
+            );
+        }
+    }
+
+    /// Bấm thân viên thuốc / hàng 1 (`focus_search = false`) hoặc Alt+Space (`true`): đang mở dashboard thì đóng,
+    /// không thì mở ở trang 1.
+    fn toggle_dashboard(&mut self, focus_search: bool) {
+        if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+            if focus_search {
+                self.panels.dismiss(&mut self.island);
+            } else {
+                self.panels.toggle_with(PanelKind::Dashboard, || unreachable!("dashboard is open"), &mut self.island);
+            }
+            return;
+        }
+        self.open_dashboard(focus_search, false);
+    }
+
+    /// Mở dashboard (thay bảng đang mở nếu có). `tray`: mở thẳng màn `App chạy nền`.
+    fn open_dashboard(&mut self, focus_search: bool, tray: bool) {
+        if !self.user_visible || self.fullscreen {
+            log_line(&format!("dashboard_skipped user_visible={} fullscreen={}", self.user_visible, self.fullscreen));
+            return;
+        }
+        // Đang mở (vd. mục `App chạy nền` của menu chuột phải): đóng rồi dựng lại ở màn mới; `toggle_with` sẽ đóng.
+        if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+            self.panels.dismiss(&mut self.island);
+        }
+        // Mỗi lần mở thử lại Alt+Space nếu lần trước hỏng; vẫn hỏng thì dashboard hiện lỗi đếm ngược.
+        if !self.hotkey_ok {
+            self.hotkey_ok = register_dashboard_hotkey(self.island.hwnd());
+        }
+        let hotkey_failed = !self.hotkey_ok;
+        // Cờ thu nhỏ có thể cũ (shell hook không báo thu nhỏ): đọc lại một lượt khi mở.
+        self.refresh_minimized();
+        let (snapshot, layout, apps, footer) =
+            (dashboard::initial_snapshot(self.bt_present), self.modules.clone(), self.list.apps(), self.footer);
+        self.hover_pending = None;
+        self.hover_sent = None;
+        self.panels.toggle_with(
+            PanelKind::Dashboard,
+            move || {
+                let m = DashboardModel::new(snapshot, layout, apps, footer, focus_search, hotkey_failed);
+                Box::new(if tray { m.start_on_tray() } else { m })
+            },
+            &mut self.island,
+        );
+        // Phần trạng thái còn thiếu đọc ở luồng phụ; kết quả gắn thế hệ model nên bị bỏ nếu đóng / mở lại.
+        run_in_background(self.island.hwnd().0 as isize, self.panels.tag(dash::TAG_FILL), dashboard::read_fill);
+    }
+
+    /// Đọc lại cờ thu nhỏ của mọi cửa sổ trong danh sách (`IsIconic`: rẻ, không gửi message cho cửa sổ đích).
+    fn refresh_minimized(&mut self) {
+        let wids: Vec<Wid> = self.list.windows().into_iter().map(|w| w.0).collect();
+        for wid in wids {
+            let iconic = unsafe { IsIconic(HWND(wid as *mut _)) }.as_bool();
+            self.list.apply(WinEvent::Minimized(wid, iconic));
+        }
+    }
+
+    /// Liệt kê lại cửa sổ ở luồng phụ (`win_info` chặn IO + COM); kết quả về `TAG_SEED`.
+    fn start_seed(&mut self) {
+        if self.seeding {
+            self.reseed_again = true;
+            return;
+        }
+        self.seeding = true;
+        self.last_seed = Some(std::time::Instant::now());
+        run_in_background(self.island.hwnd().0 as isize, TAG_SEED, windows_watch::enum_switchable);
+    }
+
+    /// Kết quả liệt kê: đặt lại danh sách, báo `seeded` để shell hook không báo trùng, rồi cờ thu nhỏ và cửa sổ
+    /// đang active (Seed xoá active).
+    fn apply_seed(&mut self, list: Vec<WinInfo>) {
+        // Cửa sổ đóng trong lúc luồng phụ liệt kê thì bỏ.
+        let list: Vec<WinInfo> = list.into_iter().filter(|i| unsafe { IsWindow(Some(HWND(i.wid as *mut _))) }.as_bool()).collect();
+        if let Some(w) = &self.watch {
+            w.seeded(&list);
+        }
+        let wids: Vec<Wid> = list.iter().map(|i| i.wid).collect();
+        self.list.apply(WinEvent::Seed(list));
+        for wid in wids {
+            let iconic = unsafe { IsIconic(HWND(wid as *mut _)) }.as_bool();
+            self.list.apply(WinEvent::Minimized(wid, iconic));
+        }
+        self.list.apply(WinEvent::Activated(windows_watch::active_window()));
+        self.seeded_once = true;
+        self.windows_dirty = true;
+        log_line(&format!("windows_seeded n={}", self.list.windows().len()));
+    }
+
+    /// Một sự kiện cửa sổ từ shell hook.
+    fn window_event(&mut self, e: WinEvent) {
+        let mut reseed = false;
+        let mut active = None;
+        if let WinEvent::Activated(Some(w)) = &e {
+            active = Some(*w);
+            // Cửa sổ lạ nhận focus (đổi desktop ảo, cửa sổ hiện muộn không bắt được): liệt kê lại.
+            reseed = !self.list.windows().iter().any(|(x, _, _)| x == w);
+        }
+        self.list.apply(e);
+        if let Some(w) = active {
+            let iconic = unsafe { IsIconic(HWND(w as *mut _)) }.as_bool();
+            self.list.apply(WinEvent::Minimized(w, iconic));
+        }
+        if reseed && self.seeded_once && self.last_seed.is_none_or(|t| t.elapsed().as_millis() >= RESEED_MIN_MS) {
+            self.start_seed();
+        }
+        self.windows_dirty = true;
+    }
+
+    /// Danh sách đổi: dashboard đang mở nhận bản mới (một lần cho nhiều sự kiện).
+    fn flush_windows(&mut self) {
+        if !std::mem::take(&mut self.windows_dirty) {
+            return;
+        }
+        if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+            let apps = self.list.apps();
+            self.panels.input(PanelInput::Windows(apps), &mut self.island);
+        }
+    }
+
+    /// Rê widget của bảng (thô): mục tiêu mới phải đứng yên 400 ms mới tới model; `None` (rời đi, khe giữa thẻ,
+    /// dải chết 3 DIP) đếm cùng timer nên dải thumbnail không biến mất khi chuột đi qua khe.
+    fn hover_raw(&mut self, w: Option<WidgetId>) {
+        if self.panels.open_kind() != Some(PanelKind::Dashboard) {
+            return;
+        }
+        let hwnd = self.island.hwnd();
+        if w == self.hover_sent {
+            // Quay về chỗ model đã biết: bỏ lượt đang đếm.
+            if self.hover_pending.take().is_some() {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), HOVER_TIMER);
+                }
+            }
+            return;
+        }
+        if self.hover_pending == Some(w) {
+            return;
+        }
+        self.hover_pending = Some(w);
+        unsafe { SetTimer(Some(hwnd), HOVER_TIMER, HOVER_MS, None) };
+    }
+
+    fn hover_tick(&mut self) {
+        let Some(w) = self.hover_pending.take() else { return };
+        if self.panels.open_kind() != Some(PanelKind::Dashboard) {
+            return;
+        }
+        self.hover_sent = w;
+        self.panels.input(PanelInput::Hover(w), &mut self.island);
+    }
+
+    /// Island tự bỏ dải thumbnail: model coi như dải chưa hiện (ngay, không đợi timer).
+    fn thumbs_gone(&mut self) {
+        unsafe {
+            let _ = KillTimer(Some(self.island.hwnd()), HOVER_TIMER);
+        }
+        self.hover_pending = None;
+        self.hover_sent = None;
+        if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+            self.panels.input(PanelInput::Hover(None), &mut self.island);
+        }
+    }
+
+    fn files_tick(&mut self) {
+        let Some((seq, query)) = self.files_pending.take() else { return };
+        if self.panels.open_kind() != Some(PanelKind::Dashboard) {
+            return;
+        }
+        let tag = self.panels.tag(dash::TAG_FILES);
+        run_in_background(self.island.hwnd().0 as isize, tag, move || (seq, search_files(&query, 5).ok()));
+    }
+
+    /// Icon app cho các hàng của dashboard đang mở: cái đọc được ngay gửi cho island, cái chặn (app đã cài, app vỏ)
+    /// nạp ở luồng phụ.
+    fn sync_icons(&mut self) {
+        if self.panels.open_kind() != Some(PanelKind::Dashboard) {
+            return;
+        }
+        let wanted = dashboard::wanted_icons(&self.panels.current_rows());
+        let px = ((44.0 * self.scale).round() as i32).max(16);
+        let plan = self.icons.plan(&wanted, &self.list.apps(), px);
+        if let Some(images) = plan.images {
+            self.island.set_app_icons(&images);
+        }
+        let hwnd = self.island.hwnd().0 as isize;
+        for (key, src) in plan.load {
+            run_in_background(hwnd, TAG_ICON, move || (key, icon_for(&src).map(|h| h.0 as isize)));
+        }
+    }
+
+    /// Dashboard vừa đóng (mọi đường): không timer, không thumbnail, bỏ danh sách app đã cài, kết quả file và icon.
+    fn dashboard_closed(&mut self) {
+        let hwnd = self.island.hwnd();
+        unsafe {
+            let _ = KillTimer(Some(hwnd), HOVER_TIMER);
+            let _ = KillTimer(Some(hwnd), FILES_TIMER);
+        }
+        self.hover_pending = None;
+        self.hover_sent = None;
+        self.files_pending = None;
+        self.island.hide_thumbs();
+        if !self.icons.is_idle() {
+            self.icons.clear();
+            self.island.set_app_icons(&[]);
+        }
+        log_line("dashboard_closed cleanup");
+    }
+
+    /// Sau mỗi đợt event: gửi danh sách cửa sổ mới, đồng bộ icon, dọn khi dashboard vừa đóng.
+    fn after_events(&mut self) {
+        self.flush_windows();
+        self.apply_panel_actions();
+        let open = self.panels.open_kind() == Some(PanelKind::Dashboard);
+        if open {
+            self.sync_icons();
+        } else if self.dash_active {
+            self.dashboard_closed();
+        }
+        self.dash_active = open;
     }
 
     fn handle(&mut self, ev: Ev, guard: &Guard) {
@@ -693,7 +1128,15 @@ impl App {
                 self.read_bt_state();
                 run_in_background(self.island.hwnd().0 as isize, TAG_NET_INTERNET, move || (seq, net::wifi_internet()));
             }
+            // Thân viên thuốc (lúc nghỉ / mở rộng) hoặc hàng 1 của bảng: mở dashboard, hoặc đóng nếu đang mở.
+            Ev::Hit(Hit::Pill | Hit::PanelHead, MouseButton::Left, _, _) => self.toggle_dashboard(false),
             Ev::Hit(..) => {}
+            Ev::DashboardKey => self.toggle_dashboard(true),
+            Ev::WindowEvent(e) => self.window_event(e),
+            Ev::ThumbHover(w) => self.hover_raw(w),
+            Ev::ThumbsGone => self.thumbs_gone(),
+            Ev::HoverTick => self.hover_tick(),
+            Ev::FilesTick => self.files_tick(),
             Ev::TaskbarCreated => {
                 log_line("taskbar_created");
                 if self.user_visible {
@@ -742,6 +1185,9 @@ impl App {
                     self.island.relayout(monitor, scale);
                     self.refresh_tray();
                     self.place_appbar();
+                    // Icon app đổi cỡ theo DPI; bảng đang mở bố cục lại ở island nên gửi lại hàng.
+                    self.icons.forget_sent();
+                    self.panels.refresh(&mut self.island);
                 }
                 guard.rehide();
             }
@@ -771,6 +1217,37 @@ impl App {
                     self.read_bt_state();
                 }
             }
+            Ev::Posted(TAG_SEED, payload) => {
+                self.seeding = false;
+                match payload.downcast::<Vec<WinInfo>>() {
+                    Ok(list) => self.apply_seed(*list),
+                    Err(p) => log_line(&format!("seed_failed panicked={}", p.is::<WorkerPanicked>())),
+                }
+                if std::mem::take(&mut self.reseed_again) {
+                    self.start_seed();
+                }
+            }
+            Ev::Posted(TAG_ICON, payload) => {
+                // Dashboard đã đóng trong lúc nạp: bỏ icon (không để HICON mồ côi).
+                if let Ok(r) = payload.downcast::<(u64, Option<isize>)>() {
+                    let (key, hicon) = *r;
+                    if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+                        self.icons.loaded(key, hicon);
+                        self.icons.forget_sent();
+                    } else if let Some(h) = hicon {
+                        unsafe {
+                            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(
+                                windows::Win32::UI::WindowsAndMessaging::HICON(h as *mut _),
+                            );
+                        }
+                    }
+                }
+            }
+            Ev::Posted(TAG_DONE, payload) => match payload.downcast::<(&'static str, bool)>() {
+                Ok(r) if !r.1 => log_line(&format!("{}_failed", r.0)),
+                Ok(_) => {}
+                Err(p) => log_line(&format!("job_failed panicked={}", p.is::<WorkerPanicked>())),
+            },
             Ev::Posted(TAG_NET_INTERNET, payload) => match payload.downcast::<(u32, Option<bool>)>() {
                 Ok(r) if self.wifi_internet.current(r.0) => self.set_wifi_internet(r.1),
                 Ok(_) => log_line("net_internet_stale"),
@@ -809,6 +1286,12 @@ impl App {
                     && payload
                         .downcast_ref::<WlanEvent>()
                         .is_some_and(|e| matches!(e, WlanEvent::Connected { .. } | WlanEvent::Disconnected));
+                // Danh sách app đã cài về: app giữ nguồn icon của chúng tới khi dashboard đóng.
+                if tag & 0xFFFF == dash::TAG_APPS && self.panels.is_current(tag) {
+                    if let Some(apps) = payload.downcast_ref::<Vec<InstalledApp>>() {
+                        self.icons.note_installed(apps);
+                    }
+                }
                 let reload = payload.is::<Reload>();
                 self.panels.posted(tag, payload, &mut self.island);
                 if wifi_link {
@@ -844,6 +1327,26 @@ impl App {
             Ev::TestPanic => panic!("--test-panic"),
         }
     }
+}
+
+/// Bảng hệ thống của `PanelKind` (Tuỳ chỉnh / Dashboard không phải bảng hệ thống).
+fn sys_panel_of(kind: PanelKind) -> Option<SysPanel> {
+    match kind {
+        PanelKind::Volume => Some(SysPanel::Volume),
+        PanelKind::Battery => Some(SysPanel::Battery),
+        PanelKind::Network => Some(SysPanel::Network),
+        PanelKind::Bluetooth => Some(SysPanel::Bluetooth),
+        PanelKind::Customize | PanelKind::Dashboard => None,
+    }
+}
+
+/// Vị trí con trỏ (toạ độ màn hình) cho menu chuột phải của dashboard.
+fn cursor_pos() -> (i32, i32) {
+    let mut p = POINT::default();
+    unsafe {
+        let _ = GetCursorPos(&mut p);
+    }
+    (p.x, p.y)
 }
 
 /// `windypill.exe --restore`: trả taskbar theo giá trị đã lưu rồi thoát, không mở island.
@@ -949,9 +1452,49 @@ fn run(
     island.on_panel_input(Box::new(|i| push(Ev::Panel(i))));
     island.on_panel_closed(Box::new(|| push(Ev::PanelClosed)));
     island.on_wheel(Box::new(|hit, delta| push(Ev::Wheel(hit, delta))));
+    island.on_panel_hover(Box::new(|id| push(Ev::ThumbHover(id))));
+    island.on_thumbs_gone(Box::new(|| push(Ev::ThumbsGone)));
+    // Shell hook: chỉ có sự kiện khi cửa sổ mở / đóng / đổi tên / kích hoạt / nháy (không timer, chạy cả lúc nghỉ).
+    let watch = match WindowWatch::start(hwnd) {
+        Ok(w) => Some(Rc::new(w)),
+        Err(e) => {
+            log_line(&format!("window_watch_failed {e}"));
+            None
+        }
+    };
+    let (shell_msg, hook_watch) = (watch.as_ref().map_or(0, |w| w.shell_msg()), watch.clone());
     island.set_message_hook(Box::new(move |msg, wparam: WPARAM, lparam: LPARAM| {
         let handled = Some(LRESULT(0));
         match msg {
+            // `decode` chạy `win_info` cho cửa sổ mới (Ruling: chấp nhận ở luồng giao diện, bọc `guard_callback`).
+            m if shell_msg != 0 && m == shell_msg => {
+                if let Some(w) = &hook_watch {
+                    if let Some(events) = windypill_platform::worker::guard_callback(|| w.decode(wparam.0, lparam.0)) {
+                        for e in events {
+                            push(Ev::WindowEvent(e));
+                        }
+                    }
+                }
+                handled
+            }
+            WM_HOTKEY if wparam.0 as i32 == DASHBOARD_HOTKEY_ID => {
+                push(Ev::DashboardKey);
+                handled
+            }
+            WM_TIMER if wparam.0 == HOVER_TIMER => {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), HOVER_TIMER);
+                }
+                push(Ev::HoverTick);
+                handled
+            }
+            WM_TIMER if wparam.0 == FILES_TIMER => {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), FILES_TIMER);
+                }
+                push(Ev::FilesTick);
+                handled
+            }
             WM_APPBAR => {
                 push(Ev::AppBar(decode_appbar_notify(wparam.0, lparam.0)));
                 handled
@@ -1061,7 +1604,7 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, files_pending: None, icons: dashboard::IconBook::new() };
     app.refresh_tray();
     app.refresh_system();
     // Icon Bluetooth hiện khi luồng phụ báo có adapter và đọc xong trạng thái (WinRT chặn, không làm chậm khởi động).
@@ -1083,6 +1626,12 @@ fn run(
         }
     };
     app.chord = chord;
+    // Alt+Space mở dashboard (hỏng thì mỗi lần mở dashboard thử lại và hiện lỗi). Danh sách cửa sổ liệt kê ở luồng
+    // phụ (`win_info` chặn), sau đó shell hook giữ nó cập nhật.
+    app.hotkey_ok = register_dashboard_hotkey(hwnd);
+    if app.watch.is_some() {
+        app.start_seed();
+    }
     if test_panic {
         unsafe { SetTimer(Some(app.island.hwnd()), PANIC_TIMER, 3000, None) };
     }
@@ -1126,6 +1675,8 @@ fn run(
             handled_any = true;
         }
         if handled_any {
+            // Danh sách cửa sổ mới cho dashboard, icon, dọn khi dashboard vừa đóng.
+            app.after_events();
             // Bảng có thể vừa có / hết hạn (lỗi, đang nối) hoặc vừa đóng.
             app.sync_panel_timer();
             // AppBar/hiện-ẩn có thể khiến Explorer đẩy taskbar của nó lên trên cửa sổ khay của mình.
@@ -1153,8 +1704,13 @@ fn run(
         if app.island.take_gfx_rebuilt() {
             log_line("gfx_rebuilt reload_tray_icons");
             app.refresh_tray();
+            // Bitmap icon app cũng mất: gửi lại cho dashboard đang mở.
+            app.icons.forget_sent();
+            app.sync_icons();
         }
     }
+
+    unregister_dashboard_hotkey(hwnd);
 
     // Thứ tự dọn: AppBar → island → khay; taskbar do guard khôi phục ở main.
     // Kết quả việc nền chưa lấy (và bảng đang mở) bỏ trước khi huỷ cửa sổ island.

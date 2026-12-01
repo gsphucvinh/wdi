@@ -176,6 +176,14 @@ impl DashboardModel {
         }
     }
 
+    /// Mở thẳng màn App chạy nền (lưới icon khay): mục App chạy nền của menu chuột phải island khi footer tắt.
+    /// Bấm ← hay Esc về trang 1.
+    pub fn start_on_tray(mut self) -> Self {
+        self.screen = Screen::Tray;
+        self.focused = false;
+        self
+    }
+
     pub fn screen(&self) -> Screen {
         self.screen
     }
