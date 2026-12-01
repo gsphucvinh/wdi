@@ -11,6 +11,8 @@ windows = { workspace = true, features = [
   "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_Storage_FileSystem", "Win32_System_IO",
   # Wi-Fi có Internet không (Ruling C5): NetworkInformation / ConnectionProfile.
   "Networking_Connectivity",
+  # Lệnh nguồn của footer (1b Task 6): ExitWindowsEx, LockWorkStation.
+  "Win32_System_Shutdown",
 ] }
 windows-core.workspace = true
 
