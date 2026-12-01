@@ -2,12 +2,15 @@
 
 mod log;
 mod monitor;
+mod panels;
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 
 use log::log_line;
 use monitor::{primary_monitor, primary_work_area};
+use panels::{trim_working_set, Panels};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -26,6 +29,7 @@ use windypill_core::appearance::Appearance;
 use windypill_core::context_menu::{MenuCmd, MenuState};
 use windypill_core::geometry::{tray_icon_px, Hit, PillState, Rect};
 use windypill_core::glyphs::{battery_svg, network_svg, volume_svg};
+use windypill_core::panel::{PanelInput, PanelKind};
 use windypill_core::taskbar_guard::{restore_persisted, TaskbarGuard};
 use windypill_core::tray_proto::MouseButton;
 use windypill_platform::{
@@ -33,6 +37,7 @@ use windypill_platform::{
     load_appearance, open_task_manager, owner_pid, save_appearance, show_island_menu, watch_tray_menu, AppBarNotify, AppIcons,
     ChordHook, RegistryStateStore, TrayEntry, TrayHost, TrayMenuWatch, Win32TaskbarOps,
 };
+use windypill_platform::{discard_posted, take_posted, WM_WORKER};
 
 type Guard = TaskbarGuard<Win32TaskbarOps, RegistryStateStore>;
 
@@ -41,7 +46,7 @@ const RESTORE_WAIT_MS: u32 = 5000;
 use windypill_render::{IconImage, Island};
 
 const WM_APPBAR: u32 = WM_APP + 1;
-// WM_APP + 2: dành cho worker (Task 7).
+// WM_APP + 2: WM_WORKER (kết quả việc nền, windypill_platform::worker).
 /// Luồng hook bàn phím post khi ` + Space bắn.
 const WM_APP_HOTKEY: u32 = WM_APP + 3;
 const CLOCK_TIMER: usize = 100;
@@ -68,6 +73,15 @@ enum Ev {
     ContextMenu(i32, i32),
     /// Menu của app khay (sau chuột phải chuyển cho nó) đã đóng, hoặc foreground đã sang app khác.
     TrayMenuEnded,
+    /// Thao tác trên widget của bảng đang mở.
+    Panel(PanelInput),
+    /// Kết quả việc nền (`WM_WORKER`): tag và giá trị.
+    Posted(u32, Box<dyn Any + Send>),
+    /// Island tự đóng bảng.
+    PanelClosed,
+    /// Con lăn ngoài vùng nội dung bảng (Task 8 dùng cho âm lượng trên icon).
+    #[allow(dead_code)]
+    Wheel(Hit, i16),
     TestPanic,
 }
 
@@ -114,9 +128,23 @@ fn log_work_area(when: &str) {
 /// Icon hệ thống đang hiện, theo thứ tự trái sang phải.
 #[derive(Clone, Copy, Debug)]
 enum SysItem {
+    /// Chưa hiện tới khi có cách dò adapter (Task 14).
+    #[allow(dead_code)]
+    Bluetooth,
     Network,
     Volume,
     Battery,
+}
+
+impl SysItem {
+    fn panel(self) -> PanelKind {
+        match self {
+            SysItem::Bluetooth => PanelKind::Bluetooth,
+            SysItem::Network => PanelKind::Network,
+            SysItem::Volume => PanelKind::Volume,
+            SysItem::Battery => PanelKind::Battery,
+        }
+    }
 }
 
 /// Mili giây từ lúc tiến trình được tạo (gồm cả thời gian nạp exe).
@@ -152,6 +180,8 @@ struct App {
     look: Appearance,
     /// Đang theo dõi menu của app khay vừa được chuyển chuột phải.
     tray_menu_watch: Option<TrayMenuWatch>,
+    /// Bảng hệ thống đang mở (model + tài nguyên).
+    panels: Panels,
 }
 
 impl App {
@@ -217,19 +247,26 @@ impl App {
             items.push(SysItem::Battery);
             svgs.push(battery_svg(pct, charging));
         }
+        self.island.set_system_kinds(items.iter().map(|s| Some(s.panel())).collect());
         self.sys_items = items;
         self.island.set_system_icons(svgs);
     }
 
-    fn click_system(&self, i: usize, button: MouseButton, x: i16, y: i16) {
-        let right = button == MouseButton::Right;
-        match self.sys_items.get(i) {
-            Some(SysItem::Network) if right => sysstatus::open_network_settings(),
-            Some(SysItem::Network) => sysstatus::open_network_flyout(),
-            Some(SysItem::Volume) if right => sysstatus::open_sound_settings(),
-            Some(SysItem::Volume) => sysstatus::open_volume_flyout(x, y),
-            Some(SysItem::Battery) => sysstatus::open_battery_settings(),
-            None => {}
+    /// Chuột trái: mở/đổi/đóng bảng của icon. Chuột phải: mở thẳng Settings như trước.
+    fn click_system(&mut self, i: usize, button: MouseButton) {
+        let Some(&item) = self.sys_items.get(i) else { return };
+        if button == MouseButton::Left {
+            self.panels.toggle(item.panel(), &mut self.island);
+            return;
+        }
+        if button != MouseButton::Right {
+            return;
+        }
+        match item {
+            SysItem::Bluetooth => sysstatus::open_settings("ms-settings:bluetooth"),
+            SysItem::Network => sysstatus::open_network_settings(),
+            SysItem::Volume => sysstatus::open_sound_settings(),
+            SysItem::Battery => sysstatus::open_battery_settings(),
         }
     }
 
@@ -327,7 +364,7 @@ impl App {
                 }
                 self.tray.click(id, button, x, y);
             }
-            Ev::Hit(Hit::System(i), button, x, y) => self.click_system(i, button, x, y),
+            Ev::Hit(Hit::System(i), button, _, _) => self.click_system(i, button),
             Ev::Expanding => {
                 if self.tray.prune_dead() {
                     self.refresh_tray();
@@ -392,7 +429,13 @@ impl App {
             Ev::KeyboardFocus(on) => {
                 self.text_focus = on;
                 self.sync_chord();
+                self.panels.on_keyboard_focus(on, &mut self.island);
             }
+            Ev::Panel(i) => self.panels.input(i, &mut self.island),
+            Ev::Posted(tag, payload) => self.panels.posted(tag, payload, &mut self.island),
+            Ev::PanelClosed => self.panels.closed(&self.island),
+            // Task 8: con lăn trên icon âm lượng.
+            Ev::Wheel(..) => {}
             Ev::ContextMenu(x, y) => self.context_menu(x, y),
             Ev::TrayMenuEnded => {
                 log_line("tray_menu_ended");
@@ -497,6 +540,9 @@ fn run(
     island.on_expand(Box::new(|| push(Ev::Expanding)));
     island.on_keyboard_focus(Box::new(|on| push(Ev::KeyboardFocus(on))));
     island.on_context_menu(Box::new(|x, y| push(Ev::ContextMenu(x, y))));
+    island.on_panel_input(Box::new(|i| push(Ev::Panel(i))));
+    island.on_panel_closed(Box::new(|| push(Ev::PanelClosed)));
+    island.on_wheel(Box::new(|hit, delta| push(Ev::Wheel(hit, delta))));
     island.set_message_hook(Box::new(move |msg, wparam: WPARAM, lparam: LPARAM| {
         let handled = Some(LRESULT(0));
         match msg {
@@ -506,6 +552,13 @@ fn run(
             }
             WM_APP_HOTKEY => {
                 push(Ev::Hotkey);
+                handled
+            }
+            WM_WORKER => {
+                // Không mang dữ liệu: lấy hết kết quả đang chờ của cửa sổ này.
+                for (tag, payload) in take_posted(hwnd.0 as isize) {
+                    push(Ev::Posted(tag, payload));
+                }
                 handled
             }
             WM_TIMER if wparam.0 == CLOCK_TIMER => {
@@ -585,7 +638,7 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), look, tray_menu_watch: None };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), look, tray_menu_watch: None, panels: Panels::new() };
     app.refresh_tray();
     app.refresh_system();
     app.update_clock();
@@ -655,6 +708,11 @@ fn run(
                 }
             }
         }
+        // Bảng vừa đóng: trả RAM khi hiệu ứng đóng đã xong (không đợi thêm, không timer).
+        if !app.island.animating() && app.panels.take_trim_pending() {
+            trim_working_set();
+            log_line("panel_closed trim_working_set");
+        }
         // Mất GPU → island đã dựng lại đồ hoạ; đưa lại icon khay từ bản sao HICON của mình.
         if app.island.take_gfx_rebuilt() {
             log_line("gfx_rebuilt reload_tray_icons");
@@ -663,6 +721,8 @@ fn run(
     }
 
     // Thứ tự dọn: AppBar → island → khay; taskbar do guard khôi phục ở main.
+    // Kết quả việc nền chưa lấy (và bảng đang mở) bỏ trước khi huỷ cửa sổ island.
+    discard_posted(hwnd.0 as isize);
     app.appbar = None;
     drop(app);
     Ok(())

@@ -1,0 +1,426 @@
+//! Bộ điều khiển bảng: nối model (logic thuần ở core) ↔ island ↔ lớp hệ thống.
+//! Mỗi lần chỉ một bảng; model và mọi tài nguyên của bảng chỉ sống khi bảng mở.
+
+use std::any::Any;
+
+use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+use windypill_core::geometry::PillState;
+use windypill_core::glyphs::settings_svg;
+use windypill_core::panel::widgets::{Row, Tone};
+use windypill_core::panel::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
+use windypill_platform::{sysstatus, WorkerPanicked};
+use windypill_render::Island;
+
+use crate::log::log_line;
+
+/// Phần island mà `Panels` dùng (tách ra để test không cần cửa sổ thật).
+pub trait PanelView {
+    fn state(&self) -> PillState;
+    fn open_panel(&mut self, kind: PanelKind, rows: Vec<Row>);
+    fn set_panel_rows(&mut self, rows: Vec<Row>);
+    fn close_panel(&mut self, to: PillState);
+    fn set_keyboard_focus(&mut self, on: bool);
+    fn set_hold_open(&mut self, hold: bool);
+}
+
+impl PanelView for Island {
+    fn state(&self) -> PillState {
+        Island::state(self)
+    }
+    fn open_panel(&mut self, kind: PanelKind, rows: Vec<Row>) {
+        Island::open_panel(self, kind, rows)
+    }
+    fn set_panel_rows(&mut self, rows: Vec<Row>) {
+        Island::set_panel_rows(self, rows)
+    }
+    fn close_panel(&mut self, to: PillState) {
+        Island::close_panel(self, to)
+    }
+    fn set_keyboard_focus(&mut self, on: bool) {
+        Island::set_keyboard_focus(self, on)
+    }
+    fn set_hold_open(&mut self, hold: bool) {
+        Island::set_hold_open(self, hold)
+    }
+}
+
+/// Trang Settings của từng bảng (hàng "Cài đặt …").
+pub fn settings_uri(kind: PanelKind) -> &'static str {
+    match kind {
+        PanelKind::Volume => "ms-settings:sound",
+        PanelKind::Battery => "ms-settings:batterysaver",
+        PanelKind::Network => "ms-settings:network-wifi",
+        PanelKind::Bluetooth => "ms-settings:bluetooth",
+    }
+}
+
+/// Model tạm (Task 7) cho cả bốn loại, tới khi Task 8–14 thay bằng model thật: tiêu đề, "Đang làm", hàng Settings.
+struct PlaceholderModel {
+    kind: PanelKind,
+}
+
+const PLACEHOLDER_LINK: WidgetId = WidgetId(1);
+
+impl PanelModel for PlaceholderModel {
+    fn kind(&self) -> PanelKind {
+        self.kind
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let (title, settings) = match self.kind {
+            PanelKind::Volume => ("Âm lượng", "Cài đặt âm thanh"),
+            PanelKind::Battery => ("Pin", "Cài đặt pin"),
+            PanelKind::Network => ("Wi-Fi", "Cài đặt Wi-Fi"),
+            PanelKind::Bluetooth => ("Bluetooth", "Cài đặt Bluetooth"),
+        };
+        vec![
+            Row::Header { title: title.to_owned(), toggle: None },
+            Row::Status { text: "Đang làm".to_owned(), tone: Tone::Normal },
+            Row::Link { id: PLACEHOLDER_LINK, icon: settings_svg(), title: settings.to_owned() },
+        ]
+    }
+
+    fn input(&mut self, i: PanelInput) -> Vec<Action> {
+        match i {
+            // Như flyout của Windows: mở Settings thì bảng đóng.
+            PanelInput::Click(PLACEHOLDER_LINK) => vec![Action::OpenSettings(settings_uri(self.kind)), Action::Close],
+            _ => Vec::new(),
+        }
+    }
+
+    fn focused_input(&self) -> Option<WidgetId> {
+        None
+    }
+
+    fn holds_open(&self) -> bool {
+        false
+    }
+}
+
+fn new_model(kind: PanelKind) -> Box<dyn PanelModel> {
+    Box::new(PlaceholderModel { kind })
+}
+
+/// Trả RAM đã dùng cho bảng về hệ thống (trang nào cần lại sẽ được nạp lại khi dùng).
+pub fn trim_working_set() {
+    if let Err(e) = unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) } {
+        log_line(&format!("trim_working_set_failed {e}"));
+    }
+}
+
+pub struct Panels {
+    model: Option<Box<dyn PanelModel>>,
+    new_model: fn(PanelKind) -> Box<dyn PanelModel>,
+    open_uri: fn(&str),
+    /// Bảng vừa đóng: trả RAM khi hiệu ứng đóng chạy xong (vòng lặp chính hỏi `take_trim_pending`).
+    trim_pending: bool,
+}
+
+impl Panels {
+    pub fn new() -> Self {
+        Self { model: None, new_model, open_uri: sysstatus::open_settings, trim_pending: false }
+    }
+
+    pub fn open_kind(&self) -> Option<PanelKind> {
+        self.model.as_ref().map(|m| m.kind())
+    }
+
+    /// Bấm icon hệ thống: mở bảng `kind`; đang mở đúng bảng đó thì về mở rộng; đang mở bảng khác thì đổi.
+    pub fn toggle(&mut self, kind: PanelKind, view: &mut impl PanelView) {
+        if self.open_kind() == Some(kind) {
+            log_line(&format!("panel_toggle_close {kind:?}"));
+            self.close(view, PillState::Expanded);
+            return;
+        }
+        // Đổi bảng: model và tài nguyên của bảng cũ bỏ trước (island tự thôi nhận phím/giữ mở của bảng cũ).
+        self.model = None;
+        let model = (self.new_model)(kind);
+        log_line(&format!("panel_open {kind:?}"));
+        view.open_panel(kind, model.rows());
+        self.model = Some(model);
+        self.sync(view);
+    }
+
+    /// Thao tác trên widget của bảng đang mở.
+    pub fn input(&mut self, i: PanelInput, view: &mut impl PanelView) {
+        let Some(model) = self.model.as_mut() else { return };
+        if i == PanelInput::Key(EditKey::Escape) {
+            // Phím chỉ tới khi island đang nhận phím (Ruling R10): Esc đóng bảng như Alt+F4.
+            log_line("panel_escape_close");
+            self.close(view, PillState::Idle);
+            return;
+        }
+        let actions = model.input(i);
+        let mut close = false;
+        for a in actions {
+            match a {
+                Action::OpenSettings(uri) => {
+                    log_line(&format!("panel_open_settings {uri}"));
+                    (self.open_uri)(uri);
+                }
+                Action::Close => close = true,
+                // Debug của Action che mật khẩu/PIN.
+                other => log_line(&format!("panel_action_unhandled {other:?}")),
+            }
+        }
+        if close {
+            self.close(view, PillState::Idle);
+            return;
+        }
+        view.set_panel_rows(model.rows());
+        self.sync(view);
+    }
+
+    /// Kết quả việc nền (`run_in_background` / `post_to`) cho bảng đang mở.
+    pub fn posted(&mut self, tag: u32, payload: Box<dyn Any + Send>, _view: &mut impl PanelView) {
+        if payload.is::<WorkerPanicked>() {
+            log_line(&format!("panel_posted_worker_panicked tag={tag}"));
+            return;
+        }
+        match self.open_kind() {
+            None => log_line(&format!("panel_posted_dropped tag={tag} (no panel)")),
+            // Model tạm không chạy việc nền; Task 8–14 chuyển kết quả cho model thật theo `tag`.
+            Some(kind) => log_line(&format!("panel_posted_unhandled tag={tag} kind={kind:?}")),
+        }
+    }
+
+    /// Island tự đóng bảng (rời chuột, mất kích hoạt, Alt+F4, ẩn, toàn màn hình → vạch).
+    pub fn closed(&mut self, view: &impl PanelView) {
+        let Some(kind) = self.open_kind() else { return };
+        if view.state() == PillState::Panel(kind) {
+            // Báo đóng cũ (xếp hàng trước khi app mở lại đúng bảng này): bảng đang hiện vẫn là của model.
+            log_line(&format!("panel_closed_stale {kind:?}"));
+            return;
+        }
+        log_line(&format!("panel_closed_by_island {kind:?}"));
+        self.release();
+    }
+
+    /// Island thôi nhận phím. Nếu do Windows từ chối kích hoạt, island đã xoá mọi giữ mở (kể cả đang ghép đôi):
+    /// đặt lại theo model.
+    pub fn on_keyboard_focus(&mut self, on: bool, view: &mut impl PanelView) {
+        if on {
+            return;
+        }
+        let Some(model) = self.model.as_ref() else { return };
+        if view.state() == PillState::Panel(model.kind()) {
+            view.set_hold_open(model.holds_open());
+        }
+    }
+
+    pub fn take_trim_pending(&mut self) -> bool {
+        std::mem::take(&mut self.trim_pending)
+    }
+
+    fn close(&mut self, view: &mut impl PanelView, to: PillState) {
+        view.close_panel(to);
+        self.release();
+    }
+
+    /// Drop model và tài nguyên của bảng; trả RAM sau hiệu ứng đóng.
+    fn release(&mut self) {
+        if self.model.take().is_some() {
+            self.trim_pending = true;
+        }
+    }
+
+    fn sync(&self, view: &mut impl PanelView) {
+        let Some(model) = self.model.as_ref() else { return };
+        view.set_keyboard_focus(model.focused_input().is_some());
+        view.set_hold_open(model.holds_open());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+
+    #[derive(Debug, Clone, PartialEq)]
+    enum Call {
+        Open(PanelKind, usize),
+        Rows(usize),
+        Close(PillState),
+        Focus(bool),
+        Hold(bool),
+    }
+
+    struct FakeView {
+        state: PillState,
+        calls: Vec<Call>,
+    }
+
+    impl FakeView {
+        fn new() -> Self {
+            Self { state: PillState::Expanded, calls: Vec::new() }
+        }
+        fn take(&mut self) -> Vec<Call> {
+            std::mem::take(&mut self.calls)
+        }
+    }
+
+    impl PanelView for FakeView {
+        fn state(&self) -> PillState {
+            self.state
+        }
+        fn open_panel(&mut self, kind: PanelKind, rows: Vec<Row>) {
+            self.state = PillState::Panel(kind);
+            self.calls.push(Call::Open(kind, rows.len()));
+        }
+        fn set_panel_rows(&mut self, rows: Vec<Row>) {
+            self.calls.push(Call::Rows(rows.len()));
+        }
+        fn close_panel(&mut self, to: PillState) {
+            self.state = to;
+            self.calls.push(Call::Close(to));
+        }
+        fn set_keyboard_focus(&mut self, on: bool) {
+            self.calls.push(Call::Focus(on));
+        }
+        fn set_hold_open(&mut self, hold: bool) {
+            self.calls.push(Call::Hold(hold));
+        }
+    }
+
+    thread_local! {
+        static OPENED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    }
+
+    fn record_uri(uri: &str) {
+        OPENED.with(|o| o.borrow_mut().push(uri.to_owned()));
+    }
+
+    fn panels() -> Panels {
+        Panels { model: None, new_model, open_uri: record_uri, trim_pending: false }
+    }
+
+    /// Model giả: ô nhập (focus) và giữ mở bật/tắt bằng click.
+    struct HoldModel {
+        kind: PanelKind,
+        typing: bool,
+    }
+    impl PanelModel for HoldModel {
+        fn kind(&self) -> PanelKind {
+            self.kind
+        }
+        fn rows(&self) -> Vec<Row> {
+            vec![Row::Separator]
+        }
+        fn input(&mut self, i: PanelInput) -> Vec<Action> {
+            if i == PanelInput::Click(WidgetId(9)) {
+                self.typing = !self.typing;
+            }
+            vec![Action::WifiConnectNew { ssid: b"x".to_vec(), auth: auth(),password: Some("secret".into()) }]
+        }
+        fn focused_input(&self) -> Option<WidgetId> {
+            self.typing.then_some(WidgetId(9))
+        }
+        fn holds_open(&self) -> bool {
+            self.typing
+        }
+    }
+    fn auth() -> windypill_core::panel::WifiAuth {
+        windypill_core::panel::WifiAuth::Wpa2Psk
+    }
+    fn hold_model(kind: PanelKind) -> Box<dyn PanelModel> {
+        Box::new(HoldModel { kind, typing: false })
+    }
+
+    #[test]
+    fn toggle_opens_switches_and_closes_to_expanded() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        p.toggle(PanelKind::Volume, &mut v);
+        assert_eq!(v.take(), vec![Call::Open(PanelKind::Volume, 3), Call::Focus(false), Call::Hold(false)]);
+        p.toggle(PanelKind::Network, &mut v);
+        assert_eq!(v.take(), vec![Call::Open(PanelKind::Network, 3), Call::Focus(false), Call::Hold(false)]);
+        assert_eq!(p.open_kind(), Some(PanelKind::Network));
+        assert!(!p.take_trim_pending(), "switching panels is not a close");
+        p.toggle(PanelKind::Network, &mut v);
+        assert_eq!(v.take(), vec![Call::Close(PillState::Expanded)]);
+        assert_eq!(p.open_kind(), None);
+        assert!(p.take_trim_pending());
+        assert!(!p.take_trim_pending());
+    }
+
+    #[test]
+    fn settings_link_opens_uri_and_closes() {
+        OPENED.with(|o| o.borrow_mut().clear());
+        for kind in [PanelKind::Volume, PanelKind::Battery, PanelKind::Network, PanelKind::Bluetooth] {
+            let (mut p, mut v) = (panels(), FakeView::new());
+            p.toggle(kind, &mut v);
+            v.take();
+            p.input(PanelInput::Click(PLACEHOLDER_LINK), &mut v);
+            assert_eq!(v.take(), vec![Call::Close(PillState::Idle)]);
+            assert_eq!(p.open_kind(), None);
+        }
+        let opened = OPENED.with(|o| o.borrow().clone());
+        assert_eq!(
+            opened,
+            vec!["ms-settings:sound", "ms-settings:batterysaver", "ms-settings:network-wifi", "ms-settings:bluetooth"]
+        );
+    }
+
+    #[test]
+    fn other_input_refreshes_rows_and_syncs() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        p.toggle(PanelKind::Battery, &mut v);
+        v.take();
+        p.input(PanelInput::Click(WidgetId(99)), &mut v);
+        assert_eq!(v.take(), vec![Call::Rows(3), Call::Focus(false), Call::Hold(false)]);
+    }
+
+    #[test]
+    fn escape_closes_to_idle() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        p.toggle(PanelKind::Volume, &mut v);
+        v.take();
+        p.input(PanelInput::Key(EditKey::Escape), &mut v);
+        assert_eq!(v.take(), vec![Call::Close(PillState::Idle)]);
+        assert_eq!(p.open_kind(), None);
+        assert!(p.take_trim_pending());
+    }
+
+    #[test]
+    fn island_close_drops_model_unless_stale() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        p.toggle(PanelKind::Volume, &mut v);
+        // Báo đóng cũ tới sau khi bảng này đã mở lại: giữ model.
+        p.closed(&v);
+        assert_eq!(p.open_kind(), Some(PanelKind::Volume));
+        // Island đã đóng (rời chuột / toàn màn hình → vạch).
+        v.state = PillState::Line;
+        p.closed(&v);
+        assert_eq!(p.open_kind(), None);
+        assert!(p.take_trim_pending());
+        // Không có bảng: không làm gì.
+        p.closed(&v);
+        assert!(!p.take_trim_pending());
+    }
+
+    #[test]
+    fn input_without_panel_is_ignored() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        p.input(PanelInput::Click(PLACEHOLDER_LINK), &mut v);
+        p.posted(1, Box::new(5u8), &mut v);
+        assert!(v.take().is_empty());
+    }
+
+    #[test]
+    fn focus_and_hold_follow_model_and_refused_focus_reapplies_hold() {
+        let mut p = Panels { model: None, new_model: hold_model, open_uri: record_uri, trim_pending: false };
+        let mut v = FakeView::new();
+        p.toggle(PanelKind::Network, &mut v);
+        v.take();
+        p.input(PanelInput::Click(WidgetId(9)), &mut v);
+        assert_eq!(v.take(), vec![Call::Rows(1), Call::Focus(true), Call::Hold(true)]);
+        // Windows từ chối kích hoạt: island xoá hold_open và báo focus=false → đặt lại theo model.
+        p.on_keyboard_focus(false, &mut v);
+        assert_eq!(v.take(), vec![Call::Hold(true)]);
+        p.on_keyboard_focus(true, &mut v);
+        assert!(v.take().is_empty());
+        // Bảng không còn trên island (đã đóng, báo đóng chưa tới): không đụng island.
+        v.state = PillState::Idle;
+        p.on_keyboard_focus(false, &mut v);
+        assert!(v.take().is_empty());
+    }
+}

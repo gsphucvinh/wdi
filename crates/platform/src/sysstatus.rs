@@ -140,3 +140,9 @@ pub fn open_network_settings() {
 pub fn open_battery_settings() {
     shell_open(w!("ms-settings:batterysaver"), PCWSTR::null());
 }
+
+/// Mở một trang Settings (`ms-settings:…`) hay URI bất kỳ bằng `ShellExecuteW`.
+pub fn open_settings(uri: &str) {
+    let wide: Vec<u16> = uri.encode_utf16().chain(Some(0)).collect();
+    shell_open(PCWSTR(wide.as_ptr()), PCWSTR::null());
+}

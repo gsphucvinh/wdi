@@ -18,6 +18,10 @@ fn log_path() -> Option<PathBuf> {
 }
 
 pub fn log_line(msg: &str) {
+    // Test đơn vị của app không ghi vào spike.log thật.
+    if cfg!(test) {
+        return;
+    }
     let ms = START.get_or_init(Instant::now).elapsed().as_millis();
     if let Some(path) = log_path() {
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {

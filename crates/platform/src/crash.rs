@@ -73,7 +73,10 @@ pub fn install_crash_restore(original_autohide: bool, restored: Arc<AtomicBool>)
     let _ = STATE.set((original_autohide, restored));
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        restore_taskbar_now();
+        // Việc ở luồng phụ panic: `run_in_background` bắt lại, app vẫn chạy — không trả taskbar.
+        if !crate::worker::is_worker_thread() {
+            restore_taskbar_now();
+        }
         previous(info);
     }));
     unsafe {
