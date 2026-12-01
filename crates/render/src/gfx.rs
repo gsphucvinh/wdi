@@ -18,8 +18,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1CreateDevice, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1DeviceContext5, ID2D1RenderTarget, ID2D1Image, ID2D1SolidColorBrush,
     ID2D1SvgDocument, CLSID_D2D1Shadow, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
     D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
-    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
     D2D1_PROPERTY_TYPE_FLOAT, D2D1_PROPERTY_TYPE_VECTOR4, D2D1_ROUNDED_RECT, D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION,
     D2D1_SHADOW_PROP_COLOR, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
@@ -52,12 +52,13 @@ use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windows_numerics::{Matrix3x2, Vector2};
 use windypill_core::island_anim::{clock_alpha, pill_alpha};
 use windypill_core::geometry::{
-    clock_rect_for, date_rect, dip_to_px, panel_content_rect, pill_rect, shape_expanded, shape_panel, sys_icon_slot,
-    tray_icon_slot, Hit, Rect, RectF, Shape, PILL_EXPANDED_DIP, SHADOW_BLUR_DIP, SHADOW_OFFSET_DIP,
+    clock_rect_for, date_rect, dip_to_px, panel_content_rect, pill_rect, shape_expanded, shape_for_panel, sys_icon_slot,
+    Hit, Rect, RectF, Shape, PILL_EXPANDED_DIP, SHADOW_BLUR_DIP, SHADOW_OFFSET_DIP,
 };
 
 use crate::panel_draw::{icon_sources, push_layer, Painter};
 pub use crate::panel_draw::PanelFrame;
+use crate::thumbs::StripFrame;
 
 /// Một khung cần vẽ.
 pub struct Frame<'a> {
@@ -69,21 +70,20 @@ pub struct Frame<'a> {
     pub idle: Shape,
     /// Độ đậm hàng 1 mở rộng (ngày, icon hệ thống) 0..=1. Đồng hồ luôn hiện.
     pub row1_alpha: f32,
-    /// Độ đậm hàng icon khay 0..=1 (0 khi đang mở bảng).
-    pub tray_alpha: f32,
     pub clock: &'a str,
     pub date: &'a str,
-    /// Khoá của bitmap icon khay đã nạp bằng `Gfx::load_icon`, theo thứ tự hiển thị.
-    pub tray: &'a [u64],
-    /// Id icon khay của từng ô trong `tray` (cùng độ dài), để so với `hover`.
-    pub tray_ids: &'a [u64],
     /// Mã SVG (viewBox 0 0 24 24) của icon hệ thống, trái sang phải.
     pub sys: &'a [String],
     pub hover: Option<Hit>,
     /// Bảng đang mở: vẽ trong `panel_content_rect(shape)`, cắt theo `layout.viewport_height`, dịch `-scroll`.
+    /// Icon khay (lưới `Row::TrayGrid`) và chấm trang nằm trong `PanelFrame`; viên thuốc mở rộng không còn hàng khay.
     pub panel: Option<PanelFrame<'a>>,
     /// Nội dung bảng cũ đang mờ đi (đổi bảng), vẽ dưới `panel` trong cùng vùng.
     pub fading: Option<PanelFrame<'a>>,
+    /// Trang cũ đang trượt đi khi lật trang (chỉ các hàng vùng trang), vẽ giữa `fading` và `panel`.
+    pub flip_old: Option<PanelFrame<'a>>,
+    /// Dải thumbnail dưới dashboard (khung tối + chữ; ảnh do DWM vẽ đè).
+    pub strip: Option<&'a StripFrame>,
     /// Icon hệ thống của bảng đang mở: tô nền sáng như hover.
     pub active_sys: Option<usize>,
 }
@@ -94,6 +94,15 @@ const DATE_FONT_DIP: f32 = 12.0;
 const PANEL_FONT_DIP: f32 = 13.0;
 const PANEL_SMALL_FONT_DIP: f32 = 12.0;
 const PANEL_BIG_FONT_DIP: f32 = 28.0;
+/// Dashboard: tên app / dòng phụ của ô (11 DIP) và số đếm (10 DIP đậm vừa).
+const TINY_FONT_DIP: f32 = 11.0;
+const BADGE_FONT_DIP: f32 = 10.0;
+/// Chấm cam app đang nháy `#FF9F0A`; nền hàng đang chọn (nhấn 38%); nền ô điều khiển nhanh (trắng 8%);
+/// nền chú thích footer (đen 90%).
+const FLASH_ORANGE: (f32, f32, f32) = (1.0, 159.0 / 255.0, 10.0 / 255.0);
+const SELECTED_ALPHA: f32 = 0.38;
+const TILE_ALPHA: f32 = 0.08;
+const TIP_ALPHA: f32 = 0.90;
 /// Màu nhấn `#0A84FF`, đỏ lỗi `#FF453A`.
 const ACCENT: (f32, f32, f32) = (10.0 / 255.0, 132.0 / 255.0, 1.0);
 const ERROR_RED: (f32, f32, f32) = (1.0, 69.0 / 255.0, 58.0 / 255.0);
@@ -182,6 +191,12 @@ pub(crate) struct Brushes {
     /// Trắng 10%.
     pub(crate) field: ID2D1SolidColorBrush,
     pub(crate) sep: ID2D1SolidColorBrush,
+    /// Trắng 8% (nền ô điều khiển nhanh).
+    pub(crate) tile: ID2D1SolidColorBrush,
+    pub(crate) orange: ID2D1SolidColorBrush,
+    /// Màu nhấn 38% (hàng kết quả đang chọn).
+    pub(crate) accent_soft: ID2D1SolidColorBrush,
+    pub(crate) tip: ID2D1SolidColorBrush,
 }
 
 /// Bộ nhớ đệm theo nội dung chuỗi, giữ tối đa `max` mục; đầy thì bỏ mục lâu không dùng nhất.
@@ -222,10 +237,6 @@ fn color(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
 
 fn rf(r: RectF) -> D2D_RECT_F {
     D2D_RECT_F { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
-}
-
-fn ri(r: Rect) -> D2D_RECT_F {
-    D2D_RECT_F { left: r.left as f32, top: r.top as f32, right: r.right as f32, bottom: r.bottom as f32 }
 }
 
 fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
@@ -283,6 +294,11 @@ pub(crate) struct Fonts {
     pub(crate) small: IDWriteTextFormat,
     /// 28 DIP đậm vừa (giá trị lớn).
     pub(crate) big: IDWriteTextFormat,
+    /// 11 DIP căn giữa (tên app, dòng phụ ô, chú thích footer); `tiny_lead` căn trái (tiêu đề thumbnail).
+    pub(crate) tiny: IDWriteTextFormat,
+    pub(crate) tiny_lead: IDWriteTextFormat,
+    /// 10 DIP đậm vừa căn giữa (số đếm cửa sổ), không cắt chữ.
+    pub(crate) badge: IDWriteTextFormat,
 }
 
 pub struct Gfx {
@@ -413,6 +429,10 @@ impl Gfx {
                 pressed: make(color(1.0, 1.0, 1.0, PRESSED_ALPHA))?,
                 field: make(color(1.0, 1.0, 1.0, FIELD_ALPHA))?,
                 sep: make(color(1.0, 1.0, 1.0, SEPARATOR_ALPHA))?,
+                tile: make(color(1.0, 1.0, 1.0, TILE_ALPHA))?,
+                orange: make(color(FLASH_ORANGE.0, FLASH_ORANGE.1, FLASH_ORANGE.2, 1.0))?,
+                accent_soft: make(color(ACCENT.0, ACCENT.1, ACCENT.2, SELECTED_ALPHA))?,
+                tip: make(color(0.0, 0.0, 0.0, TIP_ALPHA))?,
             });
         }
         Ok(())
@@ -466,7 +486,10 @@ impl Gfx {
             let center = self.trimmed(self.text_format(PANEL_FONT_DIP * scale, normal, DWRITE_TEXT_ALIGNMENT_CENTER)?)?;
             let small = self.trimmed(self.text_format(PANEL_SMALL_FONT_DIP * scale, normal, lead)?)?;
             let big = self.text_format(PANEL_BIG_FONT_DIP * scale, semi, lead)?;
-            self.fonts = Some(Fonts { scale, clock, date, body, body_bold, center, small, big });
+            let tiny = self.trimmed(self.text_format(TINY_FONT_DIP * scale, normal, DWRITE_TEXT_ALIGNMENT_CENTER)?)?;
+            let tiny_lead = self.trimmed(self.text_format(TINY_FONT_DIP * scale, normal, lead)?)?;
+            let badge = self.text_format(BADGE_FONT_DIP * scale, semi, DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            self.fonts = Some(Fonts { scale, clock, date, body, body_bold, center, small, big, tiny, tiny_lead, badge });
         }
         Ok(self.fonts.as_ref().unwrap())
     }
@@ -619,7 +642,7 @@ impl Gfx {
         let sys_docs: Vec<Option<ID2D1SvgDocument>> = f.sys.iter().map(|s| self.svg(s)).collect();
         // Icon SVG của các hàng bảng (cả bảng đang mờ đi), nạp/lấy từ bộ đệm trước BeginDraw.
         let mut panel_docs: HashMap<&str, ID2D1SvgDocument> = HashMap::new();
-        for p in f.fading.iter().chain(f.panel.iter()) {
+        for p in f.fading.iter().chain(f.flip_old.iter()).chain(f.panel.iter()) {
             for src in icon_sources(p.rows) {
                 if !panel_docs.contains_key(src) {
                     if let Some(doc) = self.svg(src) {
@@ -653,7 +676,7 @@ impl Gfx {
                 let snap = f.shape == f.idle
                     || f.shape == shape_expanded()
                     || f.shape.lift == 1.0
-                    || f.panel.is_some_and(|p| f.shape == shape_panel(p.layout.viewport_height as f32 / f.scale));
+                    || f.panel.is_some_and(|p| f.shape == shape_for_panel(p.kind, p.layout.viewport_height as f32 / f.scale));
                 let (pill, radius) = pill_rect(f.shape, f.scale, snap);
                 // Shadow theo bề ngang: idle (cỡ hiện hành) → 0, rộng như mở rộng/bảng → đủ (như progress cũ).
                 let widen = (f.shape.w - f.idle.w) / (PILL_EXPANDED_DIP.0 - f.idle.w).max(1.0);
@@ -727,28 +750,7 @@ impl Gfx {
                     dc.PopLayer();
                 }
 
-                if f.tray_alpha > 0.003 {
-                    push_layer(dc, rf(pill), f.tray_alpha.min(1.0));
-                    for (i, key) in f.tray.iter().enumerate() {
-                        let slot = tray_icon_slot(i, f.scale);
-                        if f.tray_ids.get(i).is_some_and(|&id| f.hover == Some(Hit::TrayIcon(id))) {
-                            draw_hover(slot);
-                        }
-                        if let Some(bmp) = self.icons.get(key) {
-                            let size = bmp.GetPixelSize();
-                            // Đúng cỡ thì chép nguyên pixel; khác cỡ thì nội suy chất lượng cao.
-                            let mode = if size.width as i32 == slot.width() && size.height as i32 == slot.height() {
-                                D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR
-                            } else {
-                                D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC
-                            };
-                            dc.DrawBitmap(bmp, Some(&ri(slot)), 1.0, mode, None, None);
-                        }
-                    }
-                    dc.PopLayer();
-                }
-
-                if f.panel.is_some() || f.fading.is_some() {
+                if f.panel.is_some() || f.fading.is_some() || f.flip_old.is_some() {
                     // Nội dung bảng: gốc ở góc trên trái `panel_content_rect`, cắt theo khung nhìn của
                     // bố cục (cùng số với hit-test) và theo hình hiện tại (lúc viên thuốc còn đang giãn).
                     let content = panel_content_rect(f.shape, f.scale);
@@ -758,15 +760,30 @@ impl Gfx {
                         brushes,
                         fonts,
                         svgs: &panel_docs,
+                        icons: &self.icons,
                         scale: f.scale,
                     };
-                    for p in f.fading.iter().chain(f.panel.iter()) {
+                    for p in f.fading.iter().chain(f.flip_old.iter()).chain(f.panel.iter()) {
                         let clip = Rect {
                             bottom: content.bottom.min(content.top + p.layout.viewport_height),
                             ..content
                         };
                         painter.panel(p, clip, (content.left, content.top), &base);
                     }
+                    dc.SetTransform(&base);
+                }
+
+                if let Some(strip) = f.strip {
+                    let painter = Painter {
+                        dc,
+                        dwrite: &self.dwrite,
+                        brushes,
+                        fonts,
+                        svgs: &panel_docs,
+                        icons: &self.icons,
+                        scale: f.scale,
+                    };
+                    painter.strip(strip, &base);
                     dc.SetTransform(&base);
                 }
                 drawing.end()

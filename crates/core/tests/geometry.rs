@@ -184,10 +184,6 @@ fn check_panel_hits(scale: f32) {
     // Ô số bên phải thanh trượt không có hot.
     let row = layout.rows[0];
     assert_eq!(hit(content.left + row.right - 2, y), Hit::PanelBody, "scale {scale}");
-    // Hàng icon khay bị ẩn: ô khay đầu tiên không trúng icon khay. Từ R8 hàng bảng bắt đầu sát lề
-    // 10 DIP nên điểm này rơi vào nút tắt tiếng của thanh trượt (trước R8 là thân bảng).
-    let t = tray_icon_slot(0, scale);
-    assert_eq!(hit(t.left + 2, t.top + 2), Hit::Panel(MUTE), "scale {scale}");
 
     let (pill, _) = pill_rect(shape_panel(layout.viewport_height as f32 / scale), scale, true);
     assert_eq!(hit(2, 2), Hit::Transparent, "scale {scale}");

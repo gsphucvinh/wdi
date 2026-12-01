@@ -77,9 +77,7 @@ pub const DASHBOARD_WIDTH_DIP: f32 = 540.0;
 pub const DASHBOARD_MAX_HEIGHT_PCT: i32 = 60;
 /// Lề trong của viên thuốc mở rộng.
 pub const CONTENT_PAD_DIP: f32 = 18.0;
-/// Hàng icon khay cũ (trước 1b) dưới hàng 1: còn cho `tray_icon_px`; `tray_icon_slot` nằm ngoài viên thuốc
-/// mở rộng một hàng (render 1b bỏ hẳn). Cỡ icon danh nghĩa, khoảng cách giữa các icon.
-pub const TRAY_ROW_GAP_DIP: f32 = 10.0;
+/// Icon khay (lưới `Row::TrayGrid` của dashboard): cỡ danh nghĩa; khoảng giữa các icon (cũng là phần nới ra của ô icon hệ thống khi bấm).
 pub const TRAY_ICON_DIP: f32 = 20.0;
 pub const TRAY_ICON_GAP_DIP: f32 = 10.0;
 /// Icon hệ thống (âm lượng, mạng, pin) ở góc phải hàng 1.
@@ -336,23 +334,6 @@ pub fn tray_icon_px(scale: f32) -> i32 {
     const NATIVE: [i32; 7] = [16, 20, 24, 32, 40, 48, 64];
     let want = TRAY_ICON_DIP * scale;
     *NATIVE.iter().min_by(|a, b| (**a as f32 - want).abs().total_cmp(&(**b as f32 - want).abs())).unwrap()
-}
-
-/// Ô icon khay thứ `index` (hàng 2).
-pub fn tray_icon_slot(index: usize, scale: f32) -> Rect {
-    let size = tray_icon_px(scale);
-    let pitch = size + dip_to_px(TRAY_ICON_GAP_DIP, scale);
-    let pill = to_rect(pill_at(1.0, scale).0);
-    let left = pill.left + dip_to_px(CONTENT_PAD_DIP, scale) + index as i32 * pitch;
-    let top = row1(scale).1 as i32 + dip_to_px(TRAY_ROW_GAP_DIP, scale);
-    Rect { left, top, right: left + size, bottom: top + size }
-}
-
-/// Số icon khay vừa trong viên thuốc mở rộng.
-pub fn max_tray_icons(scale: f32) -> usize {
-    let pill = to_rect(pill_at(1.0, scale).0);
-    let limit = pill.right - dip_to_px(CONTENT_PAD_DIP, scale);
-    (0..).take_while(|&i| tray_icon_slot(i, scale).right <= limit).count()
 }
 
 /// Cỡ icon hệ thống (px), số chẵn để tâm rơi đúng pixel.

@@ -11,23 +11,25 @@ use std::mem::ManuallyDrop;
 
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::{
-    ID2D1DeviceContext, ID2D1DeviceContext5, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1SvgDocument,
+    ID2D1Bitmap1, ID2D1DeviceContext, ID2D1DeviceContext5, ID2D1RenderTarget, ID2D1SolidColorBrush, ID2D1SvgDocument,
     D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
-    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_LAYER_OPTIONS1_NONE,
+    D2D1_LAYER_PARAMETERS1, D2D1_ROUNDED_RECT,
 };
 use windows::Win32::Graphics::DirectWrite::{
     IDWriteFactory, IDWriteTextFormat, DWRITE_HIT_TEST_METRICS, DWRITE_MEASURING_MODE_NATURAL, DWRITE_TEXT_METRICS,
 };
 use windows_numerics::{Matrix3x2, Vector2};
-use windypill_core::geometry::{dip_to_px, Rect};
+use windypill_core::geometry::{dip_to_px, tray_icon_px, Rect};
 use windypill_core::panel::layout::{
-    action_rects, slider_thumb_x, slider_track, PanelLayout, BUTTON_DIP, BUTTON_INSET_DIP, INPUT_GAP_DIP, REVEAL_DIP,
-    SLIDER_ICON_DIP, SLIDER_LABEL_DIP,
+    action_rects, slider_thumb_x, slider_track, tray_grid_cell, PanelLayout, BUTTON_DIP, BUTTON_INSET_DIP, INPUT_GAP_DIP,
+    PAGE_DOTS_DIP, REVEAL_DIP, SLIDER_ICON_DIP, SLIDER_LABEL_DIP,
 };
-use windypill_core::panel::widgets::{Button, Row, Tone};
-use windypill_core::panel::WidgetId;
+use windypill_core::panel::widgets::{AppCell, Button, Row, Tile, Tone};
+use windypill_core::panel::{PanelKind, WidgetId};
 
 use crate::gfx::{Brushes, Fonts};
+use crate::thumbs::{CardKind, StripFrame};
 
 /// Nội dung một bảng cần vẽ trong khung này.
 #[derive(Clone, Copy)]
@@ -41,6 +43,55 @@ pub struct PanelFrame<'a> {
     pub alpha: f32,
     pub hover: Option<WidgetId>,
     pub pressed: Option<WidgetId>,
+    /// Loại bảng (hình viên thuốc `shape_for_panel` để vẽ nét đúng).
+    pub kind: PanelKind,
+    /// Khoá bitmap của các icon khay (theo thứ tự ô của `Row::TrayGrid`) và ô đang rê.
+    pub tray: &'a [u64],
+    pub tray_hover: Option<usize>,
+    /// Cột chấm trang: (trang hiện tại, tổng) và chấm đang rê (id chấm = chỉ số).
+    pub dots: Option<(usize, usize)>,
+    pub dot_hover: Option<usize>,
+    /// Hiệu ứng lật trang: dịch dọc (px) và độ đậm riêng của các hàng vùng trang (footer đứng yên).
+    pub page_dy: f32,
+    pub page_alpha: f32,
+    /// Vẽ cả footer (false cho khung cũ đang mờ đi khi lật trang: footer chỉ vẽ một lần).
+    pub footer: bool,
+}
+
+impl<'a> PanelFrame<'a> {
+    /// Khung mặc định: không dấu chấm, không lật, có footer.
+    pub fn new(kind: PanelKind, rows: &'a [Row], layout: &'a PanelLayout, scroll: i32, alpha: f32) -> Self {
+        PanelFrame {
+            rows,
+            layout,
+            scroll,
+            alpha,
+            hover: None,
+            pressed: None,
+            kind,
+            tray: &[],
+            tray_hover: None,
+            dots: None,
+            dot_hover: None,
+            page_dy: 0.0,
+            page_alpha: 1.0,
+            footer: true,
+        }
+    }
+}
+
+/// Icon kính lúp của ô tìm.
+pub(crate) const SEARCH_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg>"##;
+
+/// Dải chấm trang ở mép phải vùng trang: mỗi chấm một ô nhận chuột cao `DOT_PITCH_DIP`, xếp dọc giữa
+/// vùng `page` (px cửa sổ: khung nhìn của vùng trang, rộng bằng vùng nội dung). Vẽ và nhận chuột dùng chung.
+pub(crate) fn dot_slots(page: Rect, count: usize, scale: f32) -> Vec<Rect> {
+    let (w, pitch) = (dip_to_px(PAGE_DOTS_DIP, scale), dip_to_px(DOT_PITCH_DIP, scale));
+    let total = pitch * count as i32;
+    let top = page.top + (page.height() - total) / 2;
+    (0..count as i32)
+        .map(|i| Rect { left: page.right - w, top: top + i * pitch, right: page.right, bottom: top + (i + 1) * pitch })
+        .collect()
 }
 
 /// Nút mắt của ô nhập (hiện/che mật khẩu), cùng nét với icon hệ thống.
@@ -73,6 +124,25 @@ const DISABLED_ALPHA: f32 = 0.4;
 /// Hàng mẫu: khoảng giữa viên thuốc mẫu và vạch mẫu.
 const SAMPLE_GAP_DIP: f32 = 8.0;
 
+// --- Dashboard 1b ---
+/// Icon app trong ô dải app, vạch xanh dưới app active (12 × 3), chấm cam nháy (đường kính), số đếm (cao).
+const APP_ICON_DIP: f32 = 44.0;
+const ACTIVE_BAR_DIP: (f32, f32) = (12.0, 3.0);
+const FLASH_DOT_DIP: f32 = 6.0;
+const BADGE_DIP: f32 = 16.0;
+/// Ô điều khiển nhanh: icon, và các dòng chữ.
+const TILE_ICON_DIP: f32 = 22.0;
+/// Bo góc ô (hover/nền): 10 DIP, như `ROW_RADIUS_DIP`.
+const TILE_RADIUS_DIP: f32 = 10.0;
+/// Footer: icon trong nút 30 DIP.
+const FOOTER_ICON_DIP: f32 = 16.0;
+/// Hàng kết quả: icon app.
+const RESULT_ICON_DIP: f32 = 22.0;
+/// Chấm trang: bước giữa hai chấm (cũng là cao ô nhận chuột), chấm thường, chấm hiện tại (rộng, dài).
+pub(crate) const DOT_PITCH_DIP: f32 = 18.0;
+const DOT_DIP: f32 = 5.0;
+const DOT_CURRENT_DIP: (f32, f32) = (5.0, 14.0);
+
 /// Mọi icon SVG mà `rows` cần (để nạp trước BeginDraw).
 pub(crate) fn icon_sources(rows: &[Row]) -> Vec<&str> {
     let mut out = Vec::new();
@@ -82,6 +152,11 @@ pub(crate) fn icon_sources(rows: &[Row]) -> Vec<&str> {
                 out.push(s.as_str())
             }
             Row::Input { .. } => out.push(EYE_SVG),
+            Row::Search { .. } => out.push(SEARCH_SVG),
+            Row::TileGrid { tiles, .. } => out.extend(tiles.iter().map(|t| t.icon.as_str()).filter(|s| !s.is_empty())),
+            Row::Footer { left, right } => {
+                out.extend(left.iter().chain(right).map(|(_, svg, _)| svg.as_str()).filter(|s| !s.is_empty()))
+            }
             _ => {}
         }
     }
@@ -121,6 +196,8 @@ pub(crate) struct Painter<'p> {
     pub brushes: &'p Brushes,
     pub fonts: &'p Fonts,
     pub svgs: &'p HashMap<&'p str, ID2D1SvgDocument>,
+    /// Bitmap icon (khay và app) theo khoá `u64` trong cache icon của island.
+    pub icons: &'p HashMap<u64, ID2D1Bitmap1>,
     pub scale: f32,
 }
 
@@ -134,23 +211,46 @@ impl Painter<'_> {
     }
 
     /// Vẽ bảng `p` cắt theo `clip` (px cửa sổ, dưới transform `base`), gốc bố cục tại `origin` (px cửa sổ).
+    /// Các hàng của vùng trang cuộn / lật trang trong khung nhìn trừ footer; footer ghim sát đáy `clip`
+    /// (đáy hiện tại của viên thuốc, cả lúc đang đổi cao) và không cuộn.
     pub fn panel(&self, p: &PanelFrame, clip: Rect, origin: (i32, i32), base: &Matrix3x2) {
         if p.alpha <= 0.003 || clip.height() <= 0 || clip.width() <= 0 {
             return;
         }
+        let footer = p.layout.footer_range();
+        let page_bottom = (clip.bottom - footer.map_or(0, |(_, h)| h)).max(clip.top);
+        let page_clip = Rect { bottom: page_bottom, ..clip };
         unsafe {
             self.rt().SetTransform(base);
             push_layer(self.dc, ri(clip), p.alpha.min(1.0));
-            let t = matrix(1.0, 1.0, origin.0 as f32, (origin.1 - p.scroll) as f32) * *base;
-            self.rt().SetTransform(&t);
-            let visible = p.scroll..p.scroll + p.layout.viewport_height;
-            for (row, r) in p.rows.iter().zip(&p.layout.rows) {
-                if r.bottom <= visible.start || r.top >= visible.end {
-                    continue;
+            if p.page_alpha > 0.003 && page_clip.height() > 0 {
+                push_layer(self.dc, ri(page_clip), p.page_alpha.min(1.0));
+                let t = matrix(1.0, 1.0, origin.0 as f32, origin.1 as f32 - p.scroll as f32 + p.page_dy) * *base;
+                self.rt().SetTransform(&t);
+                let visible = p.scroll..p.scroll + page_clip.height();
+                for (row, r) in p.rows.iter().zip(&p.layout.rows) {
+                    if matches!(row, Row::Footer { .. }) || r.bottom <= visible.start || r.top >= visible.end {
+                        continue;
+                    }
+                    self.row(row, *r, p, &t);
                 }
-                self.row(row, *r, p, &t);
+                self.rt().SetTransform(base);
+                self.dc.PopLayer();
             }
-            self.rt().SetTransform(base);
+            if let (true, Some((top, _))) = (p.footer, footer) {
+                // Đỉnh footer (toạ độ nội dung) rơi đúng đáy vùng trang.
+                let t = matrix(1.0, 1.0, origin.0 as f32, (page_bottom - top) as f32) * *base;
+                self.rt().SetTransform(&t);
+                for (row, r) in p.rows.iter().zip(&p.layout.rows) {
+                    if matches!(row, Row::Footer { .. }) {
+                        self.row(row, *r, p, &t);
+                    }
+                }
+                self.rt().SetTransform(base);
+            }
+            if let Some((cur, n)) = p.dots {
+                self.dots(cur, n, p.dot_hover, page_clip);
+            }
             self.dc.PopLayer();
         }
     }
@@ -187,16 +287,40 @@ impl Painter<'_> {
                 }
             }
             Row::Sample { pill_dip, line } => self.sample(*pill_dip, *line, r),
-            // Hàng dashboard 1b: Task 8 vẽ.
-            Row::Search { .. }
-            | Row::AppStrip { .. }
-            | Row::TileGrid { .. }
-            | Row::Result { .. }
-            | Row::TrayGrid
-            | Row::Footer { .. } => {}
+            Row::Search { id: _, placeholder, display, cursor, focused } => {
+                self.search(placeholder, display, *cursor, *focused, r, t)
+            }
+            Row::AppStrip { apps, more } => {
+                for a in apps {
+                    if let Some(c) = p.layout.rect_of(a.id) {
+                        self.app_cell(a, c, p);
+                    }
+                }
+                if let Some((id, n)) = more {
+                    if let Some(c) = p.layout.rect_of(*id) {
+                        self.more_cell(*id, *n, c, p);
+                    }
+                }
+            }
+            Row::TileGrid { tiles, plus } => {
+                for tl in tiles {
+                    if let Some(c) = p.layout.rect_of(tl.id) {
+                        self.tile(tl, c, p, t);
+                    }
+                }
+                if let Some(id) = plus {
+                    if let Some(c) = p.layout.rect_of(*id) {
+                        self.plus_tile(*id, c, p);
+                    }
+                }
+            }
+            Row::Result { id, icon, title, secondary, selected } => {
+                self.result(*id, *icon, title, secondary, *selected, r, p)
+            }
+            Row::TrayGrid => self.tray_grid(r, p),
+            Row::Footer { left, right } => self.footer(left, right, r, p, t),
         }
     }
-
     // --- Nét cơ bản ---
 
     fn text(&self, s: &str, format: &IDWriteTextFormat, l: f32, t: f32, r: f32, b: f32, brush: &ID2D1SolidColorBrush) {
@@ -285,6 +409,278 @@ impl Painter<'_> {
         }
     }
 
+    // --- Dashboard 1b ---
+
+    /// Vẽ bitmap icon khoá `key` vào `dest`; false nếu cache chưa có. Đúng cỡ thì chép nguyên pixel.
+    fn bitmap(&self, key: u64, dest: D2D_RECT_F) -> bool {
+        let Some(bmp) = self.icons.get(&key) else { return false };
+        let size = unsafe { bmp.GetPixelSize() };
+        let exact = size.width as f32 == dest.right - dest.left && size.height as f32 == dest.bottom - dest.top;
+        let mode = if exact { D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR } else { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC };
+        unsafe { self.dc.DrawBitmap(bmp, Some(&dest), 1.0, mode, None, None) };
+        true
+    }
+
+    fn search(&self, placeholder: &str, display: &str, cursor: usize, focused: bool, r: Rect, t: &Matrix3x2) {
+        let b = self.brushes;
+        let inset = self.px(FIELD_INSET_DIP);
+        let right = (r.right - dip_to_px(PAGE_DOTS_DIP, self.scale)) as f32;
+        let (top, bottom) = (r.top as f32 + inset, r.bottom as f32 - inset);
+        let field = rect(r.left as f32, top, right, bottom);
+        let radius = self.px(ROW_RADIUS_DIP);
+        self.fill_round(field, radius, &b.field);
+        if focused {
+            let border = D2D1_ROUNDED_RECT {
+                rect: rect(field.left + 0.5, field.top + 0.5, field.right - 0.5, field.bottom - 0.5),
+                radiusX: radius - 0.5,
+                radiusY: radius - 0.5,
+            };
+            unsafe { self.rt().DrawRoundedRectangle(&border, &b.accent, 1.0, None) };
+        }
+        self.icon(SEARCH_SVG, r.left as f32 + self.px(ICON_CX_DIP), Self::mid(r), self.px(ICON_DIP), t);
+        let (l, rr) = (r.left as f32 + self.px(TEXT_X_DIP), right - self.px(PAD_DIP));
+        let caret_h = self.px(CARET_DIP);
+        let caret_t = top + ((bottom - top - caret_h) / 2.0).round();
+        let caret_w = self.scale.round().max(1.0);
+        if display.is_empty() {
+            let gap = if focused { caret_w + self.px(2.0) } else { 0.0 };
+            self.text(placeholder, &self.fonts.body, l + gap, top, rr, bottom, &b.dim);
+            if focused {
+                unsafe { self.rt().FillRectangle(&rect(l, caret_t, l + caret_w, caret_t + caret_h), &b.white) };
+            }
+        } else {
+            self.field_text(display, cursor, rect(l, top, rr, bottom), caret_t, caret_h, caret_w);
+        }
+    }
+
+    /// Ô app: icon 44 DIP, tên 11 DIP; gạch xanh 12 × 3 dưới app active, chấm cam 6 DIP góc trên trái khi nháy,
+    /// số đếm `#0A84FF` góc trên phải khi nhiều cửa sổ.
+    fn app_cell(&self, a: &AppCell, c: Rect, p: &PanelFrame) {
+        let b = self.brushes;
+        if let Some(hl) = self.highlight(p, a.id) {
+            self.fill_round(ri(c), self.px(TILE_RADIUS_DIP), hl);
+        }
+        let cx = (c.left + c.right) as f32 / 2.0;
+        let size = self.px(APP_ICON_DIP);
+        let ix = (cx - size / 2.0).round();
+        let iy = c.top as f32 + self.px(1.0);
+        let icon = rect(ix, iy, ix + size, iy + size);
+        if !self.bitmap(a.icon, icon) {
+            // Chưa có icon: ô mờ với chữ cái đầu của tên.
+            self.fill_round(icon, self.px(TILE_RADIUS_DIP), &b.tile);
+            let initial: String = a.name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
+            self.text(&initial, &self.fonts.center, icon.left, icon.top, icon.right, icon.bottom, &b.white);
+        }
+        if a.active {
+            let (w, h) = (self.px(ACTIVE_BAR_DIP.0), self.px(ACTIVE_BAR_DIP.1));
+            let (bx, by) = ((cx - w / 2.0).round(), icon.bottom + self.px(1.0));
+            self.fill_round(rect(bx, by, bx + w, by + h), h / 2.0, &b.accent);
+        }
+        if a.flashing {
+            let r = self.px(FLASH_DOT_DIP) / 2.0;
+            self.fill_circle(icon.left + self.px(4.0), icon.top + self.px(4.0), r, &b.orange);
+        }
+        if a.count > 1 {
+            let label = a.count.min(99).to_string();
+            let h = self.px(BADGE_DIP);
+            let w = (self.measure(&label, &self.fonts.badge).ceil() + self.px(8.0)).max(h);
+            let right = icon.right + self.px(6.0);
+            let area = rect(right - w, icon.top, right, icon.top + h);
+            self.fill_round(area, h / 2.0, &b.accent);
+            self.text(&label, &self.fonts.badge, area.left, area.top, area.right, area.bottom, &b.white);
+        }
+        let name_top = icon.bottom + self.px(5.0);
+        self.text(&a.name, &self.fonts.tiny, c.left as f32 + self.px(1.0), name_top, c.right as f32 - self.px(1.0), c.bottom as f32, &b.white);
+    }
+
+    /// Ô cuối `⋯ +N` của dải app.
+    fn more_cell(&self, id: WidgetId, n: usize, c: Rect, p: &PanelFrame) {
+        let b = self.brushes;
+        if let Some(hl) = self.highlight(p, id) {
+            self.fill_round(ri(c), self.px(TILE_RADIUS_DIP), hl);
+        }
+        let cx = (c.left + c.right) as f32 / 2.0;
+        let size = self.px(APP_ICON_DIP);
+        let ix = (cx - size / 2.0).round();
+        let iy = c.top as f32 + self.px(1.0);
+        let icon = rect(ix, iy, ix + size, iy + size);
+        self.fill_round(icon, self.px(TILE_RADIUS_DIP), &b.tile);
+        self.text("⋯", &self.fonts.center, icon.left, icon.top, icon.right, icon.bottom, &b.white);
+        let name_top = icon.bottom + self.px(5.0);
+        self.text(&format!("+{n}"), &self.fonts.tiny, c.left as f32, name_top, c.right as f32, c.bottom as f32, &b.dim);
+    }
+
+    /// Nền ô điều khiển nhanh: trắng 8%, hover 14% (nhấn đậm hơn), bo 10 DIP.
+    fn tile_bg(&self, id: WidgetId, c: Rect, p: &PanelFrame) {
+        let bg = self.highlight(p, id).unwrap_or(&self.brushes.tile);
+        self.fill_round(ri(c), self.px(TILE_RADIUS_DIP), bg);
+    }
+
+    fn tile(&self, tl: &Tile, c: Rect, p: &PanelFrame, t: &Matrix3x2) {
+        let b = self.brushes;
+        self.tile_bg(tl.id, c, p);
+        let cx = (c.left + c.right) as f32 / 2.0;
+        self.icon(&tl.icon, cx, c.top as f32 + self.px(20.0), self.px(TILE_ICON_DIP), t);
+        let (l, r) = (c.left as f32 + self.px(3.0), c.right as f32 - self.px(3.0));
+        self.text(&tl.title, &self.fonts.center, l, c.top as f32 + self.px(33.0), r, c.top as f32 + self.px(51.0), &b.white);
+        self.text(&tl.subtitle, &self.fonts.tiny, l, c.top as f32 + self.px(51.0), r, c.top as f32 + self.px(67.0), &b.dim);
+    }
+
+    /// Ô `+` cuối lưới: hai vạch trắng 62%.
+    fn plus_tile(&self, id: WidgetId, c: Rect, p: &PanelFrame) {
+        self.tile_bg(id, c, p);
+        let (cx, cy) = ((c.left + c.right) as f32 / 2.0, (c.top + c.bottom) as f32 / 2.0);
+        let (len, th) = (self.px(14.0), self.px(2.0).max(1.0));
+        let (hl, ht) = ((len / 2.0).round(), (th / 2.0).round());
+        unsafe {
+            self.rt().FillRectangle(&rect(cx - hl, cy - ht, cx - hl + len, cy - ht + th), &self.brushes.dim);
+            self.rt().FillRectangle(&rect(cx - ht, cy - hl, cx - ht + th, cy - hl + len), &self.brushes.dim);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn result(&self, id: WidgetId, icon: Option<u64>, title: &str, secondary: &str, selected: bool, r: Rect, p: &PanelFrame) {
+        let b = self.brushes;
+        let right = (r.right - dip_to_px(PAGE_DOTS_DIP, self.scale)) as f32;
+        let area = rect(r.left as f32, r.top as f32 + self.px(1.0), right, r.bottom as f32 - self.px(1.0));
+        let radius = self.px(ROW_RADIUS_DIP);
+        if selected {
+            self.fill_round(area, radius, &b.accent_soft);
+        } else if let Some(hl) = self.highlight(p, id) {
+            self.fill_round(area, radius, hl);
+        }
+        let cy = Self::mid(r);
+        if let Some(key) = icon {
+            let (cx, s) = (r.left as f32 + self.px(ICON_CX_DIP), self.px(RESULT_ICON_DIP));
+            let (x, y) = ((cx - s / 2.0).round(), (cy - s / 2.0).round());
+            self.bitmap(key, rect(x, y, x + s, y + s));
+        }
+        let text_left = r.left as f32 + self.px(TEXT_X_DIP);
+        let mut text_right = right - self.px(PAD_DIP);
+        if !secondary.is_empty() {
+            // Phụ đề sát phải, tối đa nửa chỗ còn lại (như hàng danh sách).
+            let room = (text_right - text_left).max(0.0);
+            let w = self.measure(secondary, &self.fonts.small).ceil().min(room / 2.0);
+            self.row_text(secondary, &self.fonts.small, r, text_right - w, text_right + 1.0, &b.dim);
+            text_right -= w + self.px(PAD_DIP);
+        }
+        self.row_text(title, &self.fonts.body, r, text_left, text_right, &b.white);
+    }
+
+    /// Lưới icon khay: bitmap theo khoá, căn giữa ô 36 DIP; ô đang rê sáng lên.
+    fn tray_grid(&self, r: Rect, p: &PanelFrame) {
+        let size = tray_icon_px(self.scale) as f32;
+        let radius = self.px(BUTTON_RADIUS_DIP);
+        for (i, key) in p.tray.iter().enumerate() {
+            let cell = tray_grid_cell(r, i, self.scale);
+            if cell.bottom > r.bottom {
+                break;
+            }
+            if p.tray_hover == Some(i) {
+                self.fill_round(ri(cell), radius, &self.brushes.hover);
+            }
+            let (cx, cy) = ((cell.left + cell.right) as f32 / 2.0, (cell.top + cell.bottom) as f32 / 2.0);
+            let (x, y) = ((cx - size / 2.0).round(), (cy - size / 2.0).round());
+            self.bitmap(*key, rect(x, y, x + size, y + size));
+        }
+    }
+
+    /// Footer chỉ icon (30 DIP); rê một nút thì hiện tên nhỏ phía trên nút.
+    fn footer(&self, left: &[(WidgetId, String, &'static str)], right: &[(WidgetId, String, &'static str)], r: Rect, p: &PanelFrame, t: &Matrix3x2) {
+        let mut tip = None;
+        for (id, svg, name) in left.iter().chain(right) {
+            let Some(c) = p.layout.rect_of(*id) else { continue };
+            if let Some(hl) = self.highlight(p, *id) {
+                let pad = self.px(3.0);
+                self.fill_round(rect(c.left as f32 + pad, c.top as f32 + pad, c.right as f32 - pad, c.bottom as f32 - pad), self.px(BUTTON_RADIUS_DIP), hl);
+                tip = Some((*name, c));
+            }
+            self.icon(svg, (c.left + c.right) as f32 / 2.0, Self::mid(c), self.px(FOOTER_ICON_DIP), t);
+        }
+        if let Some((name, c)) = tip {
+            let b = self.brushes;
+            let (w, h) = (self.measure(name, &self.fonts.tiny).ceil() + self.px(14.0), self.px(20.0));
+            let l = ((c.left + c.right) as f32 / 2.0 - w / 2.0).round().min(r.right as f32 - w).max(r.left as f32);
+            let bottom = c.top as f32 - self.px(4.0);
+            let area = rect(l, bottom - h, l + w, bottom);
+            self.fill_round(area, self.px(6.0), &b.tip);
+            self.text(name, &self.fonts.tiny, area.left, area.top, area.right, area.bottom, &b.white);
+        }
+    }
+
+    /// Cột chấm trang: chấm hiện tại dài `#0A84FF`, còn lại tròn nhỏ trắng 62%; chấm đang rê sáng nền.
+    fn dots(&self, current: usize, count: usize, hover: Option<usize>, page: Rect) {
+        let b = self.brushes;
+        for (i, slot) in dot_slots(page, count, self.scale).into_iter().enumerate() {
+            let (cx, cy) = ((slot.left + slot.right) as f32 / 2.0, (slot.top + slot.bottom) as f32 / 2.0);
+            if hover == Some(i) && i != current {
+                self.fill_circle(cx, cy, self.px(DOT_PITCH_DIP / 2.0 - 2.0), &b.hover);
+            }
+            if i == current {
+                let (w, h) = (self.px(DOT_CURRENT_DIP.0), self.px(DOT_CURRENT_DIP.1));
+                self.fill_round(rect(cx - w / 2.0, cy - h / 2.0, cx + w / 2.0, cy + h / 2.0), w / 2.0, &b.accent);
+            } else {
+                self.fill_circle(cx, cy, self.px(DOT_DIP) / 2.0, &b.dim);
+            }
+        }
+    }
+
+    /// Dải thumbnail dưới dashboard: khung tối bo góc mỗi ô, tiêu đề, `×` khi rê. Ảnh thumbnail do DWM vẽ đè
+    /// lên ô ảnh; ô thu nhỏ / không xem trước vẽ icon app + chữ.
+    pub fn strip(&self, s: &StripFrame, base: &Matrix3x2) {
+        let b = self.brushes;
+        let radius = self.px(TILE_RADIUS_DIP);
+        unsafe { self.rt().SetTransform(base) };
+        for c in &s.cards {
+            let card = ri(c.card);
+            self.fill_round(card, radius, &b.fill);
+            let edge = D2D1_ROUNDED_RECT {
+                rect: rect(card.left + 0.5, card.top + 0.5, card.right - 0.5, card.bottom - 0.5),
+                radiusX: radius - 0.5,
+                radiusY: radius - 0.5,
+            };
+            unsafe { self.rt().DrawRoundedRectangle(&edge, &b.hair, 1.0, None) };
+            if c.hover {
+                self.fill_round(card, radius, &b.tile);
+            }
+            if let Some(img) = c.image {
+                let ir = ri(img);
+                self.fill_round(ir, self.px(6.0), &b.tile);
+                let label = match c.kind {
+                    CardKind::Minimized => Some("Đã thu nhỏ"),
+                    CardKind::NoPreview => Some("Không xem trước được"),
+                    CardKind::Preview | CardKind::List => None,
+                };
+                if let Some(label) = label {
+                    let (cx, cy) = ((ir.left + ir.right) / 2.0, (ir.top + ir.bottom) / 2.0);
+                    let s32 = self.px(32.0);
+                    let (x, y) = ((cx - s32 / 2.0).round(), (cy - s32 / 2.0 - self.px(8.0)).round());
+                    if let Some(key) = s.icon {
+                        self.bitmap(key, rect(x, y, x + s32, y + s32));
+                    }
+                    self.text(label, &self.fonts.tiny, ir.left, y + s32 + self.px(2.0), ir.right, ir.bottom, &b.dim);
+                }
+            }
+            let title_right = if c.hover { c.title.right } else { c.close.right };
+            self.text(&c.text, &self.fonts.tiny_lead, c.title.left as f32, c.title.top as f32, title_right as f32, c.title.bottom as f32, &b.white);
+            if c.hover {
+                let (cx, cy) = ((c.close.left + c.close.right) as f32 / 2.0, (c.close.top + c.close.bottom) as f32 / 2.0);
+                self.fill_circle(cx, cy, c.close.width() as f32 / 2.0, if c.close_hover { &b.pressed } else { &b.hover });
+                self.text("×", &self.fonts.center, c.close.left as f32, c.close.top as f32, c.close.right as f32, c.close.bottom as f32, &b.white);
+            }
+        }
+        if let Some((row, n)) = s.overflow {
+            self.text(
+                &format!("+{n} cửa sổ khác"),
+                &self.fonts.tiny_lead,
+                (row.left + self.px(6.0) as i32) as f32,
+                row.top as f32,
+                row.right as f32,
+                row.bottom as f32,
+                &b.dim,
+            );
+        }
+    }
     // --- Từng loại hàng ---
 
     fn header(&self, title: &str, toggle: Option<(WidgetId, bool)>, r: Rect) {
@@ -589,5 +985,42 @@ mod tests {
             Row::Separator,
         ];
         assert_eq!(icon_sources(&rows), vec!["<svg a/>", EYE_SVG, "<svg b/>"]);
+    }
+
+    #[test]
+    fn icon_sources_collects_tile_and_footer_icons() {
+        let tile = |id: u32, icon: &str| Tile { id: WidgetId(id), icon: icon.into(), title: "Wi-Fi".into(), subtitle: "…".into() };
+        let rows = vec![
+            Row::Search { id: WidgetId(1), placeholder: "Tìm".into(), display: String::new(), cursor: 0, focused: true },
+            Row::AppStrip { apps: vec![], more: None },
+            Row::TileGrid { tiles: vec![tile(2, "<svg t1/>"), tile(3, ""), tile(4, "<svg t2/>")], plus: Some(WidgetId(9)) },
+            Row::Result { id: WidgetId(5), icon: Some(7), title: "Notepad".into(), secondary: "App".into(), selected: false },
+            Row::TrayGrid,
+            Row::Footer {
+                left: vec![(WidgetId(10), "<svg f1/>".into(), "Cài đặt"), (WidgetId(11), String::new(), "Rỗng")],
+                right: vec![(WidgetId(12), "<svg f2/>".into(), "Start")],
+            },
+        ];
+        // Theo thứ tự hàng; ô và nút footer không icon bị bỏ; Result / AppStrip / TrayGrid dùng bitmap, không SVG.
+        assert_eq!(icon_sources(&rows), vec![SEARCH_SVG, "<svg t1/>", "<svg t2/>", "<svg f1/>", "<svg f2/>"]);
+    }
+
+    #[test]
+    fn dot_slots_stack_centered_in_the_right_column() {
+        let page = Rect { left: 10, top: 100, right: 530, bottom: 300 };
+        for scale in [1.0f32, 1.25, 1.5] {
+            let slots = dot_slots(page, 2, scale);
+            assert_eq!(slots.len(), 2);
+            let w = dip_to_px(PAGE_DOTS_DIP, scale);
+            for s in &slots {
+                assert_eq!((s.right, s.width()), (page.right, w), "scale {scale}");
+                assert!(s.top >= page.top && s.bottom <= page.bottom);
+            }
+            assert_eq!(slots[0].bottom, slots[1].top, "contiguous");
+            // Căn giữa dọc (lệch tối đa 1 px do làm tròn).
+            let mid = (slots[0].top + slots[1].bottom) / 2;
+            assert!((mid - (page.top + page.bottom) / 2).abs() <= 1, "scale {scale}");
+        }
+        assert!(dot_slots(page, 0, 1.0).is_empty());
     }
 }

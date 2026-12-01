@@ -344,6 +344,11 @@ impl PanelLayout {
         }
     }
 
+    /// Đỉnh (toạ độ nội dung) và tổng cao của các hàng `Footer`; `None` khi không có footer.
+    pub fn footer_range(&self) -> Option<(i32, i32)> {
+        self.footer
+    }
+
     /// Độ cuộn "ảo" của footer: footer vẽ và nhận chuột như thể bảng cuộn tới đây (đỉnh footer − cao vùng trang),
     /// nên luôn nằm sát đáy khung nhìn dù trang cuộn tới đâu. 0 khi không có footer.
     pub fn footer_scroll(&self) -> i32 {
