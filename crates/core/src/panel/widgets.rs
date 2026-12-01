@@ -18,6 +18,30 @@ pub enum Tone {
     Error,
 }
 
+/// Ô app của dải icon dashboard (trang 1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppCell {
+    pub id: WidgetId,
+    /// Khoá icon app; render tra ảnh trong cache icon của island.
+    pub icon: u64,
+    pub name: String,
+    /// Số cửa sổ của app (hiện số đếm khi > 1).
+    pub count: usize,
+    /// App đang có cửa sổ foreground (gạch xanh dưới icon).
+    pub active: bool,
+    /// App đang nháy cần chú ý (chấm cam).
+    pub flashing: bool,
+}
+
+/// Ô điều khiển nhanh (trang 2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tile {
+    pub id: WidgetId,
+    pub icon: String,
+    pub title: String,
+    pub subtitle: String,
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Row {
     /// Tiêu đề bảng, có thể kèm nút gạt (id, đang bật).
@@ -49,6 +73,20 @@ pub enum Row {
     /// Mẫu xem trước kích thước: viên thuốc idle `pill_dip` (rộng, cao DIP) và vạch thu nhỏ `line`
     /// (dày px vật lý, rộng DIP), vẽ đúng cỡ thật, căn giữa.
     Sample { pill_dip: (f32, f32), line: (u32, f32) },
+    /// Ô tìm của dashboard (36 DIP): `display` là chữ đang gõ, `cursor` tính theo ký tự của `display`.
+    Search { id: WidgetId, placeholder: String, display: String, cursor: usize, focused: bool },
+    /// Dải icon app (ô 62 × 64 DIP, khe 8, tối đa 2 hàng): `apps` đã cắt sẵn theo `layout::app_capacity`;
+    /// `more` = ô cuối `⋯ +N` (id, N).
+    AppStrip { apps: Vec<AppCell>, more: Option<(WidgetId, usize)> },
+    /// Lưới ô điều khiển nhanh 5 cột (ô cao 72 DIP, khe 8); `plus` = ô `+` cuối.
+    TileGrid { tiles: Vec<Tile>, plus: Option<WidgetId> },
+    /// Một kết quả tìm (36 DIP); `icon` là khoá icon render tra.
+    Result { id: WidgetId, icon: Option<u64>, title: String, secondary: String, selected: bool },
+    /// Lưới icon khay: render vẽ icon khay hiện có, hit-test trả `Hit::TrayIcon(id)`; số ô do người gọi
+    /// truyền vào `layout::layout_panel_with`.
+    TrayGrid,
+    /// Footer chỉ icon (30 DIP): (id, SVG, tên hiện khi rê); `left` từ trái sang, `right` sát phải.
+    Footer { left: Vec<(WidgetId, String, &'static str)>, right: Vec<(WidgetId, String, &'static str)> },
 }
 
 /// `Input.display` có thể là mật khẩu đang hiện: không in ra.
@@ -99,6 +137,26 @@ impl fmt::Debug for Row {
             Self::Sample { pill_dip, line } => {
                 f.debug_struct("Sample").field("pill_dip", pill_dip).field("line", line).finish()
             }
+            Self::Search { id, placeholder, display, cursor, focused } => f
+                .debug_struct("Search")
+                .field("id", id)
+                .field("placeholder", placeholder)
+                .field("display", display)
+                .field("cursor", cursor)
+                .field("focused", focused)
+                .finish(),
+            Self::AppStrip { apps, more } => f.debug_struct("AppStrip").field("apps", apps).field("more", more).finish(),
+            Self::TileGrid { tiles, plus } => f.debug_struct("TileGrid").field("tiles", tiles).field("plus", plus).finish(),
+            Self::Result { id, icon, title, secondary, selected } => f
+                .debug_struct("Result")
+                .field("id", id)
+                .field("icon", icon)
+                .field("title", title)
+                .field("secondary", secondary)
+                .field("selected", selected)
+                .finish(),
+            Self::TrayGrid => f.write_str("TrayGrid"),
+            Self::Footer { left, right } => f.debug_struct("Footer").field("left", left).field("right", right).finish(),
         }
     }
 }

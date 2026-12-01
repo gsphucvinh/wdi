@@ -1183,7 +1183,7 @@ impl Inner {
             Hit::Panel(id) if button == MouseButton::Left => self.outbox.push_back(Out::Input(PanelInput::Click(id))),
             Hit::Panel(_) => {}
             // Thân viên thuốc (không phải icon hay widget): menu của island.
-            Hit::Pill | Hit::PanelBody if button == MouseButton::Right => {
+            Hit::Pill | Hit::PanelHead | Hit::PanelBody if button == MouseButton::Right => {
                 self.outbox.push_back(Out::ContextMenu(self.window.left + x, self.window.top + y));
             }
             _ => {

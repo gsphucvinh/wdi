@@ -7,6 +7,7 @@ pub mod customize;
 pub mod layout;
 pub mod notice;
 pub mod text_field;
+pub mod thumbs;
 pub mod volume;
 pub mod widgets;
 pub mod wifi;
@@ -25,6 +26,8 @@ pub enum PanelKind {
     Bluetooth,
     /// Bảng Tuỳ chỉnh nhanh (mở từ menu chuột phải).
     Customize,
+    /// Dashboard nhiều trang (1b): rộng `geometry::DASHBOARD_WIDTH_DIP`, mở bằng bấm viên thuốc hoặc Alt+Space.
+    Dashboard,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
