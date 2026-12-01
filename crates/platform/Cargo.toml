@@ -8,6 +8,8 @@ publish.workspace = true
 windypill-core.workspace = true
 windows.workspace = true
 windows-core.workspace = true
+windows-future.workspace = true
+windows-collections.workspace = true
 
 # Chỉ cho examples/bt_spike.rs (spike Task 12); Task 14 chuyển những gì cần lên [workspace.dependencies].
 [dev-dependencies.windows]

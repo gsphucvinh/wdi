@@ -28,8 +28,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windypill_core::appearance::Appearance;
 use windypill_core::context_menu::{MenuCmd, MenuState};
 use windypill_core::geometry::{tray_icon_px, Hit, PillState, Rect};
-use windypill_core::glyphs::{battery_svg, network_svg, volume_svg, Net};
+use windypill_core::glyphs::{battery_svg, bluetooth_svg, network_svg, volume_svg, BtGlyph, Net};
 use windypill_core::panel::battery::{self, PowerSnapshot};
+use windypill_core::panel::bluetooth::{self as bt, PairOutcome};
+use windypill_platform::radios::{radio_state, RadioKind};
+use windypill_platform::{bluetooth as btsys, WorkerPanicked};
 use windypill_core::panel::customize::CustomizeModel;
 use windypill_core::panel::volume::{self, wheel_level};
 use windypill_core::panel::wifi::{self, signal_bars};
@@ -132,8 +135,7 @@ fn log_work_area(when: &str) {
 /// Icon hệ thống đang hiện, theo thứ tự trái sang phải.
 #[derive(Clone, Copy, Debug)]
 enum SysItem {
-    /// Chưa hiện tới khi có cách dò adapter (Task 14).
-    #[allow(dead_code)]
+    /// Chỉ khi có adapter (dò một lần lúc khởi động) và đã đọc được trạng thái lần đầu.
     Bluetooth,
     Network,
     Volume,
@@ -191,6 +193,24 @@ struct App {
     tray_menu_watch: Option<TrayMenuWatch>,
     /// Bảng hệ thống đang mở (model + tài nguyên).
     panels: Panels,
+    /// Có adapter Bluetooth (luồng phụ dò lúc khởi động).
+    bt_present: bool,
+    /// Trạng thái icon Bluetooth đọc gần nhất: (radio, có thiết bị đang nối). `None` = chưa đọc (icon chưa hiện).
+    bt_state: Option<(Option<bool>, bool)>,
+    /// Đang có một lượt đọc trạng thái Bluetooth ở luồng phụ.
+    bt_reading: bool,
+}
+
+/// Tag của việc nền thuộc app (không gắn thế hệ bảng; bảng chỉ dùng 0x08xx–0x0Dxx).
+const TAG_BT_PRESENT: u32 = 0x0E01;
+const TAG_BT_STATE: u32 = 0x0E02;
+
+fn bt_glyph((radio, connected): (Option<bool>, bool)) -> BtGlyph {
+    match radio {
+        Some(true) if connected => BtGlyph::Connected,
+        Some(true) => BtGlyph::On,
+        _ => BtGlyph::Off,
+    }
 }
 
 impl App {
@@ -246,8 +266,15 @@ impl App {
 
     /// Đọc trạng thái mạng, âm lượng, pin và vẽ lại icon hệ thống.
     fn refresh_system(&mut self) {
-        let mut items = vec![SysItem::Network];
-        let mut svgs = vec![network_svg(sysstatus::network())];
+        let mut items = Vec::with_capacity(4);
+        let mut svgs = Vec::with_capacity(4);
+        // Bluetooth đứng đầu; trạng thái là lần đọc gần nhất ở luồng phụ (`read_bt_state` cập nhật khi về).
+        if let Some(s) = self.bt_state.filter(|_| self.bt_present) {
+            items.push(SysItem::Bluetooth);
+            svgs.push(bluetooth_svg(bt_glyph(s)));
+        }
+        items.push(SysItem::Network);
+        svgs.push(network_svg(sysstatus::network()));
         self.volume = audio::master();
         if let Some((level, muted)) = self.volume {
             items.push(SysItem::Volume);
@@ -261,6 +288,36 @@ impl App {
         self.sys_items = items;
         self.sys_svgs = svgs.clone();
         self.island.set_system_icons(svgs);
+    }
+
+    /// Đọc radio Bluetooth + có thiết bị đang nối ở luồng phụ (WinRT chặn); kết quả về `TAG_BT_STATE`.
+    /// Không có adapter hoặc đang đọc thì thôi.
+    fn read_bt_state(&mut self) {
+        if !self.bt_present || self.bt_reading {
+            return;
+        }
+        self.bt_reading = true;
+        run_in_background(self.island.hwnd().0 as isize, TAG_BT_STATE, || {
+            let radio = radio_state(RadioKind::Bluetooth);
+            let connected = radio == Some(true) && btsys::paired_devices().iter().any(|d| d.connected);
+            (radio, connected)
+        });
+    }
+
+    /// Trạng thái Bluetooth mới: vẽ lại icon; lần đầu (icon chưa có) thì dựng lại hàng icon để nó hiện.
+    fn set_bt_state(&mut self, s: (Option<bool>, bool)) {
+        let first = self.bt_state.is_none();
+        self.bt_state = Some(s);
+        if first {
+            log_line(&format!("bt_icon_shown glyph={:?}", bt_glyph(s)));
+            self.refresh_system();
+            return;
+        }
+        let Some(i) = self.sys_items.iter().position(|s| matches!(s, SysItem::Bluetooth)) else { return };
+        if let Some(svg) = self.sys_svgs.get_mut(i) {
+            *svg = bluetooth_svg(bt_glyph(s));
+            self.island.set_system_icons(self.sys_svgs.clone());
+        }
     }
 
     /// Vẽ lại icon âm lượng theo mức mới (island bỏ qua nếu hình không đổi).
@@ -537,6 +594,7 @@ impl App {
                 let t = std::time::Instant::now();
                 self.refresh_system();
                 log_line(&format!("expand system_read_ms={}", t.elapsed().as_millis()));
+                self.read_bt_state();
             }
             Ev::Hit(..) => {}
             Ev::TaskbarCreated => {
@@ -597,7 +655,24 @@ impl App {
                 self.panels.on_keyboard_focus(on, &mut self.island);
             }
             Ev::Panel(i) => self.panels.input(i, &mut self.island),
+            Ev::Posted(TAG_BT_PRESENT, payload) => {
+                self.bt_present = payload.downcast_ref::<bool>().copied().unwrap_or(false);
+                log_line(&format!("bt_adapter_present={}", self.bt_present));
+                self.read_bt_state();
+            }
+            Ev::Posted(TAG_BT_STATE, payload) => {
+                self.bt_reading = false;
+                match payload.downcast::<(Option<bool>, bool)>() {
+                    Ok(s) => self.set_bt_state(*s),
+                    Err(p) => log_line(&format!("bt_state_failed panicked={}", p.is::<WorkerPanicked>())),
+                }
+            }
             Ev::Posted(tag, payload) => {
+                // Bảng Bluetooth đổi radio / ghép đôi xong: icon đọc lại (luồng phụ).
+                let bt_changed = self.panels.is_current(tag)
+                    && self.panels.open_kind() == Some(PanelKind::Bluetooth)
+                    && (tag & 0xFFFF == bt::TAG_RADIO
+                        || payload.downcast_ref::<(String, PairOutcome)>().is_some_and(|r| r.1 == PairOutcome::Paired));
                 // Phím âm lượng (callback theo dõi): icon theo luôn.
                 // Chỉ kết quả của bảng đang mở (mức của loa cũ xếp trước Reload thì bỏ).
                 if tag & 0xFFFF == volume::TAG_MASTER && self.panels.is_current(tag) {
@@ -622,6 +697,9 @@ impl App {
                 self.panels.posted(tag, payload, &mut self.island);
                 if wifi_link {
                     self.refresh_network_icon();
+                }
+                if bt_changed {
+                    self.read_bt_state();
                 }
                 // Loa mặc định đổi / cắm rút: icon theo loa mới.
                 if reload {
@@ -839,9 +917,11 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)) };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false };
     app.refresh_tray();
     app.refresh_system();
+    // Icon Bluetooth hiện khi luồng phụ báo có adapter và đọc xong trạng thái (WinRT chặn, không làm chậm khởi động).
+    run_in_background(hwnd.0 as isize, TAG_BT_PRESENT, btsys::adapter_present);
     app.update_clock();
     log_line(&format!("ready_ms={}", ms_since_process_creation()));
     unsafe { SetTimer(Some(hwnd), REBROADCAST_TIMER, REBROADCAST_AFTER_MS, None) };

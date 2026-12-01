@@ -261,6 +261,59 @@ fn no_adapter_status() {
     assert_eq!(click(&mut m, ADD), vec![]);
 }
 
+fn pairing_kb() -> (BluetoothModel, WidgetId) {
+    let mut m = ready(true);
+    click(&mut m, ADD);
+    m.found(dev("bt#kb", "MX Keys", BtKind::Input, false));
+    let (kb, ..) = item(&m.rows(), "MX Keys");
+    assert_eq!(click(&mut m, kb), vec![Action::BtPair("bt#kb".into())]);
+    (m, kb)
+}
+
+#[test]
+fn pair_worker_failure_ends_pairing() {
+    let (mut m, _) = pairing_kb();
+    m.prompt("bt#kb", PairPrompt::ProvidePin);
+    m.input(PanelInput::Char('1'));
+    assert_eq!(m.worker_failed(TAG_PAIR_RESULT), vec![]);
+    assert!(!m.holds_open_without_focus(), "hold ends");
+    assert_eq!(m.focused_input(), None, "PIN field gone");
+    assert!(status_texts(&m.rows()).iter().any(|t| t.contains("MX Keys")), "error status");
+    // PIN đã xoá: ghép lại rồi hỏi PIN, ô nhập rỗng (nút gửi tắt).
+    let (kb, ..) = item(&m.rows(), "MX Keys");
+    click(&mut m, kb);
+    m.prompt("bt#kb", PairPrompt::ProvidePin);
+    let rows = m.rows();
+    assert!(rows.iter().any(|r| matches!(r, Row::Input { display, submit, .. } if display.is_empty() && !submit.enabled)));
+}
+
+#[test]
+fn radio_off_keeps_busy_until_op_done() {
+    let mut m = ready(true);
+    let b = trailing(&m, "Galaxy Buds");
+    assert_eq!(click(&mut m, b.id), vec![Action::BtConnect("bt#buds".into())]);
+    m.posted(TAG_RADIO, Box::new(Some(false)));
+    m.posted(TAG_RADIO, Box::new(Some(true)));
+    // Việc nối vẫn chạy: không cho thao tác khác.
+    assert_eq!(click(&mut m, b.id), vec![]);
+    assert!(!trailing(&m, "Galaxy Buds").enabled);
+    // Bấm tắt radio cũng không gỡ bận.
+    assert_eq!(click(&mut m, RADIO), vec![Action::BtSetRadio(false)]);
+    assert_eq!(click(&mut m, RADIO), vec![Action::BtSetRadio(true)]);
+    assert_eq!(click(&mut m, b.id), vec![]);
+    m.op_done("bt#buds", false);
+    assert_eq!(click(&mut m, b.id), vec![Action::BtConnect("bt#buds".into())]);
+}
+
+#[test]
+fn radio_lost_while_pairing_cancels_and_stops() {
+    let (mut m, _) = pairing_kb();
+    let out = m.posted(TAG_RADIO, Box::new(None::<bool>));
+    assert_eq!(out, vec![Action::BtPairRespond { accept: false, pin: None }, Action::BtStopDiscovery]);
+    assert!(!m.holds_open());
+    assert!(!m.holds_open_without_focus());
+}
+
 #[test]
 fn loading_then_empty() {
     let m = BluetoothModel::new(true);

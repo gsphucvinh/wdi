@@ -13,6 +13,9 @@ windypill-platform = { path = "crates/platform" }
 windypill-render = { path = "crates/render" }
 # Macro interface/implement của windows (COM tự định nghĩa: IPolicyConfig, callback Core Audio) gọi ::windows_core.
 windows-core = "0.62.2"
+# IAsyncOperation (Completed handler, Cancel) và IIterable<HSTRING> của WinRT; cùng phiên bản `windows` 0.62.2 dùng.
+windows-future = "0.3.2"
+windows-collections = "0.3.2"
 
 [workspace.dependencies.windows]
 version = "0.62.2"
@@ -29,7 +32,7 @@ features = [
   "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_NetworkManagement_WiFi",
   "Win32_Networking_WinSock", "Win32_System_Power", "Win32_System_Registry",
   "Foundation_Numerics",
-  "Devices_Radios", "Foundation", "Foundation_Collections",
+  "Devices_Radios", "Devices_Bluetooth", "Devices_Enumeration", "Foundation", "Foundation_Collections",
 ]
 
 [profile.release]

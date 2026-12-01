@@ -173,7 +173,7 @@ impl BluetoothModel {
         if on == Some(true) {
             return Vec::new();
         }
-        self.busy = None;
+        // `busy` giữ tới `op_done`: việc nối/ngắt ở luồng phụ vẫn đang chạy.
         self.leave_add()
     }
 
@@ -480,9 +480,6 @@ impl PanelModel for BluetoothModel {
             RADIO => match self.radio {
                 Some(Some(on)) if self.screen == Screen::List => {
                     self.radio = Some(Some(!on));
-                    if on {
-                        self.busy = None;
-                    }
                     vec![Action::BtSetRadio(!on)]
                 }
                 _ => Vec::new(),
@@ -570,12 +567,24 @@ impl PanelModel for BluetoothModel {
         }
     }
 
-    /// Việc nối/ngắt panic: coi như thất bại để gỡ trạng thái bận.
+    /// Việc nối/ngắt panic: coi như thất bại để gỡ trạng thái bận. Việc ghép đôi hỏng (`TAG_PAIR_RESULT`): hết
+    /// ghép đôi (hết giữ bảng), báo lỗi, xoá PIN; vẫn ở màn thêm thiết bị để thử lại.
     fn worker_failed(&mut self, tag: u32) -> Vec<Action> {
-        if tag == TAG_OP {
-            if let Some(id) = self.busy.as_ref().map(|b| b.id.clone()) {
-                self.op_done(&id, false);
+        match tag {
+            TAG_OP => {
+                if let Some(id) = self.busy.as_ref().map(|b| b.id.clone()) {
+                    self.op_done(&id, false);
+                }
             }
+            TAG_PAIR_RESULT => {
+                if let Some(p) = self.pairing.take() {
+                    self.pin.clear();
+                    self.reveal = false;
+                    crate::log::line("bt_pair_worker_failed");
+                    self.pair_error = Some(format!("Không ghép đôi được {}", p.name));
+                }
+            }
+            _ => {}
         }
         Vec::new()
     }

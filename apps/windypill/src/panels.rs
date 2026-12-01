@@ -9,9 +9,11 @@ use windypill_core::geometry::PillState;
 use windypill_core::glyphs::settings_svg;
 use windypill_core::panel::widgets::{Row, Tone};
 use windypill_core::panel::battery::{self, BatteryModel};
+use windypill_core::panel::bluetooth::{self as bt, BluetoothModel, PairOutcome};
 use windypill_core::panel::volume::{self, VolumeModel};
 use windypill_core::panel::wifi::{self, classify_reason, merge_networks, ConnectOutcome, WifiModel, WifiUpdate};
 use windypill_core::panel::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
+use windypill_platform::bluetooth::{self as btsys, Discovery, DiscoveryEvent, Pairing};
 use windypill_platform::radios::{self, RadioKind};
 use windypill_platform::wlan::{WlanEvent, WlanSession};
 use windypill_platform::{audio, post_to, power, run_in_background, sysstatus, WorkerPanicked};
@@ -75,6 +77,7 @@ impl SysPanel {
     }
 
     /// Trang Settings của bảng (hàng "Cài đặt …").
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn settings_uri(self) -> &'static str {
         match self {
             SysPanel::Volume => "ms-settings:sound",
@@ -85,6 +88,7 @@ impl SysPanel {
     }
 
     /// Tiêu đề bảng và chữ của hàng Settings.
+    #[cfg_attr(not(test), allow(dead_code))]
     fn titles(self) -> (&'static str, &'static str) {
         match self {
             SysPanel::Volume => ("Âm lượng", "Cài đặt âm thanh"),
@@ -95,11 +99,14 @@ impl SysPanel {
     }
 }
 
-/// Model tạm (Task 7) cho cả bốn loại, tới khi Task 8–14 thay bằng model thật: tiêu đề, "Đang làm", hàng Settings.
+/// Model tạm (Task 7): tiêu đề, "Đang làm", hàng Settings. Cả bốn bảng đã có model thật (Task 8–14); chỉ test
+/// còn dùng nó làm bảng giả.
+#[cfg_attr(not(test), allow(dead_code))]
 struct PlaceholderModel {
     panel: SysPanel,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 const PLACEHOLDER_LINK: WidgetId = WidgetId(1);
 
 impl PanelModel for PlaceholderModel {
@@ -176,6 +183,7 @@ pub struct VolumeKeep {
     pub devices: Option<audio::DeviceWatch>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn placeholder(panel: SysPanel) -> Opened {
     Opened::model(Box::new(PlaceholderModel { panel }))
 }
@@ -275,13 +283,45 @@ fn wipe(s: &mut String) {
     std::hint::black_box(s);
 }
 
+/// Tag (gốc) của `BtStarted` khi luồng phụ dựng xong `Discovery` / `Pairing` (ngoài dải 0x0D01–0x0D07 của model).
+pub const TAG_BT_DISCOVERY: u32 = 0x0D10;
+pub const TAG_BT_PAIRING: u32 = 0x0D11;
+
+/// Đối tượng Bluetooth dựng ở luồng phụ (MTA; lời gọi WinRT chặn), đưa về để giữ trong `BtKeep`.
+pub enum BtStarted {
+    Discovery(std::result::Result<Discovery, u32>),
+    Pairing(String, std::result::Result<Pairing, u32>),
+}
+
+/// Tài nguyên của bảng Bluetooth đang mở: phiên tìm thiết bị và lượt ghép đôi đang dở. Drop (mọi đường đóng bảng):
+/// `Discovery` dừng tìm, `Pairing` từ chối lời hỏi đang chờ và huỷ lượt ghép.
+pub struct BtKeep {
+    hwnd: isize,
+    /// Model đang ở màn thêm thiết bị (chờ `Discovery` từ luồng phụ).
+    want_discovery: bool,
+    discovery: Option<Discovery>,
+    /// Thiết bị đang ghép đôi theo model (chờ `Pairing` từ luồng phụ).
+    pair_id: Option<String>,
+    pairing: Option<Pairing>,
+}
+
+/// Bảng Bluetooth: model `new(false)` (Ruling Task 12: "Nối"/"Ngắt" mở Settings); radio và danh sách đã ghép đôi
+/// đọc ở luồng phụ (WinRT chặn), bảng hiện "Đang đọc Bluetooth…" tới khi kết quả về.
+fn open_bluetooth(hwnd: isize, gen: u32) -> Opened {
+    run_in_background(hwnd, stamp(bt::TAG_RADIO, gen), || radios::radio_state(RadioKind::Bluetooth));
+    run_in_background(hwnd, stamp(bt::TAG_PAIRED, gen), btsys::paired_devices);
+    log_line(&format!("bluetooth_open gen={gen}"));
+    let keep = BtKeep { hwnd, want_discovery: false, discovery: None, pair_id: None, pairing: None };
+    Opened { model: Box::new(BluetoothModel::new(false)), keep: Some(Box::new(keep)) }
+}
+
 /// Dựng bảng thật cho app (cửa sổ island `hwnd` nhận kết quả theo dõi).
 pub fn system_opener(hwnd: isize) -> OpenFn {
     Box::new(move |panel, gen| match panel {
         SysPanel::Volume => open_volume(hwnd, gen),
         SysPanel::Battery => open_battery(hwnd, gen),
         SysPanel::Network => open_wifi(hwnd, gen),
-        _ => placeholder(panel),
+        SysPanel::Bluetooth => open_bluetooth(hwnd, gen),
     })
 }
 
@@ -334,6 +374,10 @@ impl Panels {
     /// Tài nguyên của bảng đang mở, nếu đúng kiểu `T`.
     pub fn keep<T: 'static>(&self) -> Option<&T> {
         self.keep.as_ref().and_then(|k| k.downcast_ref::<T>())
+    }
+
+    fn keep_mut<T: 'static>(&mut self) -> Option<&mut T> {
+        self.keep.as_mut().and_then(|k| k.downcast_mut::<T>())
     }
 
     /// Bảng Wi-Fi đang mở: sóng (0..=100) của mạng đang nối, đọc lại từ phiên WLAN; `None` khi không nối hay bảng
@@ -445,14 +489,187 @@ impl Panels {
             self.run(actions, view);
             return;
         }
+        let payload = match payload.downcast::<BtStarted>() {
+            Ok(s) => {
+                let actions = self.bt_started(*s);
+                self.run(actions, view);
+                return;
+            }
+            Err(p) => p,
+        };
+        if tag == bt::TAG_PAIR_RESULT {
+            if let Some((id, o)) = payload.downcast_ref::<(String, PairOutcome)>() {
+                self.bt_pair_finished(id, o);
+            }
+        }
         let Some(model) = self.model.as_mut() else { return };
         let actions = if payload.is::<WorkerPanicked>() {
             log_line(&format!("panel_posted_worker_panicked tag={tag}"));
-            model.worker_failed(tag)
+            if tag == TAG_BT_PAIRING {
+                // Dựng lượt ghép đôi hỏng: model hết ghép đôi (hết giữ bảng), báo lỗi.
+                if let Some(k) = self.keep.as_mut().and_then(|k| k.downcast_mut::<BtKeep>()) {
+                    k.pair_id = None;
+                }
+                model.worker_failed(bt::TAG_PAIR_RESULT)
+            } else {
+                model.worker_failed(tag)
+            }
         } else {
             model.posted(tag, payload)
         };
         self.run(actions, view);
+    }
+
+    /// `Discovery` / `Pairing` dựng xong ở luồng phụ: giữ nếu model vẫn cần, không thì drop ngay (dừng tìm / huỷ
+    /// lượt ghép). Dựng ghép đôi lỗi → kết quả thất bại cho model.
+    fn bt_started(&mut self, s: BtStarted) -> Vec<Action> {
+        let Some(k) = self.keep_mut::<BtKeep>() else {
+            log_line("bt_started_no_panel");
+            return Vec::new();
+        };
+        match s {
+            BtStarted::Discovery(Ok(d)) => {
+                log_line(&format!("bt_discovery_started kept={}", k.want_discovery));
+                if k.want_discovery {
+                    k.discovery = Some(d);
+                }
+                Vec::new()
+            }
+            BtStarted::Discovery(Err(code)) => {
+                log_line(&format!("bt_discovery_failed {code:#x}"));
+                Vec::new()
+            }
+            BtStarted::Pairing(id, r) => {
+                let wanted = k.pair_id.as_deref() == Some(id.as_str());
+                match r {
+                    Ok(p) => {
+                        log_line(&format!("bt_pairing_started kept={wanted}"));
+                        if wanted {
+                            k.pairing = Some(p);
+                        }
+                        Vec::new()
+                    }
+                    Err(code) => {
+                        log_line(&format!("bt_pairing_start_failed {code:#x}"));
+                        if !wanted {
+                            return Vec::new();
+                        }
+                        k.pair_id = None;
+                        let failed = Box::new((id, PairOutcome::Failed(format!("start {code:#x}"))));
+                        self.model.as_mut().map_or_else(Vec::new, |m| m.posted(bt::TAG_PAIR_RESULT, failed))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Kết quả ghép đôi của Windows: bỏ lượt ghép đã xong; ghép được thì đọc lại danh sách đã ghép đôi (tên, loại,
+    /// trạng thái nối thật) ở luồng phụ.
+    fn bt_pair_finished(&mut self, id: &str, o: &PairOutcome) {
+        let tag = self.tag(bt::TAG_PAIRED);
+        let Some(k) = self.keep_mut::<BtKeep>() else { return };
+        if k.pair_id.as_deref() != Some(id) {
+            return;
+        }
+        log_line(&format!("bt_pair_result paired={}", *o == PairOutcome::Paired));
+        k.pair_id = None;
+        k.pairing = None;
+        if *o == PairOutcome::Paired {
+            run_in_background(k.hwnd, tag, btsys::paired_devices);
+        }
+    }
+
+    /// Lệnh Bluetooth của model: việc WinRT chặn chạy ở luồng phụ, kết quả về model qua `posted` (tag gắn thế hệ).
+    /// PIN chỉ đưa cho Windows rồi ghi đè 0.
+    fn bt_action(&mut self, a: Action) {
+        let tag = |t| stamp(t, self.gen);
+        let (radio_tag, op_tag, disc_tag, pair_tag) =
+            (tag(bt::TAG_RADIO), tag(bt::TAG_OP), tag(TAG_BT_DISCOVERY), tag(TAG_BT_PAIRING));
+        let (found_tag, lost_tag, prompt_tag, result_tag) =
+            (tag(bt::TAG_FOUND), tag(bt::TAG_LOST), tag(bt::TAG_PROMPT), tag(bt::TAG_PAIR_RESULT));
+        let Some(k) = self.keep_mut::<BtKeep>() else {
+            log_line("bt_action_no_panel");
+            if let Action::BtPairRespond { pin: Some(mut p), .. } = a {
+                wipe(&mut p);
+            }
+            return;
+        };
+        let hwnd = k.hwnd;
+        match a {
+            Action::BtSetRadio(on) => {
+                log_line(&format!("bt_set_radio {on}"));
+                run_in_background(hwnd, radio_tag, move || {
+                    if let Err(e) = radios::set_radio(RadioKind::Bluetooth, on) {
+                        windypill_core::log::line(&format!("bt_set_radio_failed {:#x}", e.code().0));
+                    }
+                    radios::radio_state(RadioKind::Bluetooth)
+                });
+            }
+            a @ (Action::BtConnect(_) | Action::BtDisconnect(_)) => {
+                let (id, connect) = match a {
+                    Action::BtConnect(id) => (id, true),
+                    Action::BtDisconnect(id) => (id, false),
+                    _ => return,
+                };
+                // Không xảy ra với `new(false)` (nút mở Settings); giữ đường đi cho khi có cách nối đã kiểm chứng.
+                log_line(&format!("bt_audio connect={connect}"));
+                run_in_background(hwnd, op_tag, move || {
+                    let r = if connect { btsys::connect_audio(&id) } else { btsys::disconnect_audio(&id) };
+                    if let Err(e) = &r {
+                        windypill_core::log::line(&format!("bt_audio_failed connect={connect} {:#x}", e.code().0));
+                    }
+                    (id, r.is_ok())
+                });
+            }
+            Action::BtStartDiscovery => {
+                k.want_discovery = true;
+                if k.discovery.is_some() {
+                    return;
+                }
+                log_line("bt_discovery_start");
+                run_in_background(hwnd, disc_tag, move || {
+                    let on = move |ev| match ev {
+                        DiscoveryEvent::Found(d) => post_to(hwnd, found_tag, d),
+                        DiscoveryEvent::Lost(id) => post_to(hwnd, lost_tag, id),
+                    };
+                    BtStarted::Discovery(btsys::start_discovery(Box::new(on)).map_err(|e| e.code().0 as u32))
+                });
+            }
+            Action::BtStopDiscovery => {
+                log_line("bt_discovery_stop");
+                k.want_discovery = false;
+                k.discovery = None;
+            }
+            Action::BtPair(id) => {
+                log_line("bt_pair_start");
+                // Lượt cũ (nếu còn) huỷ trước.
+                k.pairing = None;
+                k.pair_id = Some(id.clone());
+                run_in_background(hwnd, pair_tag, move || {
+                    let pid = id.clone();
+                    let on_prompt = move |p| post_to(hwnd, prompt_tag, (pid.clone(), p));
+                    let rid = id.clone();
+                    let on_done = move |o| post_to(hwnd, result_tag, (rid, o));
+                    let r = Pairing::start(&id, Box::new(on_prompt), Box::new(on_done));
+                    BtStarted::Pairing(id, r.map_err(|e| e.code().0 as u32))
+                });
+            }
+            Action::BtPairRespond { accept, mut pin } => {
+                log_line(&format!("bt_pair_respond accept={accept} pin={}", pin.is_some()));
+                match k.pairing.as_ref() {
+                    Some(p) => p.respond(accept, pin.as_deref()),
+                    None => log_line("bt_pair_respond_no_pairing"),
+                }
+                if let Some(p) = pin.as_mut() {
+                    wipe(p);
+                }
+                if !accept {
+                    k.pairing = None;
+                    k.pair_id = None;
+                }
+            }
+            other => log_line(&format!("bt_action_unexpected {other:?}")),
+        }
     }
 
     /// Dựng lại bảng hệ thống `panel` tại chỗ (không đóng/mở lại hiệu ứng), chỉ khi nó đúng là bảng đang mở.
@@ -597,6 +814,13 @@ impl Panels {
                     let updates = self.wifi_action(a);
                     queue.extend(self.feed_wifi(updates));
                 }
+                a @ (Action::BtSetRadio(_)
+                | Action::BtConnect(_)
+                | Action::BtDisconnect(_)
+                | Action::BtStartDiscovery
+                | Action::BtStopDiscovery
+                | Action::BtPair(_)
+                | Action::BtPairRespond { .. }) => self.bt_action(a),
                 Action::OpenSettings(uri) => {
                     log_line(&format!("panel_open_settings {uri}"));
                     (self.open_uri)(uri);
@@ -610,8 +834,6 @@ impl Panels {
                 | Action::SetMute(_)
                 | Action::SetDefaultOutput(_)
                 | Action::SetPowerMode(_)) => self.actions.push(a),
-                // Debug của Action che mật khẩu/PIN.
-                other => log_line(&format!("panel_action_unhandled {other:?}")),
             }
         }
         if close {
@@ -688,9 +910,11 @@ impl Panels {
 }
 
 /// Giữ bảng mở theo model, nhưng ô nhập có focus mà island không nhận phím (Windows từ chối kích hoạt) thì
-/// không giữ: rời chuột vẫn đóng như mọi bảng (Ruling Task 6 M1). Ghép đôi (không có ô nhập) vẫn giữ.
+/// không giữ: rời chuột vẫn đóng như mọi bảng (Ruling Task 6 M1). Đang ghép đôi Bluetooth thì giữ cả khi ô PIN có
+/// focus mà Windows từ chối kích hoạt (`holds_open_without_focus`, Ruling M7).
 fn hold(model: &dyn PanelModel, view: &impl PanelView) -> bool {
-    model.holds_open() && (model.focused_input().is_none() || view.has_keyboard_focus())
+    model.holds_open_without_focus()
+        || (model.holds_open() && (model.focused_input().is_none() || view.has_keyboard_focus()))
 }
 
 #[cfg(test)]
@@ -1397,6 +1621,88 @@ mod tests {
         v.take();
         p.posted(tag, Box::new(WlanEvent::ScanDone), &mut v);
         assert!(v.take().is_empty());
+    }
+
+    /// Bảng Bluetooth giả: model thật (`new(false)`), radio bật, một tai nghe; không có `BtKeep` nên lệnh Bt* chỉ
+    /// được log (không tìm/ghép đôi thật).
+    fn bt_panels() -> Panels {
+        use windypill_core::panel::bluetooth::{BtDevice, BtKind};
+        Panels::with(
+            Box::new(|panel, _gen| {
+                if panel != SysPanel::Bluetooth {
+                    return placeholder(panel);
+                }
+                let mut m = BluetoothModel::new(false);
+                m.set_radio(Some(true));
+                m.set_paired(vec![BtDevice { id: "h".into(), name: "Tai nghe".into(), kind: BtKind::Audio, connected: false }]);
+                Opened::model(Box::new(m))
+            }),
+            record_uri,
+        )
+    }
+
+    /// Mở màn thêm thiết bị, tìm thấy "Phone", bấm ghép đôi, Windows hỏi PIN.
+    fn bt_pairing_with_pin(p: &mut Panels, v: &mut FakeView) {
+        use windypill_core::panel::bluetooth::{BtDevice, BtKind, PairPrompt, FOUND_BASE};
+        p.toggle(SysPanel::Bluetooth, v);
+        p.input(PanelInput::Click(bt::ADD), v);
+        let phone = BtDevice { id: "p".into(), name: "Phone".into(), kind: BtKind::Phone, connected: false };
+        p.posted(p.tag(bt::TAG_FOUND), Box::new(phone), v);
+        p.input(PanelInput::Click(WidgetId(FOUND_BASE)), v);
+        p.posted(p.tag(bt::TAG_PROMPT), Box::new(("p".to_owned(), PairPrompt::ProvidePin)), v);
+    }
+
+    #[test]
+    fn bluetooth_pairing_holds_even_when_focus_refused() {
+        let (mut p, mut v) = (bt_panels(), FakeView::new());
+        v.refuse = true;
+        bt_pairing_with_pin(&mut p, &mut v);
+        // Ô PIN xin focus, Windows từ chối: island xoá giữ mở; Panels đặt lại vì đang ghép đôi (Ruling M7).
+        assert_eq!(v.calls.last(), Some(&Call::Hold(true)), "{:?}", v.calls);
+        v.hold = false;
+        p.on_keyboard_focus(false, &mut v);
+        assert_eq!(v.calls.last(), Some(&Call::Hold(true)));
+        assert!(!v.leave_elapsed(), "panel stays while pairing");
+        assert_eq!(p.open_kind(), Some(PanelKind::Bluetooth));
+    }
+
+    #[test]
+    fn bluetooth_radio_lost_while_pairing_releases_hold() {
+        let (mut p, mut v) = (bt_panels(), FakeView::new());
+        bt_pairing_with_pin(&mut p, &mut v);
+        v.take();
+        // Mất adapter: model huỷ ghép đôi + dừng tìm (qua `posted`, lệnh dọn dẹp tới Panels), hết giữ bảng.
+        p.posted(p.tag(bt::TAG_RADIO), Box::new(None::<bool>), &mut v);
+        assert_eq!(v.take(), vec![Call::Rows(3), Call::Focus(false), Call::Hold(false)]);
+        assert!(v.leave_elapsed());
+        p.closed(&v);
+        assert_eq!(p.open_kind(), None);
+    }
+
+    #[test]
+    fn bluetooth_pair_worker_panic_ends_pairing() {
+        let (mut p, mut v) = (bt_panels(), FakeView::new());
+        bt_pairing_with_pin(&mut p, &mut v);
+        v.take();
+        p.posted(p.tag(TAG_BT_PAIRING), Box::new(WorkerPanicked), &mut v);
+        let calls = v.take();
+        // Vẫn ở màn thêm thiết bị (giữ bảng vì đang tìm), ô PIN đóng.
+        assert_eq!(&calls[1..], &[Call::Focus(false), Call::Hold(true)]);
+        let rows = p.model.as_ref().unwrap().rows();
+        assert!(rows.iter().any(|r| matches!(r, Row::Status { text, .. } if text.contains("Phone"))), "{rows:?}");
+        assert!(!rows.iter().any(|r| matches!(r, Row::Input { .. })));
+    }
+
+    #[test]
+    fn bluetooth_connect_opens_settings() {
+        use windypill_core::panel::bluetooth::TOGGLE_BASE;
+        OPENED.with(|o| o.borrow_mut().clear());
+        let (mut p, mut v) = (bt_panels(), FakeView::new());
+        p.toggle(SysPanel::Bluetooth, &mut v);
+        v.take();
+        p.input(PanelInput::Click(WidgetId(TOGGLE_BASE)), &mut v);
+        assert_eq!(v.take(), vec![Call::Close(PillState::Idle)]);
+        assert_eq!(OPENED.with(|o| o.borrow().clone()), vec!["ms-settings:bluetooth"]);
     }
 
     #[test]
