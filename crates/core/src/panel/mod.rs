@@ -7,6 +7,7 @@ pub mod layout;
 pub mod text_field;
 pub mod volume;
 pub mod widgets;
+pub mod wifi;
 
 use std::any::Any;
 use std::fmt;

@@ -60,6 +60,22 @@ pub fn network_svg(net: Net) -> String {
     svg(&s)
 }
 
+/// Hàng mạng trong bảng Wi-Fi: quạt sóng theo `bars` (1–3, vạch chưa đạt vẽ mờ), ổ khoá nhỏ góc phải dưới khi
+/// mạng có bảo mật.
+pub fn wifi_svg(bars: u8, secured: bool) -> String {
+    let bars = bars.clamp(1, 3);
+    let mut s = format!(
+        r##"<circle cx="12" cy="18.5" r="1.4" fill="#fff" stroke="none"/><path d="M8.7 15.2a4.7 4.7 0 0 1 6.6 0" opacity="{}"/><path d="M5.9 12.4a8.6 8.6 0 0 1 12.2 0" opacity="{}"/><path d="M3 9.5a12.7 12.7 0 0 1 18 0" opacity="{}"/>"##,
+        op(bars >= 1),
+        op(bars >= 2),
+        op(bars >= 3)
+    );
+    if secured {
+        s.push_str(r##"<rect x="17" y="17" width="6" height="5" rx="1" fill="#fff" stroke="none"/><path d="M18.3 17v-1.2a1.7 1.7 0 0 1 3.4 0V17" stroke-width="1.3"/>"##);
+    }
+    svg(&s)
+}
+
 /// Pin: vỏ bo góc, ruột theo phần trăm (đỏ khi ≤ 15% và không sạc), tia sét khi đang sạc.
 pub fn battery_svg(percent: u8, charging: bool) -> String {
     let pct = percent.min(100) as f32 / 100.0;
