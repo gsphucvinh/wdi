@@ -2,6 +2,7 @@
 //! Model của bảng là logic thuần: dựng `Row` từ trạng thái hệ thống, đổi thao tác thành `Action`.
 
 pub mod battery;
+pub mod bluetooth;
 pub mod customize;
 pub mod layout;
 pub mod text_field;
@@ -178,6 +179,11 @@ pub trait PanelModel {
     fn focused_input(&self) -> Option<WidgetId>;
     /// Không đóng bảng khi chuột rời đi (đang nhập hoặc đang ghép đôi).
     fn holds_open(&self) -> bool;
+    /// Giữ bảng mở cả khi ô nhập có focus mà island không nhận được phím (Windows từ chối kích hoạt):
+    /// đang ghép đôi Bluetooth, rời chuột không được huỷ lượt ghép (Ruling M7). Mặc định không.
+    fn holds_open_without_focus(&self) -> bool {
+        false
+    }
     /// Bảng sắp đóng (mọi đường: bấm lại, đổi bảng, rời chuột, Esc, ẩn…): lệnh dọn dẹp cuối cùng
     /// (vd. Tuỳ chỉnh nhanh trả giao diện đã lưu khi chưa áp dụng). Mặc định không có.
     fn on_close(&mut self) -> Vec<Action> {

@@ -74,6 +74,48 @@ pub fn battery_svg(percent: u8, charging: bool) -> String {
     svg(&s)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BtGlyph {
+    Off,
+    On,
+    /// Có thiết bị đang nối.
+    Connected,
+}
+
+/// Rune Bluetooth.
+const BT_RUNE: &str = "M7 7.5l10 9-5 4.5V3l5 4.5-10 9";
+
+/// Bluetooth: rune; tắt thì mờ, có thiết bị đang nối thì thêm chấm bên phải.
+pub fn bluetooth_svg(g: BtGlyph) -> String {
+    match g {
+        BtGlyph::Off => svg(&format!(r##"<path d="{BT_RUNE}" opacity="{DIM}"/>"##)),
+        BtGlyph::On => svg(&format!(r##"<path d="{BT_RUNE}"/>"##)),
+        BtGlyph::Connected => svg(&format!(
+            r##"<path d="{BT_RUNE}"/><circle cx="20.5" cy="12" r="1.6" fill="#fff" stroke="none"/>"##
+        )),
+    }
+}
+
+/// Icon hàng thiết bị Bluetooth theo loại: tai nghe, bàn phím, điện thoại, còn lại là rune.
+pub fn bt_device_svg(kind: crate::panel::bluetooth::BtKind) -> String {
+    use crate::panel::bluetooth::BtKind;
+    match kind {
+        BtKind::Audio => svg(
+            r##"<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3.5" y="14" width="4" height="6" rx="1.5"/><rect x="16.5" y="14" width="4" height="6" rx="1.5"/>"##,
+        ),
+        BtKind::Input => svg(
+            r##"<rect x="2.5" y="6.5" width="19" height="11" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M8 14h8"/>"##,
+        ),
+        BtKind::Phone => svg(r##"<rect x="7" y="2.5" width="10" height="19" rx="2.5"/><path d="M11 18.5h2"/>"##),
+        BtKind::Other => bluetooth_svg(BtGlyph::On),
+    }
+}
+
+/// Mũi tên quay lại (màn con của bảng).
+pub fn back_svg() -> String {
+    svg(r##"<path d="M15 5l-7 7 7 7"/>"##)
+}
+
 /// Độ mờ (bảng Tuỳ chỉnh nhanh): vòng tròn, nửa trái đặc.
 pub fn opacity_svg() -> String {
     svg(r##"<circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 0 0 16z" fill="#fff"/>"##)
