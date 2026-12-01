@@ -1,3 +1,4 @@
+pub mod appearance;
 pub mod chord;
 pub mod geometry;
 pub mod glyphs;

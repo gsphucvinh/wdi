@@ -9,13 +9,13 @@ use windows::Win32::System::Registry::{
 };
 use windypill_core::taskbar_guard::StateStore;
 
-const KEY: PCWSTR = w!("Software\\WindyPill");
+pub(crate) const KEY: PCWSTR = w!("Software\\WindyPill");
 const ORIGINAL: PCWSTR = w!("OriginalAutoHide");
 const DIRTY: PCWSTR = w!("Dirty");
 
 pub struct RegistryStateStore;
 
-fn read_dword(name: PCWSTR) -> Option<u32> {
+pub(crate) fn read_dword(name: PCWSTR) -> Option<u32> {
     let mut value = 0u32;
     let mut size = std::mem::size_of::<u32>() as u32;
     let r = unsafe {
@@ -34,7 +34,7 @@ fn read_dword(name: PCWSTR) -> Option<u32> {
 
 /// Ghi các giá trị theo thứ tự rồi flush (tắt máy ngay sau đó vẫn còn trên đĩa).
 /// Dừng ở giá trị đầu tiên ghi lỗi (Dirty không được ghi nếu giá trị gốc chưa ghi được).
-fn write_dwords(values: &[(PCWSTR, u32)]) -> Result<(), String> {
+pub(crate) fn write_dwords(values: &[(PCWSTR, u32)]) -> Result<(), String> {
     unsafe {
         let mut key = HKEY::default();
         let r = RegCreateKeyExW(
