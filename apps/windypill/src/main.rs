@@ -658,6 +658,10 @@ impl App {
             Ev::KeyboardFocus(on) => {
                 self.text_focus = on;
                 self.sync_chord();
+                // Ô nhập của island nhận phím: hook dịch phím vật lý thẳng vào ô (bộ gõ tiếng Việt không chen vào).
+                if let Some(chord) = &self.chord {
+                    chord.set_text_capture(on.then(|| self.island.hwnd()));
+                }
                 self.panels.on_keyboard_focus(on, &mut self.island);
             }
             Ev::Panel(i) => self.panels.input(i, &mut self.island),

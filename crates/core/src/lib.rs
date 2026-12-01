@@ -9,4 +9,5 @@ pub mod log;
 pub mod panel;
 pub mod spring;
 pub mod taskbar_guard;
+pub mod text_capture;
 pub mod tray_proto;
