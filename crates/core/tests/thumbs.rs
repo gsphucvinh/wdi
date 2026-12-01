@@ -59,3 +59,40 @@ fn minimized_size_zero_gets_placeholder_rect() {
     assert_eq!((l.rects[0].width(), l.rects[0].height()), (160, 90));
     assert_eq!((l.rects[1].width(), l.rects[1].height()), (160, 90));
 }
+#[test]
+fn long_list_is_capped_and_clipped() {
+    let l = thumb_layout(&[FHD; 30], O, 1.0);
+    assert_eq!(l.list_from, Some(3));
+    assert_eq!(l.rects.len(), 30, "still one rect per window");
+    let shown = THUMB_LIST_MAX_ROWS;
+    // Năm dòng đầu của danh sách thấy được; còn lại bị cắt (ô rỗng, không vẽ, không nhận chuột).
+    for r in &l.rects[3..3 + shown] {
+        assert!(r.width() > 0 && r.height() == THUMB_LIST_ROW_DIP as i32);
+    }
+    for r in &l.rects[3 + shown..] {
+        assert_eq!((r.width(), r.height()), (0, 0));
+    }
+    // Thêm một dòng cuối cho `+N cửa sổ khác`.
+    let last = l.rects[3 + shown - 1];
+    assert_eq!(l.height, last.bottom + THUMB_LIST_ROW_DIP as i32 - 200);
+    assert_eq!(l.rects[3 + shown].top, l.rects[3 + shown].bottom);
+    // Đúng sáu dòng thì không cần dòng `+N`.
+    let l = thumb_layout(&[FHD; 3 + THUMB_LIST_MAX_ROWS + 1], O, 1.0);
+    assert!(l.rects[3 + THUMB_LIST_MAX_ROWS].width() == 0, "one over the cap is hidden");
+    let l = thumb_layout(&[FHD; 3 + THUMB_LIST_MAX_ROWS], O, 1.0);
+    assert!(l.rects.iter().all(|r| r.width() > 0), "exactly at the cap: nothing hidden");
+    assert_eq!(l.height, l.rects.last().unwrap().bottom - 200);
+}
+
+#[test]
+fn strip_never_exceeds_declared_max() {
+    for scale in [1.0f32, 1.25, 1.5, 2.0] {
+        let cap = (THUMB_STRIP_MAX_DIP * scale).round() as i32;
+        for n in 0..40usize {
+            for sizes in [vec![FHD; n], vec![(1000, 3000); n], vec![(0, 0); n]] {
+                let l = thumb_layout(&sizes, (0, 0), scale);
+                assert!(l.height <= cap, "n {n} scale {scale}: {} > {cap}", l.height);
+            }
+        }
+    }
+}

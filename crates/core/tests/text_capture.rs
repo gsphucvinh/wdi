@@ -70,13 +70,17 @@ fn editing_keys_share_the_posted_stream() {
         (0x23, None), // End
         (VK_RETURN, Some('\r')),
         (VK_ESCAPE, Some('\u{1b}')),
+        // Dashboard 1b: Tab đổi công cụ web, Up/Down đi qua kết quả.
+        (VK_TAB, Some('\t')),
+        (0x26, None), // Up
+        (0x28, None), // Down
     ] {
         assert_eq!(t.feed(phys(vk, false, ch)), swallow(vec![Deliver::Key(vk)]), "{vk:#x}");
         assert_eq!(t.feed(phys(vk, true, None)), swallow(vec![]), "{vk:#x} up");
     }
-    // Tab không phải phím sửa của ô: đi đường thường.
-    assert_eq!(t.feed(phys(VK_TAB, false, Some('\t'))), pass());
-    assert_eq!(t.feed(phys(VK_TAB, true, None)), pass());
+    // Ctrl+Enter (mở thư mục chứa file) là phím tắt: đi đường thường, island đọc Ctrl khi nhận WM_KEYDOWN.
+    let ctrl_enter = KeyEvent { vk: VK_RETURN, up: false, injected: false, ctrl_or_alt: true, ch: Some('\n') };
+    assert_eq!(t.feed(ctrl_enter), pass());
     // Ctrl+mũi tên, Ctrl+Backspace: phím tắt, đi đường thường.
     let ctrl_left = KeyEvent { vk: VK_LEFT, up: false, injected: false, ctrl_or_alt: true, ch: None };
     assert_eq!(t.feed(ctrl_left), pass());

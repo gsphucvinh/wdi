@@ -76,6 +76,8 @@ pub struct PanelLayout {
     page: Rect,
     /// Hàng `TrayGrid` đầu tiên (nếu có).
     tray: Option<Rect>,
+    /// Đỉnh (toạ độ nội dung) và tổng cao của các hàng `Footer`: footer ghim ở đáy khung nhìn, không cuộn.
+    footer: Option<(i32, i32)>,
 }
 
 /// Số ô app (2 hàng) vừa bề rộng `width_dip` (vùng trang, đã trừ cột chấm): ô 62 DIP, khe 8.
@@ -291,6 +293,7 @@ pub fn layout_panel_with(rows: &[Row], width_px: i32, scale: f32, tray_count: us
     let mut wheel = Vec::new();
     let mut tray = None;
     let mut page: Option<Rect> = None;
+    let mut footer: Option<(i32, i32)> = None;
     let mut top = 0;
     for row in rows {
         let r = Rect { left: 0, top, right: width_px, bottom: top + row_px(row, width_px, scale, tray_count) };
@@ -299,7 +302,12 @@ pub fn layout_panel_with(rows: &[Row], width_px: i32, scale: f32, tray_count: us
         if matches!(row, Row::TrayGrid) && tray.is_none() {
             tray = Some(r);
         }
-        if !matches!(row, Row::Footer { .. }) {
+        if matches!(row, Row::Footer { .. }) {
+            footer = Some(match footer {
+                Some((t, h)) => (t, h + r.height()),
+                None => (r.top, r.height()),
+            });
+        } else {
             page = Some(match page {
                 Some(p) => Rect { top: p.top.min(r.top), bottom: p.bottom.max(r.bottom), ..p },
                 None => r,
@@ -316,6 +324,7 @@ pub fn layout_panel_with(rows: &[Row], width_px: i32, scale: f32, tray_count: us
         viewport_height: top.min(max_viewport_px.max(0)),
         page: page.unwrap_or(Rect { left: 0, top: 0, right: width_px, bottom: 0 }),
         tray,
+        footer,
     }
 }
 
@@ -326,10 +335,25 @@ impl PanelLayout {
         self.page
     }
 
+    /// Cao (px) phần khung nhìn dành cho vùng trang: khung nhìn trừ footer ghim ở đáy (không âm).
+    /// Không có footer: cả khung nhìn.
+    pub fn page_viewport_height(&self) -> i32 {
+        match self.footer {
+            Some((_, h)) => (self.viewport_height - h).max(0),
+            None => self.viewport_height,
+        }
+    }
+
+    /// Độ cuộn "ảo" của footer: footer vẽ và nhận chuột như thể bảng cuộn tới đây (đỉnh footer − cao vùng trang),
+    /// nên luôn nằm sát đáy khung nhìn dù trang cuộn tới đâu. 0 khi không có footer.
+    pub fn footer_scroll(&self) -> i32 {
+        self.footer.map_or(0, |(top, _)| top - self.page_viewport_height())
+    }
+
     /// Ô icon khay của lưới `TrayGrid` tại `x, y` (toạ độ khung nhìn như `hit`), trong `count` icon.
     pub fn tray_at(&self, x: i32, y: i32, scroll: i32, count: usize, scale: f32) -> Option<usize> {
         let row = self.tray?;
-        if y < 0 || y >= self.viewport_height {
+        if y < 0 || y >= self.page_viewport_height() {
             return None;
         }
         let y = y + scroll;
@@ -344,8 +368,17 @@ impl PanelLayout {
         if y < 0 || y >= self.viewport_height {
             return None;
         }
+        let Some((footer_top, _)) = self.footer else {
+            let y = y + scroll;
+            return self.hots.iter().find(|h| h.rect.contains(x, y)).map(|h| h.id);
+        };
+        // Footer ghim: vùng đáy khung nhìn chỉ trúng footer, phần trên chỉ trúng hàng trang (cuộn).
+        if y >= self.page_viewport_height() {
+            let y = y + self.footer_scroll();
+            return self.hots.iter().find(|h| h.rect.top >= footer_top && h.rect.contains(x, y)).map(|h| h.id);
+        }
         let y = y + scroll;
-        self.hots.iter().find(|h| h.rect.contains(x, y)).map(|h| h.id)
+        self.hots.iter().find(|h| h.rect.bottom <= footer_top && h.rect.contains(x, y)).map(|h| h.id)
     }
 
     /// Kẹp cuộn vào 0..=(nội dung − khung nhìn); gọi lại sau mỗi lần nội dung đổi.

@@ -331,3 +331,35 @@ fn dash_layout(scale: f32, tray: usize) -> (windypill_core::panel::layout::Panel
     let (x, y) = (content.left + (c.left + c.right) / 2, content.top + (c.top + c.bottom) / 2);
     assert_eq!(hit_test(x, y, state, scale, shape_idle(), &ids, 0, Some((&layout, 0))), Hit::PanelBody);
 }
+// --- Task 8: cửa sổ cho dashboard cao 60% vùng làm việc và dải thumbnail ---
+
+#[test] fn dashboard_content_max_is_sixty_percent_minus_chrome() {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let work_h = (1040.0 * scale) as i32;
+        let max = dashboard_content_max_px(work_h, scale);
+        // Cả dashboard (hàng 1 + khoảng trên + nội dung + lề dưới) đúng 60% vùng làm việc (sai số làm tròn).
+        let chrome = dip_to_px(PILL_IDLE_DIP.1 + PANEL_TOP_GAP_DIP + PANEL_BOTTOM_PAD_DIP, scale);
+        assert!((max + chrome - dashboard_max_height_px(work_h)).abs() <= 2, "scale {scale}");
+    }
+    // Màn hình tí hon: không âm.
+    assert_eq!(dashboard_content_max_px(10, 1.0), 0);
+}
+
+#[test] fn dashboard_window_holds_tallest_dashboard_plus_strip() {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let work_h = (1040.0 * scale) as i32;
+        let content = dashboard_content_max_px(work_h, scale);
+        let strip = 300;
+        let (w, h) = window_size_for_dashboard(scale, content, strip);
+        assert_eq!(w, window_size(scale).0);
+        let tallest = shape_dashboard(content as f32 / scale);
+        let (pill, _) = pill_rect(tallest, scale, false);
+        assert!(h as f32 >= pill.bottom + strip as f32 + SHADOW_MARGIN_DIP * scale - 1.0, "scale {scale}");
+        // Không nhỏ hơn cửa sổ của bảng thường.
+        assert!(h >= window_size_max(scale).1, "scale {scale}");
+    }
+}
+
+#[test] fn dashboard_window_without_room_falls_back_to_panel_window() {
+    assert_eq!(window_size_for_dashboard(1.25, 0, 0).1, window_size_max(1.25).1);
+}

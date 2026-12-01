@@ -438,6 +438,52 @@ fn page_area_excludes_footer() {
 }
 
 #[test]
+fn footer_pinned_while_page_scrolls() {
+    // 20 hàng 36 + footer 30 = 750; khung nhìn 200 → vùng trang 170, footer ghim ở 170..200.
+    let mut rows = items(20);
+    rows.push(footer());
+    let l = layout_panel_with(&rows, DW, 1.0, 0, 200);
+    assert_eq!((l.content_height, l.viewport_height), (750, 200));
+    assert_eq!(l.page_viewport_height(), 170);
+    assert_eq!(l.clamp_scroll(10_000), 750 - 200);
+    for scroll in [0, 100, 550] {
+        // Footer luôn ở đáy khung nhìn, không cuộn theo trang.
+        assert_eq!(l.hit(3, 185, scroll), Some(WidgetId(1)), "settings at scroll {scroll}");
+        assert_eq!(l.hit(DW - 3, 185, scroll), Some(WidgetId(4)), "start at scroll {scroll}");
+        // Khoảng trống giữa hai nhóm nút của footer: không lọt xuống hàng trang bên dưới.
+        assert_eq!(l.hit(DW / 2, 185, scroll), None, "gap at scroll {scroll}");
+        // Vùng trang: hàng theo cuộn, không bao giờ trúng nút footer.
+        assert_eq!(l.hit(10, 10, scroll), Some(WidgetId((scroll as u32 + 10) / 36)), "page at scroll {scroll}");
+        assert_eq!(l.hit(3, 169, scroll), Some(WidgetId((scroll as u32 + 169) / 36)));
+    }
+    // Vẽ: footer dịch lên đúng chỗ ghim.
+    assert_eq!(l.footer_scroll(), 720 - 170);
+    // Không có footer: không ghim.
+    let l = layout_panel_with(&items(20), DW, 1.0, 0, 200);
+    assert_eq!((l.page_viewport_height(), l.footer_scroll()), (200, 0));
+}
+
+#[test]
+fn footer_pinned_without_overflow_matches_old_layout() {
+    // Đủ chỗ: ghim trùng vị trí tự nhiên (khung nhìn = nội dung).
+    let l = layout_panel_with(&[strip(3, None), footer()], DW, 1.0, 0, 1000);
+    assert_eq!(l.page_viewport_height(), 64);
+    assert_eq!(l.footer_scroll(), 0);
+    assert_eq!(l.hit(3, 64 + 15, 0), Some(WidgetId(1)));
+}
+
+#[test]
+fn tray_at_ignores_pinned_footer_zone() {
+    let rows = [Row::TrayGrid, footer()];
+    let l = layout_panel_with(&rows, DW, 1.0, 40, 100);
+    let cell = tray_grid_cell(l.rows[0], 0, 1.0);
+    assert_eq!(l.tray_at(cell.left + 2, cell.top + 2, 0, 40, 1.0), Some(0));
+    // y = 80 nằm trong vùng footer ghim (70..100): không phải ô khay dù đang cuộn tới đó.
+    assert_eq!(l.tray_at(cell.left + 2, 80, 0, 40, 1.0), None);
+    assert_eq!(l.tray_at(cell.left + 2, 80, 500, 40, 1.0), None);
+}
+
+#[test]
 fn tray_grid_height_follows_count() {
     let l = layout_panel_with(&[Row::TrayGrid, footer()], DW, 1.0, 0, 1000);
     let one = l.rows[0].height();
@@ -451,4 +497,6 @@ fn tray_grid_height_follows_count() {
     // Khung nhìn theo trần truyền vào.
     let l = layout_panel_with(&[Row::TrayGrid, footer()], DW, 1.0, 0, 20);
     assert_eq!(l.viewport_height, 20);
+    // Trần thấp hơn cả footer: vùng trang 0, không âm.
+    assert_eq!(l.page_viewport_height(), 0);
 }

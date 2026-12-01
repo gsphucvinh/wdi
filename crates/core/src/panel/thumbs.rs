@@ -26,10 +26,16 @@ pub const THUMB_TITLE_DIP: f32 = 20.0;
 pub const THUMB_LIST_ROW_DIP: f32 = 24.0;
 pub const THUMBS_PER_ROW: usize = 3;
 pub const THUMB_ROWS: usize = 2;
+/// Số dòng tối đa của danh sách tiêu đề; dài hơn thì cắt và thêm một dòng `+N cửa sổ khác` (render vẽ).
+pub const THUMB_LIST_MAX_ROWS: usize = 5;
+/// Chiều cao tối đa (DIP) của dải: hàng ảnh cao nhất (100 + tiêu đề) + khe + danh sách đầy (5 dòng + dòng `+N`).
+/// Cửa sổ island chừa chỗ cho đúng số này.
+pub const THUMB_STRIP_MAX_DIP: f32 = 280.0;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ThumbLayout {
     /// Một ô mỗi cửa sổ, cùng thứ tự với `sizes`: ảnh thumbnail (chỉ số < `list_from`) hoặc dòng tiêu đề.
+    /// Dòng tiêu đề quá `THUMB_LIST_MAX_ROWS` bị cắt: ô rộng 0 cao 0 (không vẽ, không nhận chuột).
     pub rects: Vec<Rect>,
     /// Từ chỉ số này trở đi là dòng tiêu đề (danh sách); `None` = mọi cửa sổ có ảnh.
     pub list_from: Option<usize>,
@@ -76,10 +82,16 @@ pub fn thumb_layout(sizes: &[(i32, i32)], origin: (i32, i32), scale: f32) -> Thu
     if list_from.is_some() {
         let width = THUMBS_PER_ROW as i32 * cell + (THUMBS_PER_ROW as i32 - 1) * gap;
         let row = px(THUMB_LIST_ROW_DIP);
-        for _ in shown..sizes.len() {
+        let hidden = (sizes.len() - shown).saturating_sub(THUMB_LIST_MAX_ROWS);
+        for _ in shown..sizes.len() - hidden {
             rects.push(Rect { left: origin.0, top, right: origin.0 + width, bottom: top + row });
             bottom = top + row;
             top = bottom;
+        }
+        if hidden > 0 {
+            // Dòng cuối `+N cửa sổ khác`; các cửa sổ bị cắt dồn về một ô rỗng ở đáy.
+            bottom = top + row;
+            rects.extend((0..hidden).map(|_| Rect { left: origin.0, top: bottom, right: origin.0, bottom }));
         }
     }
     ThumbLayout { rects, list_from, height: bottom - origin.1 }

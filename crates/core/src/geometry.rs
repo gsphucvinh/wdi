@@ -166,6 +166,13 @@ pub fn dashboard_max_height_px(work_area_h: i32) -> i32 {
     work_area_h.max(0) * DASHBOARD_MAX_HEIGHT_PCT / 100
 }
 
+/// Chiều cao tối đa (px) của vùng nội dung dashboard (khung nhìn của `PanelLayout`) để cả dashboard (hàng 1 +
+/// khoảng trên + nội dung + lề dưới) không quá 60% vùng làm việc cao `work_area_h` px. Không âm.
+pub fn dashboard_content_max_px(work_area_h: i32, scale: f32) -> i32 {
+    let chrome = dip_to_px(PILL_IDLE_DIP.1 + PANEL_TOP_GAP_DIP + PANEL_BOTTOM_PAD_DIP, scale);
+    (dashboard_max_height_px(work_area_h) - chrome).max(0)
+}
+
 /// Rộng, cao theo `t` (có thể vượt 1 khi spring nảy); bán kính và độ nâng theo `t` kẹp 0..=1 (vạch không
 /// bao giờ vượt lên trên mép màn hình).
 pub fn lerp_shape(a: Shape, b: Shape, t: f32) -> Shape {
@@ -213,6 +220,16 @@ pub fn window_height_for(from: Shape, to: Shape, scale: f32) -> i32 {
 /// Cửa sổ lớn nhất cần tới (px): bề ngang như `window_size`, cao đủ cho idle → bảng cao `PANEL_MAX_DIP`.
 pub fn window_size_max(scale: f32) -> (i32, i32) {
     (window_size(scale).0, window_height_for(smallest_idle(), shape_panel(PANEL_MAX_DIP), scale))
+}
+
+/// Cửa sổ lớn nhất khi có dashboard: như `window_size_max` nhưng đủ cho dashboard có vùng nội dung cao
+/// `max_content_px` (`dashboard_content_max_px`) cộng dải thumbnail cao `strip_px` (kể cả khoảng cách) bên
+/// dưới. Không bao giờ nhỏ hơn `window_size_max`.
+pub fn window_size_for_dashboard(scale: f32, max_content_px: i32, strip_px: i32) -> (i32, i32) {
+    let (w, panel_h) = window_size_max(scale);
+    let dash = shape_dashboard(max_content_px.max(0) as f32 / scale);
+    let h = window_height_for(smallest_idle(), dash, scale) + strip_px.max(0);
+    (w, h.max(panel_h))
 }
 
 /// Viên thuốc hình `shape` (căn giữa ngang, mép trên ở `PILL_TOP_DIP` × (1 − `lift`)) và bán kính góc (px).

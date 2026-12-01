@@ -748,3 +748,14 @@ fn results_tray_back_returns_to_results() {
     assert!(results(&m).iter().any(|r| r.1 == "Đang tìm…"));
     assert_eq!(m.input(PanelInput::Key(EditKey::Enter)).last(), Some(&Action::Close));
 }
+#[test]
+fn page_dots_follow_the_page() {
+    let mut m = model();
+    // Qua trait object, như app giữ model: Task 9 đọc `page_dots()` rồi đưa cho `Island::set_page`.
+    assert_eq!(PanelModel::page_dots(&m), Some((0, PAGES as usize)));
+    m.input(PanelInput::Page(1));
+    assert_eq!(PanelModel::page_dots(&m), Some((1, PAGES as usize)));
+    // Bảng không phân trang: mặc định không có.
+    let c = CustomizeModel::new(Appearance::default());
+    assert_eq!(PanelModel::page_dots(&c), None);
+}

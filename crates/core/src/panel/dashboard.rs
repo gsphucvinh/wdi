@@ -878,6 +878,10 @@ impl PanelModel for DashboardModel {
         (self.focused && self.search_visible()).then_some(SEARCH)
     }
 
+    fn page_dots(&self) -> Option<(usize, usize)> {
+        Some((usize::try_from(self.page).unwrap_or(0), usize::try_from(PAGES).unwrap_or(0)))
+    }
+
     fn holds_open(&self) -> bool {
         !self.field.display(true).is_empty() || self.quick_running || self.thumbs.is_some()
     }

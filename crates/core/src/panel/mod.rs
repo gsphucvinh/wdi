@@ -289,6 +289,11 @@ pub trait PanelModel {
     fn input(&mut self, i: PanelInput) -> Vec<Action>;
     /// Ô nhập đang nhận phím (nếu có).
     fn focused_input(&self) -> Option<WidgetId>;
+    /// Bảng nhiều trang: (trang hiện tại từ 0, tổng số trang) để render vẽ cột chấm và lật trang. Mặc định
+    /// không phân trang. App đưa cho `Island::set_page` (gọi trước `set_panel_rows`).
+    fn page_dots(&self) -> Option<(usize, usize)> {
+        None
+    }
     /// Không đóng bảng khi chuột rời đi (đang nhập).
     fn holds_open(&self) -> bool;
     /// Gắn mốc `now` (mili giây, đồng hồ đơn điệu của app) cho các hạn vừa đặt (đếm ngược lỗi, timeout nối —

@@ -28,8 +28,10 @@ pub struct KeyEvent {
 
 /// Phím sửa của ô nhập: khi đang bắt, chúng cũng đi qua đường post (cùng hàng với ký tự đã bắt), vì message post
 /// được lấy trước input — đi hai đường thì "x, Backspace, y" gõ nhanh có thể thành "y, Backspace".
-/// Backspace, Enter, Esc, End, Home, Left, Right, Delete.
-pub const EDIT_KEYS: [u32; 8] = [VK_BACK, 0x0D, 0x1B, 0x23, 0x24, 0x25, 0x27, 0x2E];
+/// Backspace, Enter, Esc, End, Home, Left, Right, Delete, và (dashboard 1b) Tab, Up, Down: ô tìm đổi hàng chọn /
+/// công cụ web bằng chúng, nên cũng không được đảo thứ tự với chữ vừa gõ. Ctrl+Enter là phím tắt (`ctrl_or_alt`):
+/// đi đường thường, island nhận `WM_KEYDOWN` thật và đọc Ctrl lúc xử lý.
+pub const EDIT_KEYS: [u32; 11] = [VK_BACK, 0x0D, 0x1B, 0x23, 0x24, 0x25, 0x27, 0x2E, 0x09, 0x26, 0x28];
 
 /// Thứ đưa thẳng vào ô nhập (lớp hệ thống post cho cửa sổ island, theo đúng thứ tự).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
