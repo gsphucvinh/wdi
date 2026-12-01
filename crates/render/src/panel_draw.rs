@@ -187,6 +187,13 @@ impl Painter<'_> {
                 }
             }
             Row::Sample { pill_dip, line } => self.sample(*pill_dip, *line, r),
+            // Hàng dashboard 1b: Task 8 vẽ.
+            Row::Search { .. }
+            | Row::AppStrip { .. }
+            | Row::TileGrid { .. }
+            | Row::Result { .. }
+            | Row::TrayGrid
+            | Row::Footer { .. } => {}
         }
     }
 

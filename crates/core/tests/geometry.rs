@@ -49,14 +49,13 @@ const FHD: Rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
     assert_eq!(tray_icon_px(2.0), 40);
 }
 
-#[test] fn tray_slots_fit_inside_expanded_pill() {
+/// 1b: viên thuốc mở rộng chỉ còn hàng 1 (đồng hồ + icon hệ thống), cao đúng hàng 1.
+#[test] fn expanded_is_single_row() {
     for scale in [1.0, 1.25, 1.5] {
         let (pill, _) = pill_at(1.0, scale);
-        let n = max_tray_icons(scale);
-        assert!(n >= 8, "scale {scale}: {n}");
-        let last = tray_icon_slot(n - 1, scale);
-        assert!(last.right as f32 <= pill.right && last.bottom as f32 <= pill.bottom, "scale {scale}");
-        assert!(tray_icon_slot(0, scale).top as f32 >= pill_at(0.0, scale).0.bottom);
+        let (idle, _) = pill_at(0.0, scale);
+        assert_eq!((pill.top, pill.bottom), (idle.top, idle.bottom), "scale {scale}");
+        assert_eq!(pill.width(), (PILL_EXPANDED_DIP.0 * scale).round(), "scale {scale}");
     }
 }
 
@@ -94,14 +93,23 @@ const FHD: Rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
     assert_eq!(hit_test(cx, 12, PillState::Idle, 1.0, shape_idle(), &[], 0, None), Hit::Pill);
     assert_eq!(hit_test(5, 60, PillState::Idle, 1.0, shape_idle(), &[], 0, None), Hit::Transparent);
 }
-#[test] fn hit_expanded_tray_and_system() {
-    // Ô khay trả id ổn định của icon trong ô đó, không phải vị trí.
-    let s = tray_icon_slot(2, 1.0);
-    assert_eq!(hit_test(s.left + 2, s.top + 2, PillState::Expanded, 1.0, shape_idle(), &[70, 71, 72], 0, None), Hit::TrayIcon(72));
-    let s = tray_icon_slot(5, 1.0);
-    assert_eq!(hit_test(s.left + 2, s.top + 2, PillState::Expanded, 1.0, shape_idle(), &[70, 71, 72], 0, None), Hit::Pill);
+/// 1b: trạng thái mở rộng không còn hàng khay: không điểm nào trả `Hit::TrayIcon`, kể cả khi có icon khay.
+#[test] fn expanded_has_no_tray_row() {
+    for scale in [1.0, 1.25] {
+        let (w, h) = window_size(scale);
+        for y in 0..h {
+            for x in (0..w).step_by(3) {
+                let hit = hit_test(x, y, PillState::Expanded, scale, shape_idle(), &[70, 71, 72], 3, None);
+                assert!(!matches!(hit, Hit::TrayIcon(_)), "({x}, {y}) at {scale}: {hit:?}");
+                let shown = hit_test_shown(x, y, PillState::Expanded, shape_expanded(), scale, &[70, 71, 72], 3, None);
+                assert!(!matches!(shown, Hit::TrayIcon(_)), "shown ({x}, {y}) at {scale}: {shown:?}");
+            }
+        }
+    }
     let s = sys_icon_slot(1, 3, 1.0);
-    assert_eq!(hit_test(s.left + 1, s.top + 1, PillState::Expanded, 1.0, shape_idle(), &[], 3, None), Hit::System(1));
+    assert_eq!(hit_test(s.left + 1, s.top + 1, PillState::Expanded, 1.0, shape_idle(), &[70], 3, None), Hit::System(1));
+    let (p, _) = pill_at(1.0, 1.0);
+    assert_eq!(hit_test(p.left as i32 + 30, 15, PillState::Expanded, 1.0, shape_idle(), &[70], 3, None), Hit::Pill);
 }
 
 // --- Bảng hệ thống (Task 4) ---
@@ -111,12 +119,13 @@ use windypill_core::panel::widgets::Row;
 use windypill_core::panel::{PanelKind, WidgetId};
 
 /// Số chép từ lần chạy `pill_at` trên code trước Task 4 (33f7b99), scale 1.25; O6 dịch phải 1 px (cửa sổ rộng
-/// thêm cho spring nảy từ idle 100 DIP, tâm khung từ 285 sang 286).
+/// thêm cho spring nảy từ idle 100 DIP, tâm khung từ 285 sang 286). 1b Task 4: cửa sổ rộng cho dashboard 540 DIP
+/// (tâm khung 392) và mở rộng chỉ còn một hàng (cao 26 DIP, bo tròn hai đầu).
 #[test] fn pill_at_unchanged() {
     let want = [
-        (0.0, RectF { left: 206.0, top: 4.0, right: 366.0, bottom: 37.0 }, 16.25),
-        (0.5, RectF { left: 127.25, top: 4.0, right: 444.75, bottom: 66.5 }, 21.875),
-        (1.0, RectF { left: 49.0, top: 4.0, right: 524.0, bottom: 97.0 }, 27.5),
+        (0.0, RectF { left: 312.0, top: 4.0, right: 472.0, bottom: 37.0 }, 16.25),
+        (0.5, RectF { left: 233.25, top: 4.0, right: 550.75, bottom: 36.5 }, 16.25),
+        (1.0, RectF { left: 155.0, top: 4.0, right: 630.0, bottom: 37.0 }, 16.25),
     ];
     for (p, rect, rad) in want {
         assert_eq!(pill_at(p, 1.25), (rect, rad), "progress {p}");
@@ -235,4 +244,90 @@ use windypill_core::appearance::Appearance;
     assert_eq!(clock_rect_for(tall, shape_expanded(), s), clock_rect(s));
     let mid = clock_rect_for(tall, lerp_shape(tall, shape_expanded(), 0.5), s);
     assert!(mid.bottom < at_idle.bottom && mid.bottom > clock_rect(s).bottom);
+}
+
+// --- Dashboard 1b (Task 4) ---
+
+use windypill_core::panel::layout::layout_panel_with;
+
+fn dash_rows() -> Vec<Row> {
+    vec![
+        Row::Search { id: WidgetId(50), placeholder: "Tìm".into(), display: String::new(), cursor: 0, focused: false },
+        Row::TrayGrid,
+        Row::Footer { left: vec![(WidgetId(60), String::new(), "Cài đặt")], right: vec![] },
+    ]
+}
+
+/// Bố cục dashboard dựng như island: bề rộng vùng nội dung của `shape_dashboard(0)`.
+fn dash_layout(scale: f32, tray: usize) -> (windypill_core::panel::layout::PanelLayout, Rect) {
+    let width = panel_content_rect(shape_dashboard(0.0), scale).width();
+    let layout = layout_panel_with(&dash_rows(), width, scale, tray, 10_000);
+    let content = panel_content_rect(shape_dashboard(layout.viewport_height as f32 / scale), scale);
+    (layout, content)
+}
+
+#[test] fn dashboard_shape_and_budget() {
+    assert_eq!(DASHBOARD_WIDTH_DIP, 540.0);
+    let s = shape_dashboard(100.0);
+    assert_eq!((s.w, s.h, s.radius), (540.0, shape_panel(100.0).h, shape_panel(100.0).radius));
+    assert_eq!(shape_for_panel(PanelKind::Dashboard, 100.0), s);
+    assert_eq!(shape_for_panel(PanelKind::Volume, 100.0), shape_panel(100.0));
+    assert_eq!(dashboard_max_height_px(1040), 624);
+    assert_eq!(dashboard_max_height_px(1000), 600);
+    // Cửa sổ đủ cho spring nảy từ idle nhỏ nhất tới dashboard.
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let (w, _) = window_size(scale);
+        let m = SHADOW_MARGIN_DIP * scale;
+        let idle = Shape { w: 100.0, h: 22.0, radius: 11.0, lift: 0.0 };
+        let (p, _) = pill_rect(lerp_shape(idle, shape_dashboard(100.0), OVERSHOOT_MAX), scale, false);
+        assert!(p.left >= m - 1.0 && p.right <= w as f32 - m + 1.0, "scale {scale}");
+    }
+}
+
+#[test] fn panel_head_vs_body() {
+    for scale in [1.0, 1.25, 1.5] {
+        let (layout, content) = dash_layout(scale, 0);
+        let state = PillState::Panel(PanelKind::Dashboard);
+        let hit = |x: i32, y: i32| hit_test(x, y, state, scale, shape_idle(), &[], 4, Some((&layout, 0)));
+        let (pill, _) = pill_rect(shape_dashboard(layout.viewport_height as f32 / scale), scale, true);
+        let row1_y = (pill.top as i32 + clock_rect(scale).bottom as i32) / 2;
+        // Hàng 1, không trúng icon: giữa, và sát trái (ngoài bề ngang 380 DIP của bảng hệ thống).
+        let cx = (pill.left + pill.right) as i32 / 2;
+        assert_eq!(hit(cx, row1_y), Hit::PanelHead, "centre at {scale}");
+        assert_eq!(hit(pill.left as i32 + dip_to_px(24.0, scale), row1_y), Hit::PanelHead, "left at {scale}");
+        // Icon hệ thống ở hàng 1.
+        let s = sys_icon_slot(3, 4, scale);
+        assert_eq!(hit((s.left + s.right) / 2, (s.top + s.bottom) / 2), Hit::System(3), "sys at {scale}");
+        // Dưới hàng 1: widget, hoặc thân bảng.
+        let search = layout.rect_of(WidgetId(50)).unwrap();
+        assert_eq!(hit(content.left + search.left + 4, content.top + search.top + 4), Hit::Panel(WidgetId(50)), "search at {scale}");
+        let gap_y = content.top - 1;
+        assert_eq!(hit(cx, gap_y), Hit::PanelBody, "gap at {scale}");
+        assert_eq!(hit(cx, pill.bottom as i32 - 2), Hit::PanelBody, "bottom pad at {scale}");
+        assert_eq!(hit(cx, pill.bottom as i32 + 3), Hit::Transparent, "below at {scale}");
+        // Lúc hiệu ứng: cùng quy tắc theo hình đang vẽ.
+        let shape = shape_dashboard(layout.viewport_height as f32 / scale);
+        let shown = |x: i32, y: i32| hit_test_shown(x, y, state, shape, scale, &[], 4, Some((&layout, 0)));
+        assert_eq!(shown(cx, row1_y), Hit::PanelHead, "shown head at {scale}");
+        assert_eq!(shown(cx, gap_y), Hit::PanelBody, "shown body at {scale}");
+    }
+}
+
+#[test] fn tray_grid_hits_tray_ids() {
+    let scale = 1.25;
+    let (layout, content) = dash_layout(scale, 3);
+    let row = layout.rows[1];
+    let state = PillState::Panel(PanelKind::Dashboard);
+    let ids = [70u64, 71, 72];
+    for (i, id) in ids.iter().enumerate() {
+        let c = windypill_core::panel::layout::tray_grid_cell(row, i, scale);
+        let (x, y) = (content.left + (c.left + c.right) / 2, content.top + (c.top + c.bottom) / 2);
+        assert_eq!(hit_test(x, y, state, scale, shape_idle(), &ids, 0, Some((&layout, 0))), Hit::TrayIcon(*id));
+        let shape = shape_dashboard(layout.viewport_height as f32 / scale);
+        assert_eq!(hit_test_shown(x, y, state, shape, scale, &ids, 0, Some((&layout, 0))), Hit::TrayIcon(*id));
+    }
+    // Ô thứ tư (không có icon): thân bảng.
+    let c = windypill_core::panel::layout::tray_grid_cell(row, 3, scale);
+    let (x, y) = (content.left + (c.left + c.right) / 2, content.top + (c.top + c.bottom) / 2);
+    assert_eq!(hit_test(x, y, state, scale, shape_idle(), &ids, 0, Some((&layout, 0))), Hit::PanelBody);
 }

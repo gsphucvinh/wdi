@@ -334,3 +334,121 @@ fn slider_wheel_hit_at_every_scale() {
         assert_eq!(wheel(at(row.right - 2, cy)), None, "label at {scale}");
     }
 }
+// --- Dashboard 1b (Task 4): hàng mới, vùng trang ---
+
+/// Bề rộng vùng nội dung dashboard ở 100%: 540 − 2 × 10 DIP.
+const DW: i32 = 520;
+
+fn cell(id: u32) -> AppCell {
+    AppCell { id: WidgetId(id), icon: id as u64, name: format!("App {id}"), count: 1, active: false, flashing: false }
+}
+
+fn strip(n: u32, more: Option<(WidgetId, usize)>) -> Row {
+    Row::AppStrip { apps: (0..n).map(|i| cell(100 + i)).collect(), more }
+}
+
+#[test]
+fn app_strip_two_rows_capacity() {
+    assert_eq!(app_capacity(540.0 - 2.0 * 10.0 - 14.0), 14);
+    assert_eq!(app_capacity(70.0), 2);
+}
+
+#[test]
+fn app_strip_hit_each_cell() {
+    let l = layout_panel(&[strip(13, Some((WidgetId(99), 6)))], DW, 1.0);
+    // 14 ô (13 app + `⋯ +N`): 7 mỗi hàng, ô 62 × 64, khe 8 → 2 hàng.
+    assert_eq!(l.rows[0].height(), 64 + 8 + 64);
+    for i in 0..14u32 {
+        let (col, row) = ((i % 7) as i32, (i / 7) as i32);
+        let (x, y) = (col * 70 + 31, row * 72 + 32);
+        let want = if i == 13 { WidgetId(99) } else { WidgetId(100 + i) };
+        assert_eq!(l.hit(x, y, 0), Some(want), "cell {i}");
+    }
+    // Khe giữa hai ô và giữa hai hàng: không trúng.
+    assert_eq!(l.hit(65, 10, 0), None);
+    assert_eq!(l.hit(10, 67, 0), None);
+    // Một hàng khi ít app.
+    let l = layout_panel(&[strip(3, None)], DW, 1.0);
+    assert_eq!(l.rows[0].height(), 64);
+    assert_eq!(l.hit(3 * 70 + 31, 32, 0), None);
+}
+
+#[test]
+fn tile_grid_five_columns() {
+    let tiles = (0..6u32)
+        .map(|i| Tile { id: WidgetId(200 + i), icon: String::new(), title: format!("Ô {i}"), subtitle: "…".into() })
+        .collect();
+    let l = layout_panel(&[Row::TileGrid { tiles, plus: Some(WidgetId(299)) }], DW, 1.0);
+    // 7 ô → 2 hàng, ô cao 72, khe 8.
+    assert_eq!(l.rows[0].height(), 72 + 8 + 72);
+    let r: Vec<_> = (0..6u32).map(|i| l.rect_of(WidgetId(200 + i)).unwrap()).collect();
+    let plus = l.rect_of(WidgetId(299)).unwrap();
+    for i in 1..5 {
+        assert_eq!(r[i].top, r[0].top);
+        assert_eq!(r[i].left, r[i - 1].right + 8, "gap {i}");
+        assert_eq!(r[i].height(), 72);
+    }
+    // Năm cột vừa vùng trang (trừ cột chấm 14 DIP).
+    assert!(r[4].right <= DW - 14 && r[4].right >= DW - 14 - 2);
+    assert_eq!((r[5].left, r[5].top), (r[0].left, r[0].bottom + 8));
+    assert_eq!((plus.left, plus.top), (r[1].left, r[5].top));
+    assert_eq!(l.hit(r[3].left + 5, r[3].top + 5, 0), Some(WidgetId(203)));
+}
+
+fn footer() -> Row {
+    Row::Footer {
+        left: vec![(WidgetId(1), String::new(), "Cài đặt"), (WidgetId(2), String::new(), "App chạy nền"), (WidgetId(3), String::new(), "Nguồn")],
+        right: vec![(WidgetId(4), String::new(), "Start")],
+    }
+}
+
+#[test]
+fn footer_hits_left_and_right() {
+    let l = layout_panel(&[footer()], DW, 1.0);
+    let row = l.rows[0];
+    assert_eq!(row.height(), 30);
+    let y = row.top + 15;
+    let left: Vec<_> = (1..=3).map(|i| l.rect_of(WidgetId(i)).unwrap()).collect();
+    assert_eq!(left[0].left, 0);
+    assert!(left[0].right <= left[1].left && left[1].right <= left[2].left);
+    assert_eq!(l.hit(left[0].left + 3, y, 0), Some(WidgetId(1)));
+    assert_eq!(l.hit(left[1].left + 3, y, 0), Some(WidgetId(2)));
+    assert_eq!(l.hit(left[2].left + 3, y, 0), Some(WidgetId(3)));
+    assert_eq!(l.rect_of(WidgetId(4)).unwrap().right, DW);
+    assert_eq!(l.hit(DW - 3, y, 0), Some(WidgetId(4)));
+    assert_eq!(l.hit(DW / 2, y, 0), None);
+}
+
+#[test]
+fn page_area_excludes_footer() {
+    let search = Row::Search { id: WidgetId(50), placeholder: "Tìm".into(), display: String::new(), cursor: 0, focused: true };
+    let result = Row::Result { id: WidgetId(51), icon: None, title: "Notepad".into(), secondary: "App".into(), selected: true };
+    let l = layout_panel(&[search, strip(3, None), result, footer()], DW, 1.0);
+    let h: Vec<i32> = l.rows.iter().map(|r| r.height()).collect();
+    assert_eq!(h, vec![36, 64, 36, 30]);
+    assert_eq!(l.page_area(), Rect { left: 0, top: 0, right: DW, bottom: 36 + 64 + 36 });
+    assert_eq!(l.page_area().bottom, l.rows[3].top);
+    assert_eq!(l.hit(10, 18, 0), Some(WidgetId(50)));
+    assert_eq!(l.hit(10, 100 + 18, 0), Some(WidgetId(51)));
+    // Cột chấm mép phải vùng trang không thuộc hàng nào.
+    assert_eq!(l.hit(DW - 5, 18, 0), None);
+    // Không có footer: vùng trang là mọi hàng.
+    let l = layout_panel(&[strip(3, None)], DW, 1.0);
+    assert_eq!(l.page_area(), Rect { left: 0, top: 0, right: DW, bottom: 64 });
+}
+
+#[test]
+fn tray_grid_height_follows_count() {
+    let l = layout_panel_with(&[Row::TrayGrid, footer()], DW, 1.0, 0, 1000);
+    let one = l.rows[0].height();
+    assert!(one > 0);
+    let cols = tray_grid_cols(DW, 1.0);
+    let l = layout_panel_with(&[Row::TrayGrid, footer()], DW, 1.0, cols + 1, 1000);
+    assert_eq!(l.rows[0].height(), 2 * one);
+    // Khay không có hot widget: geometry trả `Hit::TrayIcon`.
+    assert_eq!(l.hit(5, 5, 0), None);
+    assert_eq!(l.tray_at(tray_grid_cell(l.rows[0], cols, 1.0).left + 2, one + 2, 0, cols + 1, 1.0), Some(cols));
+    // Khung nhìn theo trần truyền vào.
+    let l = layout_panel_with(&[Row::TrayGrid, footer()], DW, 1.0, 0, 20);
+    assert_eq!(l.viewport_height, 20);
+}

@@ -37,6 +37,26 @@ pub const ACTIONS_INSET_DIP: f32 = 4.0;
 /// Hàng mẫu `Sample`: đủ cho viên thuốc cao nhất (34 DIP) + khoảng + vạch dày nhất (8 px).
 pub const SAMPLE_DIP: f32 = 52.0;
 
+// --- Dashboard (1b) ---
+/// Cột chấm trang ở mép phải vùng trang: hàng trang (`Search`, `Result`, lưới) không nhận chuột ở đây.
+pub const PAGE_DOTS_DIP: f32 = 14.0;
+/// Ô tìm và hàng kết quả.
+pub const SEARCH_DIP: f32 = 36.0;
+pub const RESULT_DIP: f32 = 36.0;
+/// Ô app của `AppStrip` (rộng, cao), khe giữa các ô (ngang và dọc), số hàng tối đa.
+pub const APP_CELL_DIP: (f32, f32) = (62.0, 64.0);
+pub const APP_GAP_DIP: f32 = 8.0;
+pub const APP_ROWS: usize = 2;
+/// Lưới ô điều khiển nhanh.
+pub const TILE_COLS: usize = 5;
+pub const TILE_DIP: f32 = 72.0;
+pub const TILE_GAP_DIP: f32 = 8.0;
+/// Ô vuông của lưới icon khay (icon `geometry::tray_icon_px` căn giữa ô).
+pub const TRAY_CELL_DIP: f32 = 36.0;
+/// Footer: cao, nút vuông chỉ icon.
+pub const FOOTER_DIP: f32 = 30.0;
+pub const FOOTER_BUTTON_DIP: f32 = 30.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Hot {
     pub id: WidgetId,
@@ -52,22 +72,97 @@ pub struct PanelLayout {
     pub wheel: Vec<(WidgetId, WidgetId)>,
     pub content_height: i32,
     pub viewport_height: i32,
+    /// Vùng trang: mọi hàng trừ `Footer` (xem `page_area`).
+    page: Rect,
+    /// Hàng `TrayGrid` đầu tiên (nếu có).
+    tray: Option<Rect>,
 }
 
-fn row_dip(row: &Row) -> f32 {
-    match row {
+/// Số ô app (2 hàng) vừa bề rộng `width_dip` (vùng trang, đã trừ cột chấm): ô 62 DIP, khe 8.
+pub fn app_capacity(width_dip: f32) -> usize {
+    APP_ROWS * app_cols(width_dip)
+}
+
+fn app_cols(width_dip: f32) -> usize {
+    let cols = ((width_dip + APP_GAP_DIP) / (APP_CELL_DIP.0 + APP_GAP_DIP)).floor();
+    if cols >= 1.0 { cols as usize } else { 1 }
+}
+
+/// Bề rộng (px) của lưới trong hàng rộng `width_px`: trừ cột chấm trang.
+fn page_width(width_px: i32, scale: f32) -> i32 {
+    (width_px - dip_to_px(PAGE_DOTS_DIP, scale)).max(0)
+}
+
+/// Số cột của lưới icon khay trong hàng rộng `width_px` (bề rộng vùng nội dung, chưa trừ cột chấm).
+pub fn tray_grid_cols(width_px: i32, scale: f32) -> usize {
+    let cell = dip_to_px(TRAY_CELL_DIP, scale).max(1);
+    ((page_width(width_px, scale) / cell) as usize).max(1)
+}
+
+/// Ô thứ `index` của lưới icon khay trong hàng `row` (toạ độ như `row`), xếp từ trái sang, từ trên xuống.
+pub fn tray_grid_cell(row: Rect, index: usize, scale: f32) -> Rect {
+    let cell = dip_to_px(TRAY_CELL_DIP, scale);
+    let cols = tray_grid_cols(row.width(), scale);
+    let (col, line) = ((index % cols) as i32, (index / cols) as i32);
+    let left = row.left + col * cell;
+    let top = row.top + line * cell;
+    Rect { left, top, right: left + cell, bottom: top + cell }
+}
+
+/// Số hàng lưới cho `n` ô, `cols` mỗi hàng: ít nhất 1 (hàng rỗng vẫn giữ chỗ).
+fn grid_lines(n: usize, cols: usize) -> i32 {
+    n.div_ceil(cols.max(1)).max(1) as i32
+}
+
+/// Ô thứ `index` của dải app trong hàng `r`.
+fn app_cell_rect(r: Rect, index: usize, cols: usize, scale: f32) -> Rect {
+    let (w, h, gap) = (dip_to_px(APP_CELL_DIP.0, scale), dip_to_px(APP_CELL_DIP.1, scale), dip_to_px(APP_GAP_DIP, scale));
+    let (col, line) = ((index % cols) as i32, (index / cols) as i32);
+    let left = r.left + col * (w + gap);
+    let top = r.top + line * (h + gap);
+    Rect { left, top, right: left + w, bottom: top + h }
+}
+
+/// Ô thứ `index` của lưới ô điều khiển nhanh trong hàng `r`: 5 cột rộng bằng nhau trong vùng trang.
+fn tile_rect(r: Rect, index: usize, scale: f32) -> Rect {
+    let (h, gap) = (dip_to_px(TILE_DIP, scale), dip_to_px(TILE_GAP_DIP, scale));
+    let n = TILE_COLS as i32;
+    let room = (page_width(r.width(), scale) - gap * (n - 1)).max(0);
+    let (col, line) = ((index % TILE_COLS) as i32, (index / TILE_COLS) as i32);
+    let top = r.top + line * (h + gap);
+    Rect { left: r.left + room * col / n + gap * col, top, right: r.left + room * (col + 1) / n + gap * col, bottom: top + h }
+}
+
+/// Chiều cao (px) của hàng; `width_px`: bề rộng hàng; `tray_count`: số icon khay cho `TrayGrid`.
+fn row_px(row: &Row, width_px: i32, scale: f32, tray_count: usize) -> i32 {
+    let px = |dip: f32| dip_to_px(dip, scale);
+    let dip = match row {
         Row::BigValue { .. } => BIG_VALUE_DIP,
         Row::Input { .. } => INPUT_DIP,
         Row::Status { .. } => STATUS_DIP,
         Row::Separator => SEPARATOR_DIP,
         Row::Sample { .. } => SAMPLE_DIP,
+        Row::Search { .. } => SEARCH_DIP,
+        Row::Result { .. } => RESULT_DIP,
+        Row::Footer { .. } => FOOTER_DIP,
         Row::Header { .. }
         | Row::Slider { .. }
         | Row::Item { .. }
         | Row::Segmented { .. }
         | Row::Link { .. }
         | Row::Actions(_) => ROW_DIP,
-    }
+        Row::AppStrip { apps, more } => {
+            let cols = app_cols(page_width(width_px, scale) as f32 / scale);
+            let lines = grid_lines(apps.len() + usize::from(more.is_some()), cols).min(APP_ROWS as i32);
+            return lines * px(APP_CELL_DIP.1) + (lines - 1) * px(APP_GAP_DIP);
+        }
+        Row::TileGrid { tiles, plus } => {
+            let lines = grid_lines(tiles.len() + usize::from(plus.is_some()), TILE_COLS);
+            return lines * px(TILE_DIP) + (lines - 1) * px(TILE_GAP_DIP);
+        }
+        Row::TrayGrid => return grid_lines(tray_count, tray_grid_cols(width_px, scale)) * px(TRAY_CELL_DIP),
+    };
+    px(dip)
 }
 
 /// Ô của từng nút trong hàng `Actions` `r` (px): `n` nút rộng bằng nhau, cách nhau `ACTIONS_GAP_DIP`, thụt
@@ -144,12 +239,40 @@ fn row_hots(row: &Row, r: Rect, scale: f32, hots: &mut Vec<Hot>) {
                 push_button(hots, b, rect);
             }
         }
+        Row::Search { id, .. } | Row::Result { id, .. } => {
+            hots.push(Hot { id: *id, rect: Rect { right: r.left + page_width(r.width(), scale), ..r } });
+        }
+        Row::AppStrip { apps, more } => {
+            let cols = app_cols(page_width(r.width(), scale) as f32 / scale);
+            let ids = apps.iter().map(|a| a.id).chain(more.map(|(id, _)| id));
+            for (i, id) in ids.take(cols * APP_ROWS).enumerate() {
+                hots.push(Hot { id, rect: app_cell_rect(r, i, cols, scale) });
+            }
+        }
+        Row::TileGrid { tiles, plus } => {
+            for (i, id) in tiles.iter().map(|t| t.id).chain(*plus).enumerate() {
+                hots.push(Hot { id, rect: tile_rect(r, i, scale) });
+            }
+        }
+        Row::Footer { left, right } => {
+            let w = px(FOOTER_BUTTON_DIP);
+            for (i, (id, _, _)) in left.iter().enumerate() {
+                let x = r.left + i as i32 * w;
+                hots.push(Hot { id: *id, rect: Rect { left: x, right: x + w, ..r } });
+            }
+            let start = r.right - right.len() as i32 * w;
+            for (i, (id, _, _)) in right.iter().enumerate() {
+                let x = start + i as i32 * w;
+                hots.push(Hot { id: *id, rect: Rect { left: x, right: x + w, ..r } });
+            }
+        }
         Row::Header { toggle: None, .. }
         | Row::Item { enabled: false, .. }
         | Row::BigValue { .. }
         | Row::Status { .. }
         | Row::Separator
-        | Row::Sample { .. } => {}
+        | Row::Sample { .. }
+        | Row::TrayGrid => {}
     }
 }
 
@@ -157,14 +280,31 @@ fn row_hots(row: &Row, r: Rect, scale: f32, hots: &mut Vec<Hot>) {
 /// hàng chiếm `0..width_px`, không thụt thêm.
 /// Chiều cao mỗi hàng làm tròn riêng từ DIP; khung nhìn cao tối đa `PANEL_MAX_DIP`, dài hơn thì cuộn.
 pub fn layout_panel(rows: &[Row], width_px: i32, scale: f32) -> PanelLayout {
+    layout_panel_with(rows, width_px, scale, 0, dip_to_px(PANEL_MAX_DIP, scale))
+}
+
+/// Như `layout_panel`, cho dashboard: `tray_count` = số icon khay của `Row::TrayGrid` (quyết định chiều cao
+/// lưới), `max_viewport_px` = trần khung nhìn (px) thay cho `PANEL_MAX_DIP`.
+pub fn layout_panel_with(rows: &[Row], width_px: i32, scale: f32, tray_count: usize, max_viewport_px: i32) -> PanelLayout {
     let mut rects = Vec::with_capacity(rows.len());
     let mut hots = Vec::new();
     let mut wheel = Vec::new();
+    let mut tray = None;
+    let mut page: Option<Rect> = None;
     let mut top = 0;
     for row in rows {
-        let r = Rect { left: 0, top, right: width_px, bottom: top + dip_to_px(row_dip(row), scale) };
+        let r = Rect { left: 0, top, right: width_px, bottom: top + row_px(row, width_px, scale, tray_count) };
         row_hots(row, r, scale, &mut hots);
         row_wheel(row, &mut wheel);
+        if matches!(row, Row::TrayGrid) && tray.is_none() {
+            tray = Some(r);
+        }
+        if !matches!(row, Row::Footer { .. }) {
+            page = Some(match page {
+                Some(p) => Rect { top: p.top.min(r.top), bottom: p.bottom.max(r.bottom), ..p },
+                None => r,
+            });
+        }
         rects.push(r);
         top = r.bottom;
     }
@@ -173,11 +313,32 @@ pub fn layout_panel(rows: &[Row], width_px: i32, scale: f32) -> PanelLayout {
         hots,
         wheel,
         content_height: top,
-        viewport_height: top.min(dip_to_px(PANEL_MAX_DIP, scale)),
+        viewport_height: top.min(max_viewport_px.max(0)),
+        page: page.unwrap_or(Rect { left: 0, top: 0, right: width_px, bottom: 0 }),
+        tray,
     }
 }
 
 impl PanelLayout {
+    /// Vùng trang (toạ độ nội dung, chưa trừ cuộn): bao mọi hàng trừ `Footer`. Render lật trang trong vùng này;
+    /// app dùng nó để biết con lăn đổi trang hay không. Không có hàng nào ngoài footer: cao 0.
+    pub fn page_area(&self) -> Rect {
+        self.page
+    }
+
+    /// Ô icon khay của lưới `TrayGrid` tại `x, y` (toạ độ khung nhìn như `hit`), trong `count` icon.
+    pub fn tray_at(&self, x: i32, y: i32, scroll: i32, count: usize, scale: f32) -> Option<usize> {
+        let row = self.tray?;
+        if y < 0 || y >= self.viewport_height {
+            return None;
+        }
+        let y = y + scroll;
+        if !row.contains(x, y) {
+            return None;
+        }
+        (0..count).find(|&i| tray_grid_cell(row, i, scale).contains(x, y))
+    }
+
     /// `x, y` tính từ gốc khung nhìn; điểm ngoài khung nhìn không trúng gì.
     pub fn hit(&self, x: i32, y: i32, scroll: i32) -> Option<WidgetId> {
         if y < 0 || y >= self.viewport_height {

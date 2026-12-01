@@ -192,14 +192,20 @@ fn shown_hit_system_icons_only_when_live() {
     assert_eq!(hit_test_shown(x, y, PillState::Idle, narrow, scale, &[], 0, None), Hit::Transparent);
 }
 
+/// 1b: icon khay chỉ còn trong lưới `TrayGrid` của dashboard; người gọi truyền `tray_ids` rỗng khi lưới đang mờ.
 #[test]
 fn shown_hit_tray_icons_only_when_live() {
+    use windypill_core::panel::layout::{layout_panel_with, tray_grid_cell};
     let scale = 1.0;
-    let slot = tray_icon_slot(1, scale);
-    let (x, y) = (slot.left + 2, slot.top + 2);
-    let s = shape_expanded();
-    assert_eq!(hit_test_shown(x, y, PillState::Expanded, s, scale, &[7, 8], 0, None), Hit::TrayIcon(8));
-    assert_eq!(hit_test_shown(x, y, PillState::Expanded, s, scale, &[], 0, None), Hit::Pill);
+    let width = panel_content_rect(shape_dashboard(0.0), scale).width();
+    let layout = layout_panel_with(&[Row::TrayGrid], width, scale, 2, 10_000);
+    let s = shape_dashboard(layout.viewport_height as f32 / scale);
+    let content = panel_content_rect(s, scale);
+    let slot = tray_grid_cell(layout.rows[0], 1, scale);
+    let (x, y) = (content.left + slot.left + 2, content.top + slot.top + 2);
+    let dash = PillState::Panel(PanelKind::Dashboard);
+    assert_eq!(hit_test_shown(x, y, dash, s, scale, &[7, 8], 0, Some((&layout, 0))), Hit::TrayIcon(8));
+    assert_eq!(hit_test_shown(x, y, dash, s, scale, &[], 0, Some((&layout, 0))), Hit::PanelBody);
 }
 
 #[test]

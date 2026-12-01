@@ -6,9 +6,8 @@
 //!  ┌───────────────────────────────────────────────┐
 //!  │          ╭──────── idle 128×26 ────────╮       │  ← cách mép trên PILL_TOP
 //!  │   ╭──────┴─────────────────────────────┴──╮    │
-//!  │   │ Thứ 2, 30/11      20:37      🔊 📶 🔋 │    │  hàng 1 = đúng hàng của idle
-//!  │   │ [app][app][app]…                      │    │  hàng 2 = icon khay
-//!  │   ╰───────────────────────────────────────╯    │
+//!  │   │ Thứ 2, 30/11      20:37      🔊 📶 🔋 │    │  hàng 1 = đúng hàng của idle (1b: mở rộng chỉ
+//!  │   ╰───────────────────────────────────────╯    │  còn hàng này; icon khay ở dashboard ⌃)
 //!  │              (shadow)                          │
 //!  └───────────────────────────────────────────────┘
 //! ```
@@ -67,12 +66,19 @@ pub enum PillState {
 
 pub const PILL_TOP_DIP: f32 = 3.0;
 pub const PILL_IDLE_DIP: (f32, f32) = (128.0, 26.0);
-pub const PILL_EXPANDED_DIP: (f32, f32) = (380.0, 74.0);
+/// Viên thuốc mở rộng (rê 300 ms): một hàng, đúng hàng 1 (đồng hồ, ngày, icon hệ thống); không còn hàng khay.
+pub const PILL_EXPANDED_DIP: (f32, f32) = (380.0, 26.0);
 pub const PILL_IDLE_RADIUS_DIP: f32 = 13.0;
+/// Bán kính góc của bảng và dashboard (viên thuốc mở rộng một hàng bo tròn hai đầu).
 pub const PILL_EXPANDED_RADIUS_DIP: f32 = 22.0;
+/// Dashboard (1b): rộng 540 DIP; bảng hệ thống giữ `PILL_EXPANDED_DIP.0`.
+pub const DASHBOARD_WIDTH_DIP: f32 = 540.0;
+/// Dashboard cao tối đa 60% chiều cao vùng làm việc của màn hình chứa island.
+pub const DASHBOARD_MAX_HEIGHT_PCT: i32 = 60;
 /// Lề trong của viên thuốc mở rộng.
 pub const CONTENT_PAD_DIP: f32 = 18.0;
-/// Hàng icon khay: cách hàng 1 bao nhiêu, cỡ icon danh nghĩa, khoảng cách giữa các icon.
+/// Hàng icon khay cũ (trước 1b) dưới hàng 1: còn cho `tray_icon_px`; `tray_icon_slot` nằm ngoài viên thuốc
+/// mở rộng một hàng (render 1b bỏ hẳn). Cỡ icon danh nghĩa, khoảng cách giữa các icon.
 pub const TRAY_ROW_GAP_DIP: f32 = 10.0;
 pub const TRAY_ICON_DIP: f32 = 20.0;
 pub const TRAY_ICON_GAP_DIP: f32 = 10.0;
@@ -118,8 +124,9 @@ fn smallest_idle() -> Shape {
     Shape { w, h, radius: h / 2.0, lift: 0.0 }
 }
 
+/// Mở rộng một hàng: bo tròn hai đầu (bán kính nửa chiều cao).
 pub fn shape_expanded() -> Shape {
-    Shape { w: PILL_EXPANDED_DIP.0, h: PILL_EXPANDED_DIP.1, radius: PILL_EXPANDED_RADIUS_DIP, lift: 0.0 }
+    Shape { w: PILL_EXPANDED_DIP.0, h: PILL_EXPANDED_DIP.1, radius: PILL_EXPANDED_DIP.1 / 2.0, lift: 0.0 }
 }
 
 /// Vạch của trạng thái `Line`: cao `line_thickness_px` pixel vật lý, rộng `line_width_dip`, bán kính = nửa
@@ -139,6 +146,26 @@ pub fn shape_panel(content_dip: f32) -> Shape {
     }
 }
 
+/// Dashboard có vùng nội dung cao `content_dip`: như `shape_panel` nhưng rộng `DASHBOARD_WIDTH_DIP`.
+pub fn shape_dashboard(content_dip: f32) -> Shape {
+    Shape { w: DASHBOARD_WIDTH_DIP, ..shape_panel(content_dip) }
+}
+
+/// Hình của bảng `kind`: dashboard rộng 540 DIP, bảng khác như `shape_panel`.
+pub fn shape_for_panel(kind: PanelKind, content_dip: f32) -> Shape {
+    match kind {
+        PanelKind::Dashboard => shape_dashboard(content_dip),
+        PanelKind::Volume | PanelKind::Battery | PanelKind::Network | PanelKind::Bluetooth | PanelKind::Customize => {
+            shape_panel(content_dip)
+        }
+    }
+}
+
+/// Chiều cao tối đa (px) của dashboard trên màn hình có vùng làm việc cao `work_area_h` px (60%).
+pub fn dashboard_max_height_px(work_area_h: i32) -> i32 {
+    work_area_h.max(0) * DASHBOARD_MAX_HEIGHT_PCT / 100
+}
+
 /// Rộng, cao theo `t` (có thể vượt 1 khi spring nảy); bán kính và độ nâng theo `t` kẹp 0..=1 (vạch không
 /// bao giờ vượt lên trên mép màn hình).
 pub fn lerp_shape(a: Shape, b: Shape, t: f32) -> Shape {
@@ -155,10 +182,11 @@ fn lerp(a: f32, b: f32, t: f32) -> f32 {
 }
 
 /// Kích thước cửa sổ island (px): đủ cho spring nảy từ hình idle nhỏ nhất cấu hình cho phép (không phụ thuộc
-/// cấu hình hiện hành, để đổi cỡ idle không phải dựng lại cửa sổ).
+/// cấu hình hiện hành, để đổi cỡ idle không phải dựng lại cửa sổ). Bề ngang đủ cho hình rộng nhất (dashboard).
 pub fn window_size(scale: f32) -> (i32, i32) {
     let idle = smallest_idle();
-    let w = lerp(idle.w, PILL_EXPANDED_DIP.0, OVERSHOOT_MAX) + 2.0 * SHADOW_MARGIN_DIP;
+    let widest = PILL_EXPANDED_DIP.0.max(DASHBOARD_WIDTH_DIP);
+    let w = lerp(idle.w, widest, OVERSHOOT_MAX) + 2.0 * SHADOW_MARGIN_DIP;
     let h = PILL_TOP_DIP + lerp(idle.h, PILL_EXPANDED_DIP.1, OVERSHOOT_MAX) + SHADOW_MARGIN_DIP;
     // Rộng chẵn: tâm rơi đúng pixel, viên thuốc idle đối xứng và thẳng hàng pixel.
     let w = dip_to_px(w, scale);
@@ -335,13 +363,33 @@ pub fn sys_icon_slot(index: usize, count: usize, scale: f32) -> Rect {
 pub enum Hit {
     Transparent,
     Pill,
-    /// Id ổn định (`tray_proto::TrayIconId`) của icon khay trong ô bị trúng.
+    /// Id ổn định (`tray_proto::TrayIconId`) của icon khay trong ô bị trúng (lưới `Row::TrayGrid` của bảng).
     TrayIcon(u64),
     System(usize),
     /// Widget của bảng đang mở (theo `PanelLayout::hit`).
     Panel(WidgetId),
-    /// Trong viên thuốc của bảng nhưng không trúng icon hay widget nào.
+    /// Hàng 1 của bảng / dashboard (đồng hồ, ngày), không trúng icon hệ thống.
+    PanelHead,
+    /// Trong viên thuốc của bảng, dưới hàng 1, nhưng không trúng icon hay widget nào.
     PanelBody,
+}
+
+/// Widget hoặc ô khay của bảng tại `x, y` (toạ độ cửa sổ) trong vùng nội dung `content`.
+fn panel_widget_hit(x: i32, y: i32, content: Rect, panel: Option<(&PanelLayout, i32)>, tray_ids: &[u64], scale: f32) -> Option<Hit> {
+    let (layout, scroll) = panel?;
+    if !content.contains(x, y) {
+        return None;
+    }
+    let (cx, cy) = (x - content.left, y - content.top);
+    if let Some(id) = layout.hit(cx, cy, scroll) {
+        return Some(Hit::Panel(id));
+    }
+    layout.tray_at(cx, cy, scroll, tray_ids.len(), scale).map(|i| Hit::TrayIcon(tray_ids[i]))
+}
+
+/// Điểm thuộc hàng 1 (theo chiều dọc: trên đáy hàng 1).
+fn in_row1(y: i32, scale: f32) -> bool {
+    (y as f32) < row1(scale).1
 }
 
 /// Điểm (tâm pixel) có nằm trong hình chữ nhật bo góc không.
@@ -359,10 +407,12 @@ fn in_rounded(r: RectF, radius: f32, x: i32, y: i32) -> bool {
     dx * dx + dy * dy <= rad * rad
 }
 
-/// `x, y` là toạ độ cửa sổ. Ô icon được nới ra nửa khoảng cách để dễ bấm.
-/// `tray_ids`: id icon khay theo thứ tự ô (chỉ những icon đang vẽ); ô thứ i trúng → `Hit::TrayIcon(tray_ids[i])`.
+/// `x, y` là toạ độ cửa sổ. Ô icon hệ thống được nới ra nửa khoảng cách để dễ bấm.
+/// `tray_ids`: id icon khay theo thứ tự ô của lưới `Row::TrayGrid` (chỉ ở bảng có lưới khay); ô thứ i trúng →
+/// `Hit::TrayIcon(tray_ids[i])`. Trạng thái mở rộng không có hàng khay (1b).
 /// `panel`: bố cục bảng đang mở và độ cuộn (px), chỉ dùng ở `PillState::Panel`; hình viên thuốc lấy theo
-/// `viewport_height` của bố cục (`None` = bảng chưa có nội dung). `idle`: hình idle hiện hành (`shape_idle_for(&look)`),
+/// `viewport_height` của bố cục (`None` = bảng chưa có nội dung) và theo loại bảng (`shape_for_panel`).
+/// Hàng 1 của bảng (không trúng icon) → `PanelHead`. `idle`: hình idle hiện hành (`shape_idle_for(&look)`),
 /// dùng ở `PillState::Idle`.
 #[allow(clippy::too_many_arguments)]
 pub fn hit_test(
@@ -381,10 +431,6 @@ pub fn hit_test(
     match state {
         PillState::Idle => hit_test_idle(x, y, idle, scale),
         PillState::Expanded => {
-            let tray = tray_ids.len().min(max_tray_icons(scale));
-            if let Some(i) = (0..tray).find(|&i| grow(tray_icon_slot(i, scale)).contains(x, y)) {
-                return Hit::TrayIcon(tray_ids[i]);
-            }
             if let Some(i) = sys_hit() {
                 return Hit::System(i);
             }
@@ -393,22 +439,23 @@ pub fn hit_test(
         }
         // Hình vạch theo `Appearance`, không có ở đây: người gọi dùng `hit_test_shown(.., shape_line(..), ..)`.
         PillState::Line => Hit::Transparent,
-        PillState::Panel(_) => {
+        PillState::Panel(kind) => {
             if let Some(i) = sys_hit() {
                 return Hit::System(i);
             }
             let content_dip = panel.map_or(0.0, |(l, _)| l.viewport_height as f32 / scale);
-            let shape = shape_panel(content_dip);
-            let content = panel_content_rect(shape, scale);
-            if let Some((layout, scroll)) = panel {
-                if content.contains(x, y) {
-                    if let Some(id) = layout.hit(x - content.left, y - content.top, scroll) {
-                        return Hit::Panel(id);
-                    }
-                }
+            let shape = shape_for_panel(kind, content_dip);
+            if let Some(hit) = panel_widget_hit(x, y, panel_content_rect(shape, scale), panel, tray_ids, scale) {
+                return hit;
             }
             let (r, rad) = pill_rect(shape, scale, true);
-            if in_rounded(r, rad, x, y) { Hit::PanelBody } else { Hit::Transparent }
+            if !in_rounded(r, rad, x, y) {
+                Hit::Transparent
+            } else if in_row1(y, scale) {
+                Hit::PanelHead
+            } else {
+                Hit::PanelBody
+            }
         }
     }
 }
@@ -445,19 +492,11 @@ pub fn hit_test_shown(
     if let Some(i) = (0..sys_count).find(|&i| grow(sys_icon_slot(i, sys_count, scale)).contains(x, y)) {
         return Hit::System(i);
     }
-    let tray = tray_ids.len().min(max_tray_icons(scale));
-    if let Some(i) = (0..tray).find(|&i| grow(tray_icon_slot(i, scale)).contains(x, y)) {
-        return Hit::TrayIcon(tray_ids[i]);
-    }
-    if let Some((layout, scroll)) = panel {
-        let content = panel_content_rect(shape, scale);
-        if content.contains(x, y) {
-            if let Some(id) = layout.hit(x - content.left, y - content.top, scroll) {
-                return Hit::Panel(id);
-            }
-        }
+    if let Some(hit) = panel_widget_hit(x, y, panel_content_rect(shape, scale), panel, tray_ids, scale) {
+        return hit;
     }
     match state {
+        PillState::Panel(_) if in_row1(y, scale) => Hit::PanelHead,
         PillState::Panel(_) => Hit::PanelBody,
         PillState::Idle | PillState::Expanded | PillState::Line => Hit::Pill,
     }
