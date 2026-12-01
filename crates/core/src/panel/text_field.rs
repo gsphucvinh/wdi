@@ -12,12 +12,18 @@ const WPA_MAX: usize = 63;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldKind {
     WpaPassword,
+    /// Ô tìm của dashboard: chữ Unicode bất kỳ (tiếng Việt), không ký tự điều khiển.
+    Search,
 }
+
+/// Ô tìm dài tối đa (ký tự).
+const SEARCH_MAX: usize = 128;
 
 impl FieldKind {
     fn max_len(self) -> usize {
         match self {
             Self::WpaPassword => WPA_MAX,
+            Self::Search => SEARCH_MAX,
         }
     }
 
@@ -25,6 +31,7 @@ impl FieldKind {
         match self {
             // Mật khẩu WPA là ASCII in được (0x20–0x7E); Windows từ chối ký tự khác.
             Self::WpaPassword => matches!(c, ' '..='~'),
+            Self::Search => !c.is_control(),
         }
     }
 }
@@ -56,9 +63,17 @@ impl TextField {
             PanelInput::Char(c) => self.insert(std::iter::once(*c)),
             PanelInput::Paste(s) => self.insert(s.chars().filter(|c| *c != '\r' && *c != '\n')),
             PanelInput::Key(k) => self.key(*k),
-            PanelInput::Click(_) | PanelInput::Slide(..) | PanelInput::SlideEnd(_) | PanelInput::Wheel(..) => {
-                FieldEvent::Ignored
-            }
+            PanelInput::Click(_)
+            | PanelInput::Slide(..)
+            | PanelInput::SlideEnd(_)
+            | PanelInput::Wheel(..)
+            | PanelInput::Secondary(_)
+            | PanelInput::Page(_)
+            | PanelInput::Hover(_)
+            | PanelInput::TileMenuPick(_)
+            | PanelInput::Windows(_)
+            | PanelInput::InstalledApps(_)
+            | PanelInput::Files { .. } => FieldEvent::Ignored,
         }
     }
 
@@ -109,6 +124,8 @@ impl TextField {
                 return if self.is_valid() { FieldEvent::Submit } else { FieldEvent::Ignored };
             }
             EditKey::Escape => return FieldEvent::Cancel,
+            // Phím của danh sách kết quả, ô nhập một dòng không dùng.
+            EditKey::Up | EditKey::Down | EditKey::Tab | EditKey::CtrlEnter => return FieldEvent::Ignored,
         }
         if self.cursor == before {
             FieldEvent::Ignored
@@ -134,6 +151,7 @@ impl TextField {
         let n = self.buf.len();
         match self.kind {
             FieldKind::WpaPassword => (WPA_MIN..=WPA_MAX).contains(&n),
+            FieldKind::Search => n > 0,
         }
     }
 

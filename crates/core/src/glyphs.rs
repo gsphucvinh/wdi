@@ -167,3 +167,32 @@ pub fn leaf_svg() -> String {
 pub fn settings_svg() -> String {
     svg(r##"<circle cx="12" cy="12" r="3"/><path d="M12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21M5.6 5.6l1.8 1.8M16.6 16.6l1.8 1.8M5.6 18.4l1.8-1.8M16.6 7.4l1.8-1.8"/>"##)
 }
+/// Mũi tên quay lại (hàng `←`).
+pub fn back_svg() -> String {
+    svg(r##"<path d="M19 12H5M11 6l-6 6 6 6"/>"##)
+}
+
+/// Bánh răng của nút ⚙ ở footer dashboard.
+pub fn gear_svg() -> String {
+    settings_svg()
+}
+
+/// Mũi tên lên `⌃` (App chạy nền).
+pub fn chevron_up_svg() -> String {
+    svg(r##"<path d="M6 15l6-6 6 6"/>"##)
+}
+
+/// Nút nguồn ⏻.
+pub fn power_svg() -> String {
+    svg(r##"<path d="M12 3.5v8"/><path d="M7 6.5a7.5 7.5 0 1 0 10 0"/>"##)
+}
+
+/// Logo Start ⊞: bốn ô vuông.
+pub fn start_svg() -> String {
+    svg(r##"<rect x="4.5" y="4.5" width="6.5" height="6.5" rx="1" fill="#fff"/><rect x="13" y="4.5" width="6.5" height="6.5" rx="1" fill="#fff"/><rect x="4.5" y="13" width="6.5" height="6.5" rx="1" fill="#fff"/><rect x="13" y="13" width="6.5" height="6.5" rx="1" fill="#fff"/>"##)
+}
+
+/// Ba chấm `⋯` (ô `⋯ +N`).
+pub fn more_svg() -> String {
+    svg(r##"<circle cx="5.5" cy="12" r="1.4" fill="#fff"/><circle cx="12" cy="12" r="1.4" fill="#fff"/><circle cx="18.5" cy="12" r="1.4" fill="#fff"/>"##)
+}

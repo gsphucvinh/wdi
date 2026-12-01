@@ -2,7 +2,7 @@
 //! (`PreviewAppearance`); "Áp dụng" lưu (`SaveAppearance`); "Hoàn tác" và đóng bảng khi chưa áp dụng trả về
 //! giao diện đã lưu. `auto_hide` không thuộc bảng này (menu chuột phải giữ nó; app ghi đè khi áp).
 
-use super::widgets::{Button, Row, Tone};
+use super::widgets::{Button, Row};
 use super::{Action, PanelInput, PanelKind, PanelModel, WidgetId};
 use crate::appearance::{
     Appearance, PillColor, LINE_THICKNESS_RANGE, LINE_WIDTH_RANGE, OPACITY_RANGE, PILL_HEIGHT_RANGE, PILL_WIDTH_RANGE,
@@ -18,6 +18,8 @@ pub const LINE_THICKNESS: WidgetId = WidgetId(26);
 pub const LINE_WIDTH: WidgetId = WidgetId(28);
 pub const REVERT: WidgetId = WidgetId(30);
 pub const APPLY: WidgetId = WidgetId(31);
+/// Công tắc `Hiện footer` của dashboard (lưu ngay, không qua "Áp dụng").
+pub const FOOTER_TOGGLE: WidgetId = WidgetId(32);
 
 pub fn color_id(c: PillColor) -> WidgetId {
     WidgetId(COLOR_BASE + c.index())
@@ -87,12 +89,24 @@ pub struct CustomizeModel {
     current: Appearance,
     /// Phần lẻ (dưới một nấc) của con lăn trên thanh trượt nào: touchpad gửi delta nhỏ, cộng dồn tới đủ một bước.
     wheel_rest: (WidgetId, f32),
+    /// Footer của dashboard đang bật (mặc định bật).
+    footer: bool,
 }
 
 impl CustomizeModel {
     pub fn new(saved: Appearance) -> Self {
         let saved = saved.clamped();
-        Self { saved, current: saved, wheel_rest: (WidgetId(0), 0.0) }
+        Self { saved, current: saved, wheel_rest: (WidgetId(0), 0.0), footer: true }
+    }
+
+    /// Đặt trạng thái footer đã lưu (mặc định bật).
+    pub fn with_footer(mut self, on: bool) -> Self {
+        self.footer = on;
+        self
+    }
+
+    pub fn footer(&self) -> bool {
+        self.footer
     }
 
     pub fn current(&self) -> Appearance {
@@ -141,27 +155,26 @@ impl PanelModel for CustomizeModel {
         PanelKind::Customize
     }
 
-    /// Thứ tự theo spec: màu, độ mờ, viên thuốc (rộng, dày), vạch (dày, rộng), nút. Thêm chú thích nhóm và hàng
-    /// mẫu viên thuốc/vạch; không có tiêu đề để vừa đúng 360 DIP (không cuộn).
+    /// Thứ tự theo spec: màu, độ mờ, viên thuốc (rộng, dày), vạch (dày, rộng), mẫu, công tắc footer, nút. Không có
+    /// tiêu đề và chú thích nhóm (icon thanh trượt và hàng mẫu đã nói đủ) để thêm công tắc mà vẫn vừa 360 DIP
+    /// (không cuộn).
     fn rows(&self) -> Vec<Row> {
         let a = &self.current;
-        let caption = |text: &str| Row::Status { text: text.to_owned(), tone: Tone::Normal };
         vec![
             Row::Segmented {
                 options: PillColor::ALL.iter().map(|&c| (color_id(c), c.label().to_owned())).collect(),
                 selected: PillColor::ALL.iter().position(|&c| c == a.color),
             },
             self.slider(OPACITY, opacity_svg(), format!("{}%", (a.opacity * 100.0).round())),
-            caption("Viên thuốc"),
             self.slider(PILL_WIDTH, width_svg(), format!("{}", a.pill_width_dip.round())),
             self.slider(PILL_HEIGHT, height_svg(), format!("{}", a.pill_height_dip.round())),
-            caption("Vạch thu nhỏ"),
             self.slider(LINE_THICKNESS, thickness_svg(), format!("{} px", a.line_thickness_px)),
             self.slider(LINE_WIDTH, line_width_svg(), format!("{}", a.line_width_dip.round())),
             Row::Sample {
                 pill_dip: (a.pill_width_dip, a.pill_height_dip),
                 line: (a.line_thickness_px, a.line_width_dip),
             },
+            Row::Header { title: "Hiện footer".to_owned(), toggle: Some((FOOTER_TOGGLE, self.footer)) },
             Row::Actions(vec![
                 Button { id: REVERT, label: "Hoàn tác".to_owned(), enabled: self.dirty() },
                 Button { id: APPLY, label: "Áp dụng".to_owned(), enabled: self.dirty() },
@@ -176,6 +189,10 @@ impl PanelModel for CustomizeModel {
                 vec![Action::SaveAppearance(self.current)]
             }
             PanelInput::Click(REVERT) if self.dirty() => self.preview(self.saved),
+            PanelInput::Click(FOOTER_TOGGLE) => {
+                self.footer = !self.footer;
+                vec![Action::SaveFooter(self.footer)]
+            }
             PanelInput::Click(WidgetId(id)) if (COLOR_BASE..COLOR_BASE + PillColor::ALL.len() as u32).contains(&id) => {
                 let color = PillColor::from_index(id - COLOR_BASE);
                 self.preview(Appearance { color, ..self.current })
