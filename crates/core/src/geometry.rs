@@ -360,8 +360,10 @@ fn in_rounded(r: RectF, radius: f32, x: i32, y: i32) -> bool {
         return false;
     }
     let rad = radius.min(r.width() / 2.0).min(r.height() / 2.0);
-    let cx = px.clamp(r.left + rad, r.right - rad);
-    let cy = py.clamp(r.top + rad, r.bottom - rad);
+    // Không dùng f32::clamp: khi rad = nửa cạnh, `top + rad` có thể lớn hơn `bottom - rad` vài ulp
+    // (sai số làm tròn) và clamp panic → crash trong wndproc (vạch thu nhỏ, hiệu ứng).
+    let cx = px.max(r.left + rad).min(r.right - rad);
+    let cy = py.max(r.top + rad).min(r.bottom - rad);
     let (dx, dy) = (px - cx, py - cy);
     dx * dx + dy * dy <= rad * rad
 }
@@ -467,5 +469,28 @@ pub fn hit_test_shown(
     match state {
         PillState::Panel(_) => Hit::PanelBody,
         PillState::Idle | PillState::Expanded | PillState::Line => Hit::Pill,
+    }
+}
+
+#[cfg(test)]
+mod in_rounded_tests {
+    use super::{in_rounded, RectF};
+
+    /// Hồi quy: rad = nửa chiều cao với toạ độ lẻ làm `top + rad > bottom - rad` vài ulp → f32::clamp panic.
+    #[test]
+    fn half_height_radius_with_rounding_error_does_not_panic() {
+        let r = RectF { left: 900.3, top: 0.1, right: 1020.7, bottom: 6.9058 };
+        let rad = r.height() / 2.0;
+        for x in 895..1025 {
+            for y in -1..9 {
+                let _ = in_rounded(r, rad, x, y);
+            }
+        }
+        // Quét nhiều chiều cao lẻ để chắc chắn gặp trường hợp làm tròn.
+        for i in 0..2000 {
+            let h = 2.0 + i as f32 * 0.00731;
+            let r = RectF { left: 10.0, top: 0.37, right: 90.0, bottom: 0.37 + h };
+            let _ = in_rounded(r, 1e9, 50, 1);
+        }
     }
 }
