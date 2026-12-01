@@ -1,6 +1,7 @@
 //! Bảng hệ thống (âm lượng, pin, mạng, Bluetooth) mở ra từ island: kiểu chung cho mọi bảng.
 //! Model của bảng là logic thuần: dựng `Row` từ trạng thái hệ thống, đổi thao tác thành `Action`.
 
+pub mod battery;
 pub mod customize;
 pub mod layout;
 pub mod text_field;
@@ -67,11 +68,30 @@ impl fmt::Debug for PanelInput {
     }
 }
 
+/// Chế độ hiệu năng (overlay của gói nguồn Balanced, như thanh trượt pin của Windows).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PowerMode {
     Saver,
     Balanced,
     Performance,
+}
+
+impl PowerMode {
+    /// GUID overlay (`PowerSetActiveOverlayScheme`), chữ hoa.
+    pub const fn guid(self) -> &'static str {
+        match self {
+            PowerMode::Saver => "961CC777-2547-4F9D-8174-7D86181B8A7A",
+            PowerMode::Balanced => "00000000-0000-0000-0000-000000000000",
+            PowerMode::Performance => "DED574B5-45A0-4F42-8737-46345C09C238",
+        }
+    }
+
+    /// Chế độ của GUID overlay (không phân biệt hoa thường); GUID lạ → `None`.
+    pub fn from_guid(s: &str) -> Option<PowerMode> {
+        [PowerMode::Saver, PowerMode::Balanced, PowerMode::Performance]
+            .into_iter()
+            .find(|m| m.guid().eq_ignore_ascii_case(s.trim()))
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

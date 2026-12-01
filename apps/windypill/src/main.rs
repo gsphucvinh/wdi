@@ -29,6 +29,7 @@ use windypill_core::appearance::Appearance;
 use windypill_core::context_menu::{MenuCmd, MenuState};
 use windypill_core::geometry::{tray_icon_px, Hit, PillState, Rect};
 use windypill_core::glyphs::{battery_svg, network_svg, volume_svg};
+use windypill_core::panel::battery::{self, PowerSnapshot};
 use windypill_core::panel::customize::CustomizeModel;
 use windypill_core::panel::volume::{self, wheel_level};
 use windypill_core::panel::{Action, PanelInput, PanelKind};
@@ -39,7 +40,7 @@ use windypill_platform::{
     load_appearance, open_task_manager, owner_pid, save_appearance, show_island_menu, watch_tray_menu, AppBarNotify, AppIcons,
     ChordHook, RegistryStateStore, TrayEntry, TrayHost, TrayMenuWatch, Win32TaskbarOps,
 };
-use windypill_platform::{audio, discard_posted, run_in_background, take_posted, WM_WORKER};
+use windypill_platform::{audio, discard_posted, power, run_in_background, take_posted, WM_WORKER};
 
 type Guard = TaskbarGuard<Win32TaskbarOps, RegistryStateStore>;
 
@@ -270,6 +271,16 @@ impl App {
         }
     }
 
+    /// Vẽ lại icon pin theo trạng thái mới (thông báo nguồn khi bảng pin mở); không có pin thì giữ icon cũ
+    /// (lần giãn sau `refresh_system` sẽ bỏ nó).
+    fn set_battery_icon(&mut self, percent: u8, on_ac: bool) {
+        let Some(i) = self.sys_items.iter().position(|s| matches!(s, SysItem::Battery)) else { return };
+        if let Some(svg) = self.sys_svgs.get_mut(i) {
+            *svg = battery_svg(percent, on_ac);
+            self.island.set_system_icons(self.sys_svgs.clone());
+        }
+    }
+
     /// Con lăn trên icon âm lượng: ±2% mỗi nấc; lăn lên khi đang tắt tiếng thì bật tiếng (như kéo thanh trượt).
     /// Đọc mức thật (không theo dõi khi bảng đóng: phím âm lượng có thể đã đổi nó).
     fn wheel_volume(&mut self, delta: i16) {
@@ -463,6 +474,17 @@ impl App {
                         audio::set_default_output(&id).map_err(|e| e.to_string())
                     });
                 }
+                Action::SetPowerMode(mode) => {
+                    // Gọi dịch vụ nguồn: luồng phụ. Đọc lại chế độ sau khi đặt để bảng hiện đúng điều Windows nhận.
+                    log_line(&format!("power_set_mode {mode:?}"));
+                    let tag = self.panels.tag(battery::TAG_MODE);
+                    run_in_background(self.island.hwnd().0 as isize, tag, move || {
+                        if let Err(e) = power::set_power_mode(mode) {
+                            windypill_core::log::line(&format!("power_set_mode_failed {mode:?} {e}"));
+                        }
+                        power::power_mode()
+                    });
+                }
                 other => log_line(&format!("panel_action_unhandled {other:?}")),
             }
         }
@@ -564,6 +586,12 @@ impl App {
                 if tag & 0xFFFF == volume::TAG_MASTER && self.panels.is_current(tag) {
                     if let Some(&(level, muted)) = payload.downcast_ref::<(f32, bool)>() {
                         self.set_volume_icon(level, muted);
+                    }
+                }
+                // Cắm/rút sạc, phần trăm đổi khi bảng pin mở: icon pin theo luôn.
+                if tag & 0xFFFF == battery::TAG_STATE && self.panels.is_current(tag) {
+                    if let Some(info) = payload.downcast_ref::<PowerSnapshot>().and_then(|s| s.info) {
+                        self.set_battery_icon(info.percent, info.on_ac);
                     }
                 }
                 let reload = payload.is::<Reload>();

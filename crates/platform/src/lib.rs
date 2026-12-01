@@ -5,6 +5,7 @@ pub mod context_menu;
 pub mod crash;
 pub mod hotkey;
 pub mod keyhook;
+pub mod power;
 pub mod settings;
 pub mod state_store;
 pub mod sysstatus;

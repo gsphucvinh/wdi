@@ -24,6 +24,9 @@ fn well_formed(s: &str) {
     well_formed(&off);
     assert!(off.contains("M4 4l16 16"));
 }
+#[test] fn leaf_well_formed() {
+    well_formed(&leaf_svg());
+}
 #[test] fn battery_variants() {
     well_formed(&battery_svg(50, false));
     assert!(battery_svg(10, false).contains("#ff453a"));

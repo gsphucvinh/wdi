@@ -7,9 +7,10 @@ use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetS
 use windypill_core::geometry::PillState;
 use windypill_core::glyphs::settings_svg;
 use windypill_core::panel::widgets::{Row, Tone};
+use windypill_core::panel::battery::{self, BatteryModel};
 use windypill_core::panel::volume::{self, VolumeModel};
 use windypill_core::panel::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
-use windypill_platform::{audio, post_to, sysstatus, WorkerPanicked};
+use windypill_platform::{audio, post_to, power, sysstatus, WorkerPanicked};
 use windypill_render::Island;
 
 use crate::log::log_line;
@@ -208,10 +209,30 @@ fn open_volume(hwnd: isize, gen: u32) -> Opened {
     Opened { model: Box::new(model), keep: Some(Box::new(VolumeKeep { level, devices })) }
 }
 
+/// Bảng pin: đọc pin + chế độ (vài lời gọi dịch vụ nguồn, đồng bộ như bảng âm lượng để bảng không đổi chiều cao
+/// ngay sau khi mở), đăng ký thông báo nguồn (cắm/rút sạc, phần trăm, tiết kiệm pin, đổi gói) — callback ở luồng
+/// hệ thống chỉ `post_to` trạng thái mới (`TAG_STATE`) về island. `keep` = `PowerWatch` (Drop huỷ đăng ký).
+fn open_battery(hwnd: isize, gen: u32) -> Opened {
+    let t = std::time::Instant::now();
+    let snap = power::snapshot();
+    let model = match snap.info {
+        Some(info) => BatteryModel::new(info, snap.mode.clone()),
+        None => BatteryModel::without_battery(snap.mode.clone()),
+    };
+    let tag = stamp(battery::TAG_STATE, gen);
+    let mode = format!("{:?}", snap.mode);
+    let watch = power::watch(snap, Box::new(move |s| post_to(hwnd, tag, s)))
+        .map_err(|e| log_line(&format!("power_watch_failed {e}")))
+        .ok();
+    log_line(&format!("battery_open gen={gen} ms={} mode={mode} watch={}", t.elapsed().as_millis(), watch.is_some()));
+    Opened { model: Box::new(model), keep: watch.map(|w| Box::new(w) as Box<dyn Any>) }
+}
+
 /// Dựng bảng thật cho app (cửa sổ island `hwnd` nhận kết quả theo dõi).
 pub fn system_opener(hwnd: isize) -> OpenFn {
     Box::new(move |panel, gen| match panel {
         SysPanel::Volume => open_volume(hwnd, gen),
+        SysPanel::Battery => open_battery(hwnd, gen),
         _ => placeholder(panel),
     })
 }
@@ -400,7 +421,8 @@ impl Panels {
                 | Action::SaveAppearance(_)
                 | Action::SetVolume(_)
                 | Action::SetMute(_)
-                | Action::SetDefaultOutput(_)) => self.actions.push(a),
+                | Action::SetDefaultOutput(_)
+                | Action::SetPowerMode(_)) => self.actions.push(a),
                 // Debug của Action che mật khẩu/PIN.
                 other => log_line(&format!("panel_action_unhandled {other:?}")),
             }
@@ -1040,6 +1062,57 @@ mod tests {
         // Island tự đóng (rời chuột).
         assert!(v.leave_elapsed());
         p.closed(&v);
+        assert_eq!(alive.get(), 0);
+    }
+
+    fn battery_panels(alive: Rc<Cell<i32>>) -> Panels {
+        use windypill_core::panel::battery::{ModeState, PowerInfo};
+        use windypill_core::panel::PowerMode;
+        Panels::with(
+            Box::new(move |panel, _gen| {
+                if panel != SysPanel::Battery {
+                    return placeholder(panel);
+                }
+                alive.set(alive.get() + 1);
+                let info = PowerInfo { percent: 78, on_ac: false, seconds_left: Some(11400), saver_on: false };
+                Opened {
+                    model: Box::new(BatteryModel::new(info, ModeState::Mode(PowerMode::Balanced))),
+                    keep: Some(Box::new(Keep(alive.clone()))),
+                }
+            }),
+            record_uri,
+        )
+    }
+
+    #[test]
+    fn battery_mode_reaches_app_and_readback_redraws() {
+        use windypill_core::panel::battery::{ModeState, PowerSnapshot, PERFORMANCE, SAVER_LINK, TAG_MODE, TAG_STATE};
+        use windypill_core::panel::PowerMode;
+        let alive = Rc::new(Cell::new(0));
+        let (mut p, mut v) = (battery_panels(alive.clone()), FakeView::new());
+        p.toggle(SysPanel::Battery, &mut v);
+        assert_eq!(alive.get(), 1, "power watch registered while open");
+        assert_eq!(v.take(), vec![Call::Open(PanelKind::Battery, 5), Call::Focus(false), Call::Hold(false)]);
+        p.input(PanelInput::Click(PERFORMANCE), &mut v);
+        assert_eq!(p.take_actions(), vec![Action::SetPowerMode(PowerMode::Performance)]);
+        // Đọc lại sau khi đặt: Windows giữ gói khác → phần chọn thay bằng dòng tên gói (số hàng giữ nguyên).
+        v.take();
+        p.posted(p.tag(TAG_MODE), Box::new(ModeState::OtherScheme("High performance".into())), &mut v);
+        assert_eq!(v.take(), vec![Call::Rows(5), Call::Focus(false), Call::Hold(false)]);
+        // Không đọc được chế độ: phần chọn ẩn.
+        p.posted(p.tag(TAG_STATE), Box::new(PowerSnapshot { info: None, mode: ModeState::Unavailable }), &mut v);
+        assert_eq!(v.take().first(), Some(&Call::Rows(3)));
+        assert!(p.take_actions().is_empty());
+        // Đóng: bỏ đăng ký theo dõi nguồn.
+        p.toggle(SysPanel::Battery, &mut v);
+        assert_eq!(alive.get(), 0);
+        // Hàng Trình tiết kiệm pin mở Settings và đóng bảng.
+        OPENED.with(|o| o.borrow_mut().clear());
+        p.toggle(SysPanel::Battery, &mut v);
+        v.take();
+        p.input(PanelInput::Click(SAVER_LINK), &mut v);
+        assert_eq!(v.take(), vec![Call::Close(PillState::Idle)]);
+        assert_eq!(OPENED.with(|o| o.borrow().clone()), vec!["ms-settings:batterysaver"]);
         assert_eq!(alive.get(), 0);
     }
 
