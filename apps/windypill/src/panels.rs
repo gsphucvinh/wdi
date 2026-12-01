@@ -2,6 +2,7 @@
 //! Mỗi lần chỉ một bảng; model và mọi tài nguyên của bảng chỉ sống khi bảng mở.
 
 use std::any::Any;
+use std::collections::VecDeque;
 
 use windows::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
 use windypill_core::geometry::PillState;
@@ -9,8 +10,11 @@ use windypill_core::glyphs::settings_svg;
 use windypill_core::panel::widgets::{Row, Tone};
 use windypill_core::panel::battery::{self, BatteryModel};
 use windypill_core::panel::volume::{self, VolumeModel};
+use windypill_core::panel::wifi::{self, classify_reason, merge_networks, ConnectOutcome, WifiModel, WifiUpdate};
 use windypill_core::panel::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
-use windypill_platform::{audio, post_to, power, sysstatus, WorkerPanicked};
+use windypill_platform::radios::{self, RadioKind};
+use windypill_platform::wlan::{WlanEvent, WlanSession};
+use windypill_platform::{audio, post_to, power, run_in_background, sysstatus, WorkerPanicked};
 use windypill_render::Island;
 
 use crate::log::log_line;
@@ -228,11 +232,55 @@ fn open_battery(hwnd: isize, gen: u32) -> Opened {
     Opened { model: Box::new(model), keep: watch.map(|w| Box::new(w) as Box<dyn Any>) }
 }
 
+/// Tài nguyên của bảng Wi-Fi đang mở: phiên WLAN (handle + đăng ký thông báo ACM, Drop huỷ cả hai) và cửa sổ
+/// island nhận kết quả việc nền (đọc/đặt radio).
+pub struct WifiKeep {
+    pub session: WlanSession,
+    hwnd: isize,
+}
+
+/// Bảng Wi-Fi: mở phiên WLAN (thông báo → `post_to(TAG_WLAN, WlanEvent)`), hiện ngay kết quả quét cũ của Windows,
+/// yêu cầu quét mới, đọc radio ở luồng phụ (`TAG_RADIO`; WinRT chặn). Không có giao diện Wi-Fi / dịch vụ WLAN lỗi
+/// → dòng "Không tìm thấy bộ Wi-Fi". Các hàm WLAN ở đây trả về ngay (đo ~1–2 ms), nên chạy ở luồng chính.
+fn open_wifi(hwnd: isize, gen: u32) -> Opened {
+    let t = std::time::Instant::now();
+    let mut model = WifiModel::new();
+    let wlan_tag = stamp(wifi::TAG_WLAN, gen);
+    let session = WlanSession::open(Box::new(move |ev| post_to(hwnd, wlan_tag, ev))).unwrap_or_else(|e| {
+        log_line(&format!("wlan_open_failed {:#x}", e.code().0));
+        None
+    });
+    let Some(session) = session else {
+        model.set_radio(None);
+        log_line(&format!("wifi_open gen={gen} ms={} adapter=false", t.elapsed().as_millis()));
+        return Opened::model(Box::new(model));
+    };
+    let networks = merge_networks(session.networks());
+    let n = networks.len();
+    model.set_networks(networks);
+    // Radio tắt: quét lỗi, danh sách rỗng; radio đọc xong sẽ hiện "Wi-Fi đang tắt".
+    match session.scan() {
+        Ok(()) => model.set_scanning(true),
+        Err(e) => log_line(&format!("wlan_scan_failed {:#x}", e.code().0)),
+    }
+    run_in_background(hwnd, stamp(wifi::TAG_RADIO, gen), || WifiUpdate::Radio(radios::radio_state(RadioKind::Wifi)));
+    log_line(&format!("wifi_open gen={gen} ms={} networks={n}", t.elapsed().as_millis()));
+    Opened { model: Box::new(model), keep: Some(Box::new(WifiKeep { session, hwnd })) }
+}
+
+/// Ghi đè 0 mật khẩu đã đưa cho Windows.
+fn wipe(s: &mut String) {
+    // SAFETY: toàn 0 là UTF-8 hợp lệ.
+    unsafe { s.as_bytes_mut().fill(0) };
+    std::hint::black_box(s);
+}
+
 /// Dựng bảng thật cho app (cửa sổ island `hwnd` nhận kết quả theo dõi).
 pub fn system_opener(hwnd: isize) -> OpenFn {
     Box::new(move |panel, gen| match panel {
         SysPanel::Volume => open_volume(hwnd, gen),
         SysPanel::Battery => open_battery(hwnd, gen),
+        SysPanel::Network => open_wifi(hwnd, gen),
         _ => placeholder(panel),
     })
 }
@@ -286,6 +334,18 @@ impl Panels {
     /// Tài nguyên của bảng đang mở, nếu đúng kiểu `T`.
     pub fn keep<T: 'static>(&self) -> Option<&T> {
         self.keep.as_ref().and_then(|k| k.downcast_ref::<T>())
+    }
+
+    /// Bảng Wi-Fi đang mở: sóng (0..=100) của mạng đang nối, đọc lại từ phiên WLAN; `None` khi không nối hay bảng
+    /// khác đang mở.
+    pub fn wifi_connected_signal(&self) -> Option<u8> {
+        let k = self.keep::<WifiKeep>()?;
+        k.session.networks().iter().filter(|n| n.connected).map(|n| n.signal).max()
+    }
+
+    /// Bảng Wi-Fi (có phiên WLAN) đang mở.
+    pub fn wifi_open(&self) -> bool {
+        self.keep::<WifiKeep>().is_some()
     }
 
     /// Thế hệ cho model sắp dựng.
@@ -366,10 +426,10 @@ impl Panels {
     /// hỏng, còn lại đưa model theo tag gốc.
     pub fn posted(&mut self, tag: u32, payload: Box<dyn Any + Send>, view: &mut impl PanelView) {
         let (gen, tag) = split(tag);
-        let Some(model) = self.model.as_mut() else {
+        if self.model.is_none() {
             log_line(&format!("panel_posted_dropped tag={tag:#x} (no panel)"));
             return;
-        };
+        }
         if gen != self.gen {
             log_line(&format!("panel_posted_stale tag={tag:#x} gen={gen} current={}", self.gen));
             return;
@@ -379,6 +439,13 @@ impl Panels {
             self.reload(target, view);
             return;
         }
+        if let Some(ev) = payload.downcast_ref::<WlanEvent>() {
+            let updates = self.wlan_updates(ev);
+            let actions = self.feed_wifi(updates);
+            self.run(actions, view);
+            return;
+        }
+        let Some(model) = self.model.as_mut() else { return };
         let actions = if payload.is::<WorkerPanicked>() {
             log_line(&format!("panel_posted_worker_panicked tag={tag}"));
             model.worker_failed(tag)
@@ -405,11 +472,131 @@ impl Panels {
         self.sync(view);
     }
 
-    /// Làm lệnh của model rồi vẽ lại hàng (trừ khi bảng đóng).
+    /// Thông báo WLAN của bảng Wi-Fi đang mở → cập nhật cho model (đọc lại danh sách khi cần). Sai mật khẩu: xoá
+    /// profile do chính phiên vừa tạo; nối được: giữ nó. Log chỉ mã lỗi, không SSID.
+    fn wlan_updates(&self, ev: &WlanEvent) -> Vec<WifiUpdate> {
+        let Some(k) = self.keep::<WifiKeep>() else {
+            log_line("wifi_event_no_session");
+            return Vec::new();
+        };
+        let list = || WifiUpdate::Networks(merge_networks(k.session.networks()));
+        match ev {
+            WlanEvent::ScanDone => vec![WifiUpdate::Scanning(false), list()],
+            WlanEvent::ScanFailed => {
+                log_line("wifi_scan_failed");
+                vec![WifiUpdate::Scanning(false)]
+            }
+            WlanEvent::Connected { ssid } => {
+                log_line("wifi_connected");
+                k.session.keep_created(ssid);
+                vec![WifiUpdate::Connect(ssid.clone(), ConnectOutcome::Connected), list()]
+            }
+            WlanEvent::ConnectFailed { ssid, reason } => {
+                let o = classify_reason(*reason);
+                log_line(&format!("wifi_connect_failed reason={reason:#x} wrong_password={}", o == ConnectOutcome::WrongPassword));
+                if o == ConnectOutcome::WrongPassword {
+                    k.session.forget_created(ssid);
+                }
+                vec![WifiUpdate::Connect(ssid.clone(), o), list()]
+            }
+            WlanEvent::Disconnected => {
+                log_line("wifi_disconnected");
+                vec![WifiUpdate::Disconnected, list()]
+            }
+        }
+    }
+
+    /// Đưa cập nhật Wi-Fi cho model đang mở; trả lệnh model phát ra (vd. quét khi radio vừa bật).
+    fn feed_wifi(&mut self, updates: Vec<WifiUpdate>) -> Vec<Action> {
+        let Some(model) = self.model.as_mut() else { return Vec::new() };
+        updates.into_iter().flat_map(|u| model.posted(wifi::TAG_UPDATE, Box::new(u))).collect()
+    }
+
+    /// Lệnh Wi-Fi của model, làm trên phiên WLAN của bảng (trả về ngay) hoặc ở luồng phụ (radio, WinRT chặn).
+    /// Lỗi tức thì thành cập nhật cho model. Mật khẩu ghi đè 0 sau khi đưa cho Windows.
+    fn wifi_action(&self, a: Action) -> Vec<WifiUpdate> {
+        let Some(k) = self.keep::<WifiKeep>() else {
+            // Debug của Action che mật khẩu; SSID không in.
+            log_line("wifi_action_no_session");
+            if let Action::WifiConnectNew { password: Some(mut p), .. } = a {
+                wipe(&mut p);
+            }
+            return Vec::new();
+        };
+        let code = |e: &windows::core::Error| e.code().0 as u32;
+        match a {
+            Action::WifiSetRadio(on) => {
+                log_line(&format!("wifi_set_radio {on}"));
+                run_in_background(k.hwnd, self.tag(wifi::TAG_RADIO), move || {
+                    if let Err(e) = radios::set_radio(RadioKind::Wifi, on) {
+                        windypill_core::log::line(&format!("wifi_set_radio_failed {:#x}", e.code().0));
+                    }
+                    WifiUpdate::Radio(radios::radio_state(RadioKind::Wifi))
+                });
+                Vec::new()
+            }
+            Action::WifiScan => match k.session.scan() {
+                Ok(()) => Vec::new(),
+                Err(e) => {
+                    log_line(&format!("wlan_scan_failed {:#x}", code(&e)));
+                    vec![WifiUpdate::Scanning(false)]
+                }
+            },
+            Action::WifiConnectSaved { profile } => match k.session.connect_profile(&profile) {
+                Ok(()) => {
+                    log_line("wifi_connect_saved");
+                    Vec::new()
+                }
+                Err(e) => {
+                    log_line(&format!("wifi_connect_saved_failed {:#x}", code(&e)));
+                    vec![WifiUpdate::RequestFailed(code(&e))]
+                }
+            },
+            Action::WifiConnectNew { ssid, auth, mut password } => {
+                let t = std::time::Instant::now();
+                let r = k.session.connect_new(&ssid, auth, password.as_deref());
+                if let Some(p) = password.as_mut() {
+                    wipe(p);
+                }
+                match r {
+                    Ok(()) => {
+                        log_line(&format!("wifi_connect_new {auth:?} ms={}", t.elapsed().as_millis()));
+                        Vec::new()
+                    }
+                    Err(e) => {
+                        log_line(&format!("wifi_connect_new_failed {auth:?} {:#x}", code(&e)));
+                        vec![WifiUpdate::RequestFailed(code(&e))]
+                    }
+                }
+            }
+            Action::WifiDisconnect => {
+                if let Err(e) = k.session.disconnect() {
+                    log_line(&format!("wifi_disconnect_failed {:#x}", code(&e)));
+                }
+                Vec::new()
+            }
+            other => {
+                log_line(&format!("wifi_action_unexpected {other:?}"));
+                Vec::new()
+            }
+        }
+    }
+
+    /// Làm lệnh của model rồi vẽ lại hàng (trừ khi bảng đóng). Lệnh Wi-Fi có thể sinh cập nhật cho model, và model
+    /// có thể phát thêm lệnh: làm theo hàng đợi.
     fn run(&mut self, actions: Vec<Action>, view: &mut impl PanelView) {
         let mut close = false;
-        for a in actions {
+        let mut queue: VecDeque<Action> = actions.into();
+        while let Some(a) = queue.pop_front() {
             match a {
+                a @ (Action::WifiSetRadio(_)
+                | Action::WifiScan
+                | Action::WifiConnectSaved { .. }
+                | Action::WifiConnectNew { .. }
+                | Action::WifiDisconnect) => {
+                    let updates = self.wifi_action(a);
+                    queue.extend(self.feed_wifi(updates));
+                }
                 Action::OpenSettings(uri) => {
                     log_line(&format!("panel_open_settings {uri}"));
                     (self.open_uri)(uri);
@@ -1114,6 +1301,102 @@ mod tests {
         assert_eq!(v.take(), vec![Call::Close(PillState::Idle)]);
         assert_eq!(OPENED.with(|o| o.borrow().clone()), vec!["ms-settings:batterysaver"]);
         assert_eq!(alive.get(), 0);
+    }
+
+    /// Bảng Wi-Fi giả (không phiên WLAN): A đã lưu, C mới WPA2, E doanh nghiệp.
+    fn wifi_panels() -> Panels {
+        use windypill_core::panel::wifi::Network;
+        use windypill_core::panel::WifiAuth;
+        let n = |s: &str, auth, profile: Option<&str>| Network {
+            ssid: s.as_bytes().to_vec(),
+            name: s.into(),
+            signal: 80,
+            auth,
+            connected: false,
+            profile: profile.map(Into::into),
+        };
+        Panels::with(
+            Box::new(move |panel, _gen| {
+                if panel != SysPanel::Network {
+                    return placeholder(panel);
+                }
+                let mut m = WifiModel::new();
+                m.set_radio(Some(true));
+                m.set_networks(vec![
+                    n("A", WifiAuth::Wpa2Psk, Some("A")),
+                    n("C", WifiAuth::Wpa2Psk, None),
+                    n("E", WifiAuth::Enterprise, None),
+                ]);
+                Opened::model(Box::new(m))
+            }),
+            record_uri,
+        )
+    }
+
+    #[test]
+    fn wifi_password_entry_focuses_holds_and_submits() {
+        use windypill_core::panel::wifi::net_id;
+        let (mut p, mut v) = (wifi_panels(), FakeView::new());
+        p.toggle(SysPanel::Network, &mut v);
+        assert_eq!(v.take(), vec![Call::Open(PanelKind::Network, 6), Call::Focus(false), Call::Hold(false)]);
+        p.input(PanelInput::Click(net_id(1)), &mut v);
+        assert_eq!(v.take(), vec![Call::Rows(7), Call::Focus(true), Call::Hold(true)]);
+        assert!(!v.leave_elapsed(), "typing a password holds the panel open");
+        for c in "12345678".chars() {
+            p.input(PanelInput::Char(c), &mut v);
+        }
+        v.take();
+        p.input(PanelInput::Key(EditKey::Enter), &mut v);
+        // Lệnh nối làm trong Panels (không có phiên → bỏ), không chuyển cho app; ô nhập đóng, "Đang nối…".
+        assert!(p.take_actions().is_empty());
+        assert_eq!(v.take(), vec![Call::Rows(7), Call::Focus(false), Call::Hold(false)]);
+    }
+
+    #[test]
+    fn wifi_enterprise_opens_settings_and_closes() {
+        use windypill_core::panel::wifi::net_id;
+        OPENED.with(|o| o.borrow_mut().clear());
+        let (mut p, mut v) = (wifi_panels(), FakeView::new());
+        p.toggle(SysPanel::Network, &mut v);
+        v.take();
+        p.input(PanelInput::Click(net_id(2)), &mut v);
+        assert_eq!(v.take(), vec![Call::Close(PillState::Idle)]);
+        assert_eq!(OPENED.with(|o| o.borrow().clone()), vec!["ms-settings:network-wifi"]);
+    }
+
+    #[test]
+    fn wifi_radio_readback_and_failure_reach_model() {
+        use windypill_core::panel::wifi::TAG_RADIO;
+        let (mut p, mut v) = (wifi_panels(), FakeView::new());
+        p.toggle(SysPanel::Network, &mut v);
+        v.take();
+        // Radio tắt: Header, "Wi-Fi đang tắt", vạch ngăn, Settings.
+        p.posted(p.tag(TAG_RADIO), Box::new(WifiUpdate::Radio(Some(false))), &mut v);
+        assert_eq!(v.take().first(), Some(&Call::Rows(4)));
+        // Bật lại (Windows xác nhận): model phát quét — không có phiên thì bỏ, không panic.
+        p.posted(p.tag(TAG_RADIO), Box::new(WifiUpdate::Radio(Some(true))), &mut v);
+        assert_eq!(v.take().first(), Some(&Call::Rows(4)));
+        p.posted(p.tag(TAG_RADIO), Box::new(WorkerPanicked), &mut v);
+        assert_eq!(v.take().first(), Some(&Call::Rows(4)));
+        assert!(p.take_actions().is_empty());
+    }
+
+    #[test]
+    fn wlan_event_without_session_is_harmless() {
+        let (mut p, mut v) = (wifi_panels(), FakeView::new());
+        p.toggle(SysPanel::Network, &mut v);
+        v.take();
+        let tag = p.tag(wifi::TAG_WLAN);
+        p.posted(tag, Box::new(WlanEvent::ConnectFailed { ssid: b"C".to_vec(), reason: 0x48014 }), &mut v);
+        assert_eq!(v.take(), vec![Call::Rows(6), Call::Focus(false), Call::Hold(false)]);
+        assert!(!p.wifi_open());
+        assert_eq!(p.wifi_connected_signal(), None);
+        // Thế hệ cũ (bảng đã đóng/mở lại): bỏ.
+        p.toggle(SysPanel::Network, &mut v);
+        p.toggle(SysPanel::Network, &mut v);
+        v.take();
+        p.posted(tag, Box::new(WlanEvent::ScanDone), &mut v);
+        assert!(v.take().is_empty());
     }
 
     #[test]
