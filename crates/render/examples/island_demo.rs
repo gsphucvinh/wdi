@@ -663,7 +663,7 @@ fn fmt_rect(r: Rect) -> String {
 fn check_rects(d: &Demo, c: &mut Checks, label: &str) {
     let s = d.snap();
     println!("rects {label}: state={:?} input={} visual={}", s.state, fmt_rect(s.input), fmt_rect(s.visual));
-    let (want, _) = if s.state == PillState::Idle { idle_region(d.scale) } else { input_region(s.shape, d.scale) };
+    let (want, _) = if s.state == PillState::Idle { idle_region(shape_idle(), d.scale) } else { input_region(s.shape, d.scale) };
     let want = Rect {
         left: s.window.left + want.left,
         top: s.window.top + want.top,

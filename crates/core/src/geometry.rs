@@ -224,21 +224,17 @@ fn to_rect(r: RectF) -> Rect {
 }
 
 /// Vùng nhận chuột lúc nghỉ: viên thuốc nới 1 px (để viền khử răng cưa không bị cắt), kéo lên tới mép
-/// màn hình (đẩy chuột lên cạnh trên vẫn trúng). Trả về hình chữ nhật và bán kính góc (px).
-pub fn idle_region(scale: f32) -> (Rect, i32) {
-    idle_region_for(shape_idle(), scale)
-}
-
-/// Như `idle_region`, cho hình idle `idle` (`shape_idle_for(&look)`).
-pub fn idle_region_for(idle: Shape, scale: f32) -> (Rect, i32) {
+/// màn hình (đẩy chuột lên cạnh trên vẫn trúng). `idle`: hình idle hiện hành (`shape_idle_for(&look)`).
+/// Trả về hình chữ nhật và bán kính góc (px).
+pub fn idle_region(idle: Shape, scale: f32) -> (Rect, i32) {
     let (p, radius) = pill_rect(idle, scale, true);
     let r = to_rect(p);
     (Rect { left: r.left - 1, top: 0, right: r.right + 1, bottom: r.bottom + 1 }, radius.round() as i32 + 1)
 }
 
-/// Hit-test của idle đứng yên với hình idle `idle` (vùng `idle_region_for`).
-pub fn hit_test_idle(x: i32, y: i32, idle: Shape, scale: f32) -> Hit {
-    let (r, rad) = idle_region_for(idle, scale);
+/// Hit-test của idle đứng yên với hình idle `idle` (vùng `idle_region`).
+fn hit_test_idle(x: i32, y: i32, idle: Shape, scale: f32) -> Hit {
+    let (r, rad) = idle_region(idle, scale);
     let rf = RectF { left: r.left as f32, top: r.top as f32, right: r.right as f32, bottom: r.bottom as f32 };
     if in_rounded(rf, rad as f32, x, y) { Hit::Pill } else { Hit::Transparent }
 }
@@ -373,12 +369,15 @@ fn in_rounded(r: RectF, radius: f32, x: i32, y: i32) -> bool {
 /// `x, y` là toạ độ cửa sổ. Ô icon được nới ra nửa khoảng cách để dễ bấm.
 /// `tray_ids`: id icon khay theo thứ tự ô (chỉ những icon đang vẽ); ô thứ i trúng → `Hit::TrayIcon(tray_ids[i])`.
 /// `panel`: bố cục bảng đang mở và độ cuộn (px), chỉ dùng ở `PillState::Panel`; hình viên thuốc lấy theo
-/// `viewport_height` của bố cục (`None` = bảng chưa có nội dung).
+/// `viewport_height` của bố cục (`None` = bảng chưa có nội dung). `idle`: hình idle hiện hành (`shape_idle_for(&look)`),
+/// dùng ở `PillState::Idle`.
+#[allow(clippy::too_many_arguments)]
 pub fn hit_test(
     x: i32,
     y: i32,
     state: PillState,
     scale: f32,
+    idle: Shape,
     tray_ids: &[u64],
     sys_count: usize,
     panel: Option<(&PanelLayout, i32)>,
@@ -387,7 +386,7 @@ pub fn hit_test(
     let grow = |r: Rect| Rect { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad };
     let sys_hit = || (0..sys_count).find(|&i| grow(sys_icon_slot(i, sys_count, scale)).contains(x, y));
     match state {
-        PillState::Idle => hit_test_idle(x, y, shape_idle(), scale),
+        PillState::Idle => hit_test_idle(x, y, idle, scale),
         PillState::Expanded => {
             let tray = tray_ids.len().min(max_tray_icons(scale));
             if let Some(i) = (0..tray).find(|&i| grow(tray_icon_slot(i, scale)).contains(x, y)) {

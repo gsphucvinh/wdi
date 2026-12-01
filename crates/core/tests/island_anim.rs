@@ -154,7 +154,7 @@ fn input_region_covers_drawn_pill_for_any_shape() {
 fn input_region_at_idle_matches_idle_region_closely() {
     for scale in [1.0f32, 1.25, 1.5] {
         let (a, ra) = input_region(shape_idle(), scale);
-        let (b, rb) = idle_region(scale);
+        let (b, rb) = idle_region(shape_idle(), scale);
         assert!((a.left - b.left).abs() <= 1 && (a.right - b.right).abs() <= 1 && (a.bottom - b.bottom).abs() <= 1);
         assert!((ra - rb).abs() <= 1);
     }
@@ -169,7 +169,7 @@ fn shown_hit_uses_displayed_shape_not_target() {
     // Tâm hàng cuối của bảng khi đã mở hẳn.
     let last = layout.rows[5];
     let (x, y) = (content.left + last.left + 20, content.top + last.top + last.height() / 2);
-    assert_eq!(hit_test(x, y, NET, scale, &[], 4, Some((&layout, 0))), Hit::Panel(WidgetId(6)));
+    assert_eq!(hit_test(x, y, NET, scale, shape_idle(), &[], 4, Some((&layout, 0))), Hit::Panel(WidgetId(6)));
     // Đang giãn từ mở rộng: hình còn thấp, điểm đó nằm ngoài viên thuốc đang vẽ.
     let mid = lerp_shape(shape_expanded(), target, 0.3);
     assert_eq!(hit_test_shown(x, y, NET, mid, scale, &[], 4, Some((&layout, 0))), Hit::Transparent);
@@ -211,7 +211,7 @@ fn shown_hit_scrolled_content() {
     let (x, y) = (content.left + 30, content.top + 5);
     let scroll = layout.clamp_scroll(36 * 2);
     assert_eq!(hit_test_shown(x, y, NET, shape, scale, &[], 0, Some((&layout, scroll))), Hit::Panel(WidgetId(3)));
-    assert_eq!(hit_test(x, y, NET, scale, &[], 0, Some((&layout, scroll))), Hit::Panel(WidgetId(3)));
+    assert_eq!(hit_test(x, y, NET, scale, shape_idle(), &[], 0, Some((&layout, scroll))), Hit::Panel(WidgetId(3)));
 }
 
 /// Đứng yên: cửa sổ nhận chuột chỉ bao viên thuốc (không có lề shadow, không cao tới khung), cửa sổ vẽ cao
@@ -221,7 +221,7 @@ fn window_plan_at_rest_is_pill_sized() {
     for scale in [1.0, 1.25, 1.5, 2.0] {
         let (fw, fh) = window_size_max(scale);
         for shape in [shape_idle(), shape_expanded(), shape_panel(100.0), shape_panel(PANEL_MAX_DIP)] {
-            let rest = (shape == shape_idle()).then(|| idle_region(scale));
+            let rest = (shape == shape_idle()).then(|| idle_region(shape_idle(), scale));
             let p = window_plan(shape, None, rest, scale, fh);
             let (pill, _) = pill_rect(shape, scale, false);
             assert_eq!(p.input.top, 0, "{scale} {shape:?}");
@@ -234,8 +234,8 @@ fn window_plan_at_rest_is_pill_sized() {
             assert_eq!(p.visual_h, window_height_for(shape, shape, scale));
             assert!(p.visual_h <= fh);
         }
-        let idle = window_plan(shape_idle(), None, Some(idle_region(scale)), scale, fh);
-        let (r, rad) = idle_region(scale);
+        let idle = window_plan(shape_idle(), None, Some(idle_region(shape_idle(), scale)), scale, fh);
+        let (r, rad) = idle_region(shape_idle(), scale);
         assert_eq!(idle.input, Rect { left: r.left, top: r.top, right: r.right + 1, bottom: r.bottom + 1 });
         assert_eq!(idle.radius, rad);
         // Idle cả khung cửa sổ vẽ chỉ cao viên thuốc + shadow, nhỏ hơn nhiều so với khung lớn nhất.
@@ -253,7 +253,7 @@ fn window_plan_during_animation_holds_overshoot() {
     for i in 0..=40 {
         let t = i as f32 / 40.0 * OVERSHOOT_MAX;
         let shape = lerp_shape(from, to, t);
-        let p = window_plan(shape, Some((from, to)), Some(idle_region(scale)), scale, fh);
+        let p = window_plan(shape, Some((from, to)), Some(idle_region(shape_idle(), scale)), scale, fh);
         let (pill, _) = pill_rect(shape, scale, false);
         let shadow = dip_to_px(SHADOW_MARGIN_DIP, scale) as f32;
         assert!(p.visual_h as f32 >= pill.bottom + shadow - 1.0, "t={t}");

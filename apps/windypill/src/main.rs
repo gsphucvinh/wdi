@@ -10,7 +10,7 @@ use std::collections::VecDeque;
 
 use log::log_line;
 use monitor::{primary_monitor, primary_work_area};
-use panels::{trim_working_set, Panels};
+use panels::{trim_working_set, Panels, SysPanel};
 use windows::core::{w, Result};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, FILETIME, HANDLE, HWND, LPARAM, LRESULT, WAIT_OBJECT_0, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
@@ -138,12 +138,12 @@ enum SysItem {
 }
 
 impl SysItem {
-    fn panel(self) -> PanelKind {
+    fn panel(self) -> SysPanel {
         match self {
-            SysItem::Bluetooth => PanelKind::Bluetooth,
-            SysItem::Network => PanelKind::Network,
-            SysItem::Volume => PanelKind::Volume,
-            SysItem::Battery => PanelKind::Battery,
+            SysItem::Bluetooth => SysPanel::Bluetooth,
+            SysItem::Network => SysPanel::Network,
+            SysItem::Volume => SysPanel::Volume,
+            SysItem::Battery => SysPanel::Battery,
         }
     }
 }
@@ -249,7 +249,7 @@ impl App {
             items.push(SysItem::Battery);
             svgs.push(battery_svg(pct, charging));
         }
-        self.island.set_system_kinds(items.iter().map(|s| Some(s.panel())).collect());
+        self.island.set_system_kinds(items.iter().map(|s| Some(s.panel().kind())).collect());
         self.sys_items = items;
         self.island.set_system_icons(svgs);
     }

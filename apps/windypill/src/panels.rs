@@ -48,38 +48,61 @@ impl PanelView for Island {
     }
 }
 
-/// Trang Settings của từng bảng (hàng "Cài đặt …").
-pub fn settings_uri(kind: PanelKind) -> &'static str {
-    match kind {
-        PanelKind::Volume => "ms-settings:sound",
-        PanelKind::Battery => "ms-settings:batterysaver",
-        PanelKind::Network => "ms-settings:network-wifi",
-        PanelKind::Bluetooth => "ms-settings:bluetooth",
-        PanelKind::Customize => "ms-settings:personalization",
+/// Bảng của icon hệ thống (mở bằng `Panels::toggle`). Tuỳ chỉnh nhanh không thuộc đây: nó cần giao diện đã lưu
+/// và mở bằng `Panels::toggle_with`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SysPanel {
+    Volume,
+    Battery,
+    Network,
+    Bluetooth,
+}
+
+impl SysPanel {
+    pub fn kind(self) -> PanelKind {
+        match self {
+            SysPanel::Volume => PanelKind::Volume,
+            SysPanel::Battery => PanelKind::Battery,
+            SysPanel::Network => PanelKind::Network,
+            SysPanel::Bluetooth => PanelKind::Bluetooth,
+        }
+    }
+
+    /// Trang Settings của bảng (hàng "Cài đặt …").
+    pub fn settings_uri(self) -> &'static str {
+        match self {
+            SysPanel::Volume => "ms-settings:sound",
+            SysPanel::Battery => "ms-settings:batterysaver",
+            SysPanel::Network => "ms-settings:network-wifi",
+            SysPanel::Bluetooth => "ms-settings:bluetooth",
+        }
+    }
+
+    /// Tiêu đề bảng và chữ của hàng Settings.
+    fn titles(self) -> (&'static str, &'static str) {
+        match self {
+            SysPanel::Volume => ("Âm lượng", "Cài đặt âm thanh"),
+            SysPanel::Battery => ("Pin", "Cài đặt pin"),
+            SysPanel::Network => ("Wi-Fi", "Cài đặt Wi-Fi"),
+            SysPanel::Bluetooth => ("Bluetooth", "Cài đặt Bluetooth"),
+        }
     }
 }
 
 /// Model tạm (Task 7) cho cả bốn loại, tới khi Task 8–14 thay bằng model thật: tiêu đề, "Đang làm", hàng Settings.
 struct PlaceholderModel {
-    kind: PanelKind,
+    panel: SysPanel,
 }
 
 const PLACEHOLDER_LINK: WidgetId = WidgetId(1);
 
 impl PanelModel for PlaceholderModel {
     fn kind(&self) -> PanelKind {
-        self.kind
+        self.panel.kind()
     }
 
     fn rows(&self) -> Vec<Row> {
-        let (title, settings) = match self.kind {
-            PanelKind::Volume => ("Âm lượng", "Cài đặt âm thanh"),
-            PanelKind::Battery => ("Pin", "Cài đặt pin"),
-            PanelKind::Network => ("Wi-Fi", "Cài đặt Wi-Fi"),
-            PanelKind::Bluetooth => ("Bluetooth", "Cài đặt Bluetooth"),
-            // Không dùng: Tuỳ chỉnh nhanh mở bằng `toggle_with` với model thật.
-            PanelKind::Customize => ("Tuỳ chỉnh nhanh", "Cài đặt cá nhân hoá"),
-        };
+        let (title, settings) = self.panel.titles();
         vec![
             Row::Header { title: title.to_owned(), toggle: None },
             Row::Status { text: "Đang làm".to_owned(), tone: Tone::Normal },
@@ -90,7 +113,7 @@ impl PanelModel for PlaceholderModel {
     fn input(&mut self, i: PanelInput) -> Vec<Action> {
         match i {
             // Như flyout của Windows: mở Settings thì bảng đóng.
-            PanelInput::Click(PLACEHOLDER_LINK) => vec![Action::OpenSettings(settings_uri(self.kind)), Action::Close],
+            PanelInput::Click(PLACEHOLDER_LINK) => vec![Action::OpenSettings(self.panel.settings_uri()), Action::Close],
             _ => Vec::new(),
         }
     }
@@ -104,8 +127,8 @@ impl PanelModel for PlaceholderModel {
     }
 }
 
-fn new_model(kind: PanelKind) -> Box<dyn PanelModel> {
-    Box::new(PlaceholderModel { kind })
+fn new_model(panel: SysPanel) -> Box<dyn PanelModel> {
+    Box::new(PlaceholderModel { panel })
 }
 
 /// Trả RAM đã dùng cho bảng về hệ thống (trang nào cần lại sẽ được nạp lại khi dùng).
@@ -117,7 +140,7 @@ pub fn trim_working_set() {
 
 pub struct Panels {
     model: Option<Box<dyn PanelModel>>,
-    new_model: fn(PanelKind) -> Box<dyn PanelModel>,
+    new_model: fn(SysPanel) -> Box<dyn PanelModel>,
     open_uri: fn(&str),
     /// Bảng vừa đóng: trả RAM khi hiệu ứng đóng chạy xong (vòng lặp chính hỏi `take_trim_pending`).
     trim_pending: bool,
@@ -139,10 +162,10 @@ impl Panels {
         std::mem::take(&mut self.actions)
     }
 
-    /// Bấm icon hệ thống: mở bảng `kind`; đang mở đúng bảng đó thì về mở rộng; đang mở bảng khác thì đổi.
-    pub fn toggle(&mut self, kind: PanelKind, view: &mut impl PanelView) {
+    /// Bấm icon hệ thống: mở bảng `panel`; đang mở đúng bảng đó thì về mở rộng; đang mở bảng khác thì đổi.
+    pub fn toggle(&mut self, panel: SysPanel, view: &mut impl PanelView) {
         let make = self.new_model;
-        self.toggle_with(kind, move || make(kind), view);
+        self.toggle_with(panel.kind(), move || make(panel), view);
     }
 
     /// Như `toggle`, model mới dựng bằng `make` (bảng cần dữ liệu của app, vd. Tuỳ chỉnh nhanh cần giao diện đã lưu).
@@ -398,20 +421,20 @@ mod tests {
     fn auth() -> windypill_core::panel::WifiAuth {
         windypill_core::panel::WifiAuth::Wpa2Psk
     }
-    fn hold_model(kind: PanelKind) -> Box<dyn PanelModel> {
-        Box::new(HoldModel { kind, typing: false, pairing: false })
+    fn hold_model(panel: SysPanel) -> Box<dyn PanelModel> {
+        Box::new(HoldModel { kind: panel.kind(), typing: false, pairing: false })
     }
 
     #[test]
     fn toggle_opens_switches_and_closes_to_expanded() {
         let (mut p, mut v) = (panels(), FakeView::new());
-        p.toggle(PanelKind::Volume, &mut v);
+        p.toggle(SysPanel::Volume, &mut v);
         assert_eq!(v.take(), vec![Call::Open(PanelKind::Volume, 3), Call::Focus(false), Call::Hold(false)]);
-        p.toggle(PanelKind::Network, &mut v);
+        p.toggle(SysPanel::Network, &mut v);
         assert_eq!(v.take(), vec![Call::Open(PanelKind::Network, 3), Call::Focus(false), Call::Hold(false)]);
         assert_eq!(p.open_kind(), Some(PanelKind::Network));
         assert!(!p.take_trim_pending(), "switching panels is not a close");
-        p.toggle(PanelKind::Network, &mut v);
+        p.toggle(SysPanel::Network, &mut v);
         assert_eq!(v.take(), vec![Call::Close(PillState::Expanded)]);
         assert_eq!(p.open_kind(), None);
         assert!(p.take_trim_pending());
@@ -421,7 +444,7 @@ mod tests {
     #[test]
     fn settings_link_opens_uri_and_closes() {
         OPENED.with(|o| o.borrow_mut().clear());
-        for kind in [PanelKind::Volume, PanelKind::Battery, PanelKind::Network, PanelKind::Bluetooth] {
+        for kind in [SysPanel::Volume, SysPanel::Battery, SysPanel::Network, SysPanel::Bluetooth] {
             let (mut p, mut v) = (panels(), FakeView::new());
             p.toggle(kind, &mut v);
             v.take();
@@ -439,7 +462,7 @@ mod tests {
     #[test]
     fn other_input_refreshes_rows_and_syncs() {
         let (mut p, mut v) = (panels(), FakeView::new());
-        p.toggle(PanelKind::Battery, &mut v);
+        p.toggle(SysPanel::Battery, &mut v);
         v.take();
         p.input(PanelInput::Click(WidgetId(99)), &mut v);
         assert_eq!(v.take(), vec![Call::Rows(3), Call::Focus(false), Call::Hold(false)]);
@@ -448,7 +471,7 @@ mod tests {
     #[test]
     fn escape_closes_to_idle() {
         let (mut p, mut v) = (panels(), FakeView::new());
-        p.toggle(PanelKind::Volume, &mut v);
+        p.toggle(SysPanel::Volume, &mut v);
         v.take();
         p.input(PanelInput::Key(EditKey::Escape), &mut v);
         assert_eq!(v.take(), vec![Call::Close(PillState::Idle)]);
@@ -459,7 +482,7 @@ mod tests {
     #[test]
     fn island_close_drops_model_unless_stale() {
         let (mut p, mut v) = (panels(), FakeView::new());
-        p.toggle(PanelKind::Volume, &mut v);
+        p.toggle(SysPanel::Volume, &mut v);
         // Báo đóng cũ tới sau khi bảng này đã mở lại: giữ model.
         p.closed(&v);
         assert_eq!(p.open_kind(), Some(PanelKind::Volume));
@@ -485,7 +508,7 @@ mod tests {
     fn focus_and_hold_follow_model() {
         let mut p = Panels { model: None, new_model: hold_model, open_uri: record_uri, trim_pending: false, actions: Vec::new() };
         let mut v = FakeView::new();
-        p.toggle(PanelKind::Network, &mut v);
+        p.toggle(SysPanel::Network, &mut v);
         v.take();
         p.input(PanelInput::Click(WidgetId(9)), &mut v);
         assert_eq!(v.take(), vec![Call::Rows(1), Call::Focus(true), Call::Hold(true)]);
@@ -503,7 +526,7 @@ mod tests {
         let mut p = Panels { model: None, new_model: hold_model, open_uri: record_uri, trim_pending: false, actions: Vec::new() };
         let mut v = FakeView::new();
         v.refuse = true;
-        p.toggle(PanelKind::Network, &mut v);
+        p.toggle(SysPanel::Network, &mut v);
         v.take();
         p.input(PanelInput::Click(WidgetId(9)), &mut v);
         // Windows từ chối: ô nhập không nhận phím → không giữ mở.
@@ -523,7 +546,7 @@ mod tests {
         let mut p = Panels { model: None, new_model: hold_model, open_uri: record_uri, trim_pending: false, actions: Vec::new() };
         let mut v = FakeView::new();
         v.refuse = true;
-        p.toggle(PanelKind::Bluetooth, &mut v);
+        p.toggle(SysPanel::Bluetooth, &mut v);
         p.input(PanelInput::Click(WidgetId(8)), &mut v);
         v.take();
         // Đang ghép đôi và ô PIN có focus nhưng Windows từ chối kích hoạt → không giữ (ô không nhận phím);
@@ -584,7 +607,7 @@ mod tests {
         let (mut p, mut v) = (panels(), FakeView::new());
         customize(&mut p, &mut v, saved);
         preview(&mut p, &mut v);
-        p.toggle(PanelKind::Volume, &mut v);
+        p.toggle(SysPanel::Volume, &mut v);
         assert_eq!(p.take_actions(), back);
         assert_eq!(p.open_kind(), Some(PanelKind::Volume));
 
@@ -608,9 +631,9 @@ mod tests {
     #[test]
     fn reopen_before_close_animation_cancels_trim() {
         let (mut p, mut v) = (panels(), FakeView::new());
-        p.toggle(PanelKind::Volume, &mut v);
-        p.toggle(PanelKind::Volume, &mut v);
-        p.toggle(PanelKind::Volume, &mut v);
+        p.toggle(SysPanel::Volume, &mut v);
+        p.toggle(SysPanel::Volume, &mut v);
+        p.toggle(SysPanel::Volume, &mut v);
         assert!(!p.take_trim_pending(), "a panel is open again: no trim");
     }
 }

@@ -85,7 +85,7 @@ const FHD: Rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
 }
 
 #[test] fn idle_region_covers_pill_and_top_edge() {
-    let (r, rad) = idle_region(1.25);
+    let (r, rad) = idle_region(shape_idle(), 1.25);
     let (p, prad) = pill_at(0.0, 1.25);
     assert_eq!(r.top, 0);
     assert!(r.left as f32 <= p.left - 1.0 && r.right as f32 >= p.right + 1.0 && r.bottom as f32 >= p.bottom + 1.0);
@@ -95,18 +95,18 @@ const FHD: Rect = Rect { left: 0, top: 0, right: 1920, bottom: 1080 };
 #[test] fn hit_idle() {
     let (p, _) = pill_at(0.0, 1.0);
     let cx = ((p.left + p.right) / 2.0) as i32;
-    assert_eq!(hit_test(cx, 1, PillState::Idle, 1.0, &[], 0, None), Hit::Pill);
-    assert_eq!(hit_test(cx, 12, PillState::Idle, 1.0, &[], 0, None), Hit::Pill);
-    assert_eq!(hit_test(5, 60, PillState::Idle, 1.0, &[], 0, None), Hit::Transparent);
+    assert_eq!(hit_test(cx, 1, PillState::Idle, 1.0, shape_idle(), &[], 0, None), Hit::Pill);
+    assert_eq!(hit_test(cx, 12, PillState::Idle, 1.0, shape_idle(), &[], 0, None), Hit::Pill);
+    assert_eq!(hit_test(5, 60, PillState::Idle, 1.0, shape_idle(), &[], 0, None), Hit::Transparent);
 }
 #[test] fn hit_expanded_tray_and_system() {
     // Ô khay trả id ổn định của icon trong ô đó, không phải vị trí.
     let s = tray_icon_slot(2, 1.0);
-    assert_eq!(hit_test(s.left + 2, s.top + 2, PillState::Expanded, 1.0, &[70, 71, 72], 0, None), Hit::TrayIcon(72));
+    assert_eq!(hit_test(s.left + 2, s.top + 2, PillState::Expanded, 1.0, shape_idle(), &[70, 71, 72], 0, None), Hit::TrayIcon(72));
     let s = tray_icon_slot(5, 1.0);
-    assert_eq!(hit_test(s.left + 2, s.top + 2, PillState::Expanded, 1.0, &[70, 71, 72], 0, None), Hit::Pill);
+    assert_eq!(hit_test(s.left + 2, s.top + 2, PillState::Expanded, 1.0, shape_idle(), &[70, 71, 72], 0, None), Hit::Pill);
     let s = sys_icon_slot(1, 3, 1.0);
-    assert_eq!(hit_test(s.left + 1, s.top + 1, PillState::Expanded, 1.0, &[], 3, None), Hit::System(1));
+    assert_eq!(hit_test(s.left + 1, s.top + 1, PillState::Expanded, 1.0, shape_idle(), &[], 3, None), Hit::System(1));
 }
 
 // --- Bảng hệ thống (Task 4) ---
@@ -168,7 +168,7 @@ fn volume_layout(scale: f32) -> (windypill_core::panel::layout::PanelLayout, Rec
 fn check_panel_hits(scale: f32) {
     let (layout, content) = volume_layout(scale);
     let state = PillState::Panel(PanelKind::Volume);
-    let hit = |x: i32, y: i32| hit_test(x, y, state, scale, &[70, 71], 4, Some((&layout, 0)));
+    let hit = |x: i32, y: i32| hit_test(x, y, state, scale, shape_idle(), &[70, 71], 4, Some((&layout, 0)));
 
     let s = sys_icon_slot(2, 4, scale);
     assert_eq!(hit((s.left + s.right) / 2, (s.top + s.bottom) / 2), Hit::System(2), "scale {scale}");
@@ -218,16 +218,15 @@ use windypill_core::appearance::Appearance;
 }
 
 #[test] fn idle_region_and_hit_follow_idle_shape() {
-    assert_eq!(idle_region_for(shape_idle(), 1.25), idle_region(1.25));
+    assert_eq!(idle_region(shape_idle(), 1.25), idle_region(shape_idle(), 1.25));
     let wide = Shape { w: 200.0, h: 34.0, radius: 17.0, lift: 0.0 };
-    let (r, _) = idle_region_for(wide, 1.0);
-    let (d, _) = idle_region(1.0);
+    let (r, _) = idle_region(wide, 1.0);
+    let (d, _) = idle_region(shape_idle(), 1.0);
     assert!(r.width() > d.width() && r.bottom > d.bottom);
     // Điểm ở mép phải viên thuốc rộng: trúng với hình rộng, không trúng với hình mặc định.
     let (x, y) = (r.right - 20, 12);
-    assert_eq!(hit_test_idle(x, y, wide, 1.0), Hit::Pill);
-    assert_eq!(hit_test_idle(x, y, shape_idle(), 1.0), Hit::Transparent);
-    assert_eq!(hit_test(x, y, PillState::Idle, 1.0, &[], 0, None), Hit::Transparent);
+    assert_eq!(hit_test(x, y, PillState::Idle, 1.0, shape_idle(), &[], 0, None), Hit::Transparent);
+    assert_eq!(hit_test(x, y, PillState::Idle, 1.0, wide, &[], 0, None), Hit::Pill);
 }
 
 #[test] fn clock_centred_in_idle_then_row1() {

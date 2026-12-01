@@ -48,7 +48,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windypill_core::appearance::Appearance;
 use windypill_core::auto_hide::{Activity, AutoHide, Cmd, COLLAPSE_MS, REVEAL_MS};
 use windypill_core::geometry::{
-    hit_test, hit_test_idle, hit_test_shown, idle_region_for, lerp_shape, max_tray_icons, panel_content_rect,
+    hit_test, hit_test_shown, idle_region, lerp_shape, max_tray_icons, panel_content_rect,
     shape_expanded, shape_idle_for, shape_line, shape_panel, window_size_max, Hit, PillState, Rect, Shape,
 };
 use windypill_core::island_anim::{alphas, wheel_scroll, window_plan, Alphas, LIVE_ALPHA};
@@ -440,9 +440,19 @@ impl Inner {
         if (old.pill_width_dip, old.pill_height_dip) != (a.pill_width_dip, a.pill_height_dip)
             && self.state == PillState::Idle
         {
-            // Đang idle (hoặc đang thu về idle): chạy tiếp từ hình đang vẽ sang cỡ idle mới; vùng nhận chuột theo.
             let target = self.idle_shape();
-            self.anim = Some(ShapeAnim { from: self.shape, to: target, spec: SHRINK_SPRING, start: Instant::now() });
+            if unsafe { IsWindowVisible(self.hwnd) }.as_bool() {
+                // Đang idle (hoặc đang thu về idle): chạy tiếp từ hình đang vẽ sang cỡ idle mới; vùng nhận chuột theo.
+                self.anim = Some(ShapeAnim { from: self.shape, to: target, spec: SHRINK_SPRING, start: Instant::now() });
+            } else {
+                // Chưa hiện (lúc khởi động, cỡ đã lưu) hoặc đã ẩn (trả giao diện sau khi ẩn bằng phím tắt): đặt thẳng,
+                // không chạy hiệu ứng cho cửa sổ không ai thấy.
+                self.anim = None;
+                self.fade = None;
+                self.shape = target;
+                self.sync_windows();
+                self.redraw();
+            }
         }
         if old.auto_hide != a.auto_hide {
             let cmds = self.auto.set_auto_hide(a.auto_hide);
@@ -557,7 +567,7 @@ impl Inner {
     /// vùng bo góc theo viên thuốc; cửa sổ vẽ rộng bằng khung, cao vừa hiệu ứng / hình đứng yên.
     fn sync_windows(&mut self) {
         let flags: SET_WINDOW_POS_FLAGS = SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOREDRAW | SWP_NOCOPYBITS;
-        let rest = (self.state == PillState::Idle && !self.animating()).then(|| idle_region_for(self.idle_shape(), self.scale));
+        let rest = (self.state == PillState::Idle && !self.animating()).then(|| idle_region(self.idle_shape(), self.scale));
         let anim = self.anim.as_ref().map(|a| (a.from, a.to));
         let plan = window_plan(self.shape, anim, rest, self.scale, self.window.height());
         if plan.visual_h != self.visual_h {
@@ -748,8 +758,32 @@ impl Inner {
         }
     }
 
+    /// Toạ độ khung của con trỏ (đọc thẳng từ hệ thống, không theo WM_MOUSEMOVE).
+    fn cursor_in_frame(&self) -> Option<(i32, i32)> {
+        let mut pt = POINT::default();
+        unsafe { GetCursorPos(&mut pt) }.ok()?;
+        Some(self.to_frame(pt.x, pt.y))
+    }
+
+    /// Menu chuột phải của app mở/đóng. Mở: thôi đếm giờ rời (chuột đang trên menu, không phải rời bảng).
+    /// Đóng: chuột đang trên viên thuốc thì theo dõi lại như vừa rê vào; ngoài thì đếm giờ rời như thường.
+    fn set_menu_open(&mut self, open: bool) {
+        self.menu_open = open;
+        if open {
+            self.disarm_leave();
+            return;
+        }
+        if !matches!(self.state, PillState::Panel(_)) {
+            return;
+        }
+        match self.cursor_in_frame() {
+            Some((x, y)) if self.hit(x, y) != Hit::Transparent => self.on_move(x, y),
+            _ => self.arm_leave_if_free(),
+        }
+    }
+
     fn arm_leave_if_free(&mut self) {
-        if matches!(self.state, PillState::Panel(_)) && !self.hold_open {
+        if matches!(self.state, PillState::Panel(_)) && !self.hold_open && !self.menu_open {
             self.arm_leave();
         }
     }
@@ -919,10 +953,7 @@ impl Inner {
             return hit_test_shown(x, y, self.state, self.shape, self.scale, &[], 0, None);
         }
         if !self.animating() {
-            if self.state == PillState::Idle {
-                return hit_test_idle(x, y, self.idle_shape(), self.scale);
-            }
-            return hit_test(x, y, self.state, self.scale, tray, self.sys.len(), panel);
+            return hit_test(x, y, self.state, self.scale, self.idle_shape(), tray, self.sys.len(), panel);
         }
         // Đang hiệu ứng: theo hình đang vẽ; chỉ phần đã hiện hẳn nhận chuột.
         let a = self.alphas();
@@ -1066,9 +1097,19 @@ impl Inner {
             }
             LEAVE_TIMER => {
                 self.leave_armed = false;
-                if !self.hold_open {
-                    self.close_by_island(PillState::Idle);
+                if self.hold_open || self.menu_open {
+                    return;
                 }
+                // Phòng thủ: WM_MOUSELEAVE có thể tới khi chuột thật ra vẫn trên bảng (vd. bảng giãn dưới con trỏ
+                // đứng yên sau khi menu đóng). Chuột còn trong viên thuốc thì theo dõi lại thay vì đóng.
+                if let Some((x, y)) = self.cursor_in_frame() {
+                    if self.hit(x, y) != Hit::Transparent {
+                        log::line("leave_timer_cursor_inside retrack");
+                        self.on_move(x, y);
+                        return;
+                    }
+                }
+                self.close_by_island(PillState::Idle);
             }
             COLLAPSE_TIMER => {
                 let cmds = self.auto.collapse_elapsed();
@@ -1736,7 +1777,7 @@ impl Island {
 
     /// Menu chuột phải của app đang mở: coi như đang tương tác (không thu về vạch).
     pub fn set_menu_open(&mut self, open: bool) {
-        self.run(|inner| inner.menu_open = open);
+        self.run(|inner| inner.set_menu_open(open));
     }
 
     /// Vừa chuyển chuột phải cho app khay (menu của nó có thể đang mở): coi như đang tương tác. Island tự thôi khi
