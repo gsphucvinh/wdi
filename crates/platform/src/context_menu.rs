@@ -17,7 +17,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windypill_core::context_menu::{island_menu, MenuCmd, MenuEntry, MenuState};
 use windypill_core::log;
+use windypill_core::module::TileCmd;
 
+use crate::session::{sleep_allowed, PowerCmd};
 use crate::taskbar::window_pid;
 
 thread_local! {
@@ -59,21 +61,98 @@ fn allow_dark_menus(owner: HWND) {
 /// Hiện menu island tại toạ độ màn hình `x, y`, chủ là `owner` (cửa sổ nhận chuột của island); chờ tới khi menu
 /// đóng (vòng lặp modal của Windows, message của các cửa sổ khác vẫn được xử lý) và trả lệnh đã chọn.
 pub fn show_island_menu(owner: HWND, x: i32, y: i32, state: MenuState) -> Option<MenuCmd> {
+    let items: Vec<Item> = island_menu(state)
+        .into_iter()
+        .map(|e| match e {
+            MenuEntry::Separator => Item::Separator,
+            MenuEntry::Item { cmd, enabled, checked } => Item::Text { id: cmd.id(), text: cmd.label(), enabled, checked },
+        })
+        .collect();
+    let cmd = MenuCmd::from_id(popup(owner, x, y, &items));
+    log::line(&format!("menu_closed cmd={cmd:?}"));
+    cmd
+}
+
+/// Một mục của menu Win32 (id 0 dành cho "không chọn gì").
+enum Item {
+    Separator,
+    Text { id: u32, text: &'static str, enabled: bool, checked: bool },
+}
+
+fn item(id: u32, text: &'static str, enabled: bool) -> Item {
+    Item::Text { id, text, enabled, checked: false }
+}
+
+/// Menu chuột phải của ô trang Điều khiển nhanh. `left` / `right`: dời được sang trái / phải (không thì xám).
+pub fn show_tile_menu(owner: HWND, x: i32, y: i32, left: bool, right: bool) -> Option<TileCmd> {
+    let items = [item(1, "Bỏ ghim", true), item(2, "Dời sang trái", left), item(3, "Dời sang phải", right)];
+    let cmd = match popup(owner, x, y, &items) {
+        1 => Some(TileCmd::Unpin),
+        2 => Some(TileCmd::MoveLeft),
+        3 => Some(TileCmd::MoveRight),
+        _ => None,
+    };
+    log::line(&format!("tile_menu_closed cmd={cmd:?}"));
+    cmd
+}
+
+/// Lệnh của menu chuột phải trên icon app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AppMenuCmd {
+    NewWindow,
+    CloseAll,
+}
+
+/// Menu chuột phải của icon app trên trang 1.
+pub fn show_app_menu(owner: HWND, x: i32, y: i32) -> Option<AppMenuCmd> {
+    let items = [item(1, "Mở cửa sổ mới", true), item(2, "Đóng tất cả cửa sổ", true)];
+    let cmd = match popup(owner, x, y, &items) {
+        1 => Some(AppMenuCmd::NewWindow),
+        2 => Some(AppMenuCmd::CloseAll),
+        _ => None,
+    };
+    log::line(&format!("app_menu_closed cmd={cmd:?}"));
+    cmd
+}
+
+/// Menu nguồn của footer ⏻. `Ngủ` xám khi máy không cho ngủ.
+pub fn show_power_menu(owner: HWND, x: i32, y: i32) -> Option<PowerCmd> {
+    let items = [
+        item(1, "Khoá", true),
+        item(2, "Ngủ", sleep_allowed()),
+        item(3, "Đăng xuất", true),
+        item(4, "Khởi động lại", true),
+        item(5, "Tắt máy", true),
+    ];
+    let cmd = match popup(owner, x, y, &items) {
+        1 => Some(PowerCmd::Lock),
+        2 => Some(PowerCmd::Sleep),
+        3 => Some(PowerCmd::SignOut),
+        4 => Some(PowerCmd::Restart),
+        5 => Some(PowerCmd::Shutdown),
+        _ => None,
+    };
+    log::line(&format!("power_menu_closed cmd={cmd:?}"));
+    cmd
+}
+
+/// Hiện menu Win32 tại toạ độ màn hình `x, y`, chủ là `owner`; chờ menu đóng, trả id đã chọn (0: không chọn).
+fn popup(owner: HWND, x: i32, y: i32, items: &[Item]) -> u32 {
     allow_dark_menus(owner);
     unsafe {
         let menu = match CreatePopupMenu() {
             Ok(m) => m,
             Err(e) => {
                 log::line(&format!("menu_create_failed {e}"));
-                return None;
+                return 0;
             }
         };
         // Chuỗi UTF-16 phải sống tới khi `TrackPopupMenuEx` xong.
         let mut texts: Vec<Vec<u16>> = Vec::new();
-        for e in island_menu(state) {
-            let ok = match e {
-                MenuEntry::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
-                MenuEntry::Item { cmd, enabled, checked } => {
+        for e in items {
+            let ok = match *e {
+                Item::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
+                Item::Text { id, text, enabled, checked } => {
                     let mut flags: MENU_ITEM_FLAGS = MF_STRING;
                     if !enabled {
                         flags |= MF_GRAYED;
@@ -81,9 +160,9 @@ pub fn show_island_menu(owner: HWND, x: i32, y: i32, state: MenuState) -> Option
                     if checked {
                         flags |= MF_CHECKED;
                     }
-                    texts.push(cmd.label().encode_utf16().chain(Some(0)).collect());
+                    texts.push(text.encode_utf16().chain(Some(0)).collect());
                     let text = texts.last().map_or(PCWSTR::null(), |t| PCWSTR(t.as_ptr()));
-                    AppendMenuW(menu, flags, cmd.id() as usize, text)
+                    AppendMenuW(menu, flags, id as usize, text)
                 }
             };
             if let Err(e) = ok {
@@ -118,9 +197,7 @@ pub fn show_island_menu(owner: HWND, x: i32, y: i32, state: MenuState) -> Option
             let _ = SetForegroundWindow(prev);
         }
         let _ = DestroyMenu(menu);
-        let cmd = MenuCmd::from_id(picked.0 as u32);
-        log::line(&format!("menu_closed cmd={cmd:?}"));
-        cmd
+        picked.0 as u32
     }
 }
 

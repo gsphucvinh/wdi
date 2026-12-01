@@ -455,6 +455,52 @@ fn pick_interface(handle: HANDLE) -> Result<Option<GUID>> {
     }
 }
 
+/// Tên mạng Wi-Fi đang nối (giao diện đầu tiên ở trạng thái đã nối), không nối / không có Wi-Fi / lỗi → `None`.
+/// Mở và đóng handle WLAN trong hàm, có thể chặn: gọi ở luồng phụ.
+pub fn current_ssid() -> Option<String> {
+    unsafe {
+        let (mut ver, mut handle) = (0u32, HANDLE::default());
+        if WlanOpenHandle(2, None, &mut ver, &mut handle) != 0 {
+            return None;
+        }
+        let mut out = None;
+        let mut list: *mut WLAN_INTERFACE_INFO_LIST = std::ptr::null_mut();
+        if WlanEnumInterfaces(handle, None, &mut list) == 0 && !list.is_null() {
+            let n = (*list).dwNumberOfItems as usize;
+            let items = std::slice::from_raw_parts((*list).InterfaceInfo.as_ptr(), n);
+            for it in items.iter().filter(|i| i.isState == wlan_interface_state_connected) {
+                let (mut size, mut data) = (0u32, std::ptr::null_mut::<c_void>());
+                let r = WlanQueryInterface(
+                    handle,
+                    &it.InterfaceGuid,
+                    wlan_intf_opcode_current_connection,
+                    None,
+                    &mut size,
+                    &mut data,
+                    None,
+                );
+                if r != 0 || data.is_null() {
+                    continue;
+                }
+                if (size as usize) >= std::mem::size_of::<WLAN_CONNECTION_ATTRIBUTES>() {
+                    let a = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
+                    let ssid = ssid_bytes(&a.wlanAssociationAttributes.dot11Ssid);
+                    if !ssid.is_empty() {
+                        out = Some(String::from_utf8_lossy(&ssid).into_owned());
+                    }
+                }
+                WlanFreeMemory(data as *const c_void);
+                if out.is_some() {
+                    break;
+                }
+            }
+            WlanFreeMemory(list as *const c_void);
+        }
+        WlanCloseHandle(handle, None);
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -573,5 +619,14 @@ mod tests {
         let t = std::time::Instant::now();
         drop(s);
         println!("drop {} ms", t.elapsed().as_millis());
+    }
+
+    /// Chỉ đọc; không in tên mạng. Chạy tay: `cargo test -p windypill-platform current_ssid -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn current_ssid_read_only() {
+        let t = std::time::Instant::now();
+        let s = current_ssid();
+        println!("current_ssid some={} len={} {} ms", s.is_some(), s.map_or(0, |s| s.len()), t.elapsed().as_millis());
     }
 }
