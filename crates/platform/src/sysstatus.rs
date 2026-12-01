@@ -117,20 +117,8 @@ fn shell_open(target: PCWSTR, params: PCWSTR) {
     }
 }
 
-/// Thanh trượt âm lượng nhỏ của Windows, mở gần điểm (x, y) trên màn hình.
-pub fn open_volume_flyout(x: i16, y: i16) {
-    let lparam = ((y as u16 as u32) << 16) | x as u16 as u32;
-    let params: Vec<u16> = format!("-f {lparam}").encode_utf16().chain(Some(0)).collect();
-    shell_open(w!("sndvol.exe"), PCWSTR(params.as_ptr()));
-}
-
 pub fn open_sound_settings() {
     shell_open(w!("ms-settings:sound"), PCWSTR::null());
-}
-
-/// Flyout chọn mạng của Windows 10.
-pub fn open_network_flyout() {
-    shell_open(w!("ms-availablenetworks:"), PCWSTR::null());
 }
 
 pub fn open_network_settings() {

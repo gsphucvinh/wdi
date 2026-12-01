@@ -21,6 +21,7 @@ pub trait PanelView {
     fn close_panel(&mut self, to: PillState);
     fn set_keyboard_focus(&mut self, on: bool);
     fn set_hold_open(&mut self, hold: bool);
+    fn has_keyboard_focus(&self) -> bool;
 }
 
 impl PanelView for Island {
@@ -41,6 +42,9 @@ impl PanelView for Island {
     }
     fn set_hold_open(&mut self, hold: bool) {
         Island::set_hold_open(self, hold)
+    }
+    fn has_keyboard_focus(&self) -> bool {
+        Island::has_keyboard_focus(self)
     }
 }
 
@@ -136,6 +140,8 @@ impl Panels {
         self.model = None;
         let model = (self.new_model)(kind);
         log_line(&format!("panel_open {kind:?}"));
+        // Mở lại trước khi hiệu ứng đóng xong: không trả RAM khi bảng đang mở.
+        self.trim_pending = false;
         view.open_panel(kind, model.rows());
         self.model = Some(model);
         self.sync(view);
@@ -188,7 +194,8 @@ impl Panels {
     pub fn closed(&mut self, view: &impl PanelView) {
         let Some(kind) = self.open_kind() else { return };
         if view.state() == PillState::Panel(kind) {
-            // Báo đóng cũ (xếp hàng trước khi app mở lại đúng bảng này): bảng đang hiện vẫn là của model.
+            // Phòng thủ: báo đóng do chính lệnh của app gây ra (vd. set_fullscreen) xếp sau một cú bấm icon đã
+            // nằm sẵn trong hàng; cú bấm đó mở bảng mới trước khi báo đóng cũ được xử lý.
             log_line(&format!("panel_closed_stale {kind:?}"));
             return;
         }
@@ -197,14 +204,14 @@ impl Panels {
     }
 
     /// Island thôi nhận phím. Nếu do Windows từ chối kích hoạt, island đã xoá mọi giữ mở (kể cả đang ghép đôi):
-    /// đặt lại theo model.
+    /// đặt lại theo model — trừ giữ mở vì ô nhập, vì ô nhập không còn nhận phím.
     pub fn on_keyboard_focus(&mut self, on: bool, view: &mut impl PanelView) {
         if on {
             return;
         }
         let Some(model) = self.model.as_ref() else { return };
         if view.state() == PillState::Panel(model.kind()) {
-            view.set_hold_open(model.holds_open());
+            view.set_hold_open(hold(model.as_ref(), view));
         }
     }
 
@@ -227,8 +234,14 @@ impl Panels {
     fn sync(&self, view: &mut impl PanelView) {
         let Some(model) = self.model.as_ref() else { return };
         view.set_keyboard_focus(model.focused_input().is_some());
-        view.set_hold_open(model.holds_open());
+        view.set_hold_open(hold(model.as_ref(), view));
     }
+}
+
+/// Giữ bảng mở theo model, nhưng ô nhập có focus mà island không nhận phím (Windows từ chối kích hoạt) thì
+/// không giữ: rời chuột vẫn đóng như mọi bảng (Ruling Task 6 M1). Ghép đôi (không có ô nhập) vẫn giữ.
+fn hold(model: &dyn PanelModel, view: &impl PanelView) -> bool {
+    model.holds_open() && (model.focused_input().is_none() || view.has_keyboard_focus())
 }
 
 #[cfg(test)]
@@ -248,14 +261,26 @@ mod tests {
     struct FakeView {
         state: PillState,
         calls: Vec<Call>,
+        /// Như island: đang nhận phím, đang giữ mở; `refuse` = Windows từ chối kích hoạt.
+        focus: bool,
+        hold: bool,
+        refuse: bool,
     }
 
     impl FakeView {
         fn new() -> Self {
-            Self { state: PillState::Expanded, calls: Vec::new() }
+            Self { state: PillState::Expanded, calls: Vec::new(), focus: false, hold: false, refuse: false }
         }
         fn take(&mut self) -> Vec<Call> {
             std::mem::take(&mut self.calls)
+        }
+        /// Chuột rời bảng hết 0,8 s: island đóng nếu không giữ mở (báo `Closed`).
+        fn leave_elapsed(&mut self) -> bool {
+            if matches!(self.state, PillState::Panel(_)) && !self.hold {
+                self.state = PillState::Idle;
+                return true;
+            }
+            false
         }
     }
 
@@ -276,9 +301,20 @@ mod tests {
         }
         fn set_keyboard_focus(&mut self, on: bool) {
             self.calls.push(Call::Focus(on));
+            if on && self.refuse {
+                // Island: thôi nhận phím và xoá giữ mở.
+                self.focus = false;
+                self.hold = false;
+            } else {
+                self.focus = on;
+            }
         }
         fn set_hold_open(&mut self, hold: bool) {
             self.calls.push(Call::Hold(hold));
+            self.hold = hold;
+        }
+        fn has_keyboard_focus(&self) -> bool {
+            self.focus
         }
     }
 
@@ -294,10 +330,11 @@ mod tests {
         Panels { model: None, new_model, open_uri: record_uri, trim_pending: false }
     }
 
-    /// Model giả: ô nhập (focus) và giữ mở bật/tắt bằng click.
+    /// Model giả: click 9 bật/tắt ô nhập (focus + giữ mở), click 8 bật/tắt ghép đôi (giữ mở, không ô nhập).
     struct HoldModel {
         kind: PanelKind,
         typing: bool,
+        pairing: bool,
     }
     impl PanelModel for HoldModel {
         fn kind(&self) -> PanelKind {
@@ -310,20 +347,23 @@ mod tests {
             if i == PanelInput::Click(WidgetId(9)) {
                 self.typing = !self.typing;
             }
-            vec![Action::WifiConnectNew { ssid: b"x".to_vec(), auth: auth(),password: Some("secret".into()) }]
+            if i == PanelInput::Click(WidgetId(8)) {
+                self.pairing = !self.pairing;
+            }
+            vec![Action::WifiConnectNew { ssid: b"x".to_vec(), auth: auth(), password: Some("secret".into()) }]
         }
         fn focused_input(&self) -> Option<WidgetId> {
             self.typing.then_some(WidgetId(9))
         }
         fn holds_open(&self) -> bool {
-            self.typing
+            self.typing || self.pairing
         }
     }
     fn auth() -> windypill_core::panel::WifiAuth {
         windypill_core::panel::WifiAuth::Wpa2Psk
     }
     fn hold_model(kind: PanelKind) -> Box<dyn PanelModel> {
-        Box::new(HoldModel { kind, typing: false })
+        Box::new(HoldModel { kind, typing: false, pairing: false })
     }
 
     #[test]
@@ -406,21 +446,69 @@ mod tests {
     }
 
     #[test]
-    fn focus_and_hold_follow_model_and_refused_focus_reapplies_hold() {
+    fn focus_and_hold_follow_model() {
         let mut p = Panels { model: None, new_model: hold_model, open_uri: record_uri, trim_pending: false };
         let mut v = FakeView::new();
         p.toggle(PanelKind::Network, &mut v);
         v.take();
         p.input(PanelInput::Click(WidgetId(9)), &mut v);
         assert_eq!(v.take(), vec![Call::Rows(1), Call::Focus(true), Call::Hold(true)]);
-        // Windows từ chối kích hoạt: island xoá hold_open và báo focus=false → đặt lại theo model.
-        p.on_keyboard_focus(false, &mut v);
-        assert_eq!(v.take(), vec![Call::Hold(true)]);
+        assert!(!v.leave_elapsed(), "typing with focus holds the panel open");
         p.on_keyboard_focus(true, &mut v);
         assert!(v.take().is_empty());
         // Bảng không còn trên island (đã đóng, báo đóng chưa tới): không đụng island.
         v.state = PillState::Idle;
         p.on_keyboard_focus(false, &mut v);
         assert!(v.take().is_empty());
+    }
+
+    #[test]
+    fn refused_focus_releases_typing_hold_so_leave_closes() {
+        let mut p = Panels { model: None, new_model: hold_model, open_uri: record_uri, trim_pending: false };
+        let mut v = FakeView::new();
+        v.refuse = true;
+        p.toggle(PanelKind::Network, &mut v);
+        v.take();
+        p.input(PanelInput::Click(WidgetId(9)), &mut v);
+        // Windows từ chối: ô nhập không nhận phím → không giữ mở.
+        assert_eq!(v.take(), vec![Call::Rows(1), Call::Focus(true), Call::Hold(false)]);
+        // Island báo focus=false sau đó: vẫn không giữ.
+        p.on_keyboard_focus(false, &mut v);
+        assert_eq!(v.take(), vec![Call::Hold(false)]);
+        // Rời chuột: island đóng, báo về Panels.
+        assert!(v.leave_elapsed());
+        p.closed(&v);
+        assert_eq!(p.open_kind(), None);
+        assert!(p.take_trim_pending());
+    }
+
+    #[test]
+    fn refused_focus_keeps_pairing_hold() {
+        let mut p = Panels { model: None, new_model: hold_model, open_uri: record_uri, trim_pending: false };
+        let mut v = FakeView::new();
+        v.refuse = true;
+        p.toggle(PanelKind::Bluetooth, &mut v);
+        p.input(PanelInput::Click(WidgetId(8)), &mut v);
+        v.take();
+        // Đang ghép đôi và ô PIN có focus nhưng Windows từ chối kích hoạt → không giữ (ô không nhận phím);
+        // ô PIN thôi focus, chỉ còn ghép đôi → giữ.
+        p.input(PanelInput::Click(WidgetId(9)), &mut v);
+        assert_eq!(v.take(), vec![Call::Rows(1), Call::Focus(true), Call::Hold(false)]);
+        p.input(PanelInput::Click(WidgetId(9)), &mut v);
+        assert_eq!(v.take(), vec![Call::Rows(1), Call::Focus(false), Call::Hold(true)]);
+        // Island xoá hold (vd. từ chối kích hoạt lần trước) rồi báo focus=false: ghép đôi được giữ lại.
+        v.hold = false;
+        p.on_keyboard_focus(false, &mut v);
+        assert_eq!(v.take(), vec![Call::Hold(true)]);
+        assert!(!v.leave_elapsed());
+    }
+
+    #[test]
+    fn reopen_before_close_animation_cancels_trim() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        p.toggle(PanelKind::Volume, &mut v);
+        p.toggle(PanelKind::Volume, &mut v);
+        p.toggle(PanelKind::Volume, &mut v);
+        assert!(!p.take_trim_pending(), "a panel is open again: no trim");
     }
 }

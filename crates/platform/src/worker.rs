@@ -18,7 +18,7 @@ use windypill_core::log;
 /// Message đánh thức cửa sổ đích: có kết quả trong hàng, lấy bằng `take_posted`. Không mang dữ liệu.
 pub const WM_WORKER: u32 = WM_APP + 2;
 
-/// Payload thay cho kết quả khi việc ở luồng phụ panic (cùng `tag`): bên nhận biết việc đã hỏng.
+/// Payload thay cho kết quả khi việc ở luồng phụ panic hoặc không tạo được luồng (cùng `tag`): bên nhận biết việc đã hỏng.
 #[derive(Debug)]
 pub struct WorkerPanicked;
 
@@ -102,7 +102,9 @@ pub fn run_in_background<T: Send + 'static>(hwnd: isize, tag: u32, job: impl FnO
         }
     });
     if let Err(e) = spawned {
+        // Việc không bao giờ chạy: báo hỏng như panic để bên chờ không đợi mãi.
         log::line(&format!("worker_spawn_failed tag={tag} {e}"));
+        post_to(hwnd, tag, WorkerPanicked);
     }
 }
 
