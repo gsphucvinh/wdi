@@ -28,7 +28,7 @@ use windypill_core::taskbar_guard::{restore_persisted, TaskbarGuard};
 use windypill_core::tray_proto::MouseButton;
 use windypill_platform::{
     decode_appbar_notify, install_crash_restore, restore_taskbar_for_session_end, sysstatus, watch_taskbar_shows, AppBar,
-    AppBarNotify, AppIcons, ChordHook, RegistryStateStore, TrayEntry, TrayHost, Win32TaskbarOps,
+    load_appearance, AppBarNotify, AppIcons, ChordHook, RegistryStateStore, TrayEntry, TrayHost, Win32TaskbarOps,
 };
 
 type Guard = TaskbarGuard<Win32TaskbarOps, RegistryStateStore>;
@@ -382,6 +382,7 @@ fn main() -> Result<()> {
     log_work_area("startup");
     let (monitor, scale) = primary_monitor();
     let mut island = Island::create(monitor, scale)?;
+    island.set_appearance(&load_appearance());
     let (clock, date, _) = clock_text_and_ms_to_next_minute();
     island.set_clock(&clock, &date);
     island.show(true);

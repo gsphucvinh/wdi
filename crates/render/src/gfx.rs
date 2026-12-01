@@ -19,7 +19,7 @@ use windows::Win32::Graphics::Direct2D::{
     ID2D1SvgDocument, CLSID_D2D1Shadow, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
     D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
-    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+    D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
     D2D1_PROPERTY_TYPE_FLOAT, D2D1_PROPERTY_TYPE_VECTOR4, D2D1_ROUNDED_RECT, D2D1_SHADOW_PROP_BLUR_STANDARD_DEVIATION,
     D2D1_SHADOW_PROP_COLOR, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
 };
@@ -163,7 +163,8 @@ impl Drop for Drawing<'_> {
 
 /// Brush hằng của mỗi khung, tạo ngoài BeginDraw và giữ theo context.
 pub(crate) struct Brushes {
-    pub(crate) black: ID2D1SolidColorBrush,
+    /// Nền viên thuốc: màu và độ đục theo cấu hình (`Gfx::set_fill`).
+    pub(crate) fill: ID2D1SolidColorBrush,
     pub(crate) hair: ID2D1SolidColorBrush,
     pub(crate) white: ID2D1SolidColorBrush,
     /// Chữ phụ trắng 62%.
@@ -296,6 +297,8 @@ pub struct Gfx {
     fonts: Option<Fonts>,
     shadow: Option<(f32, Shadow)>,
     brushes: Option<Brushes>,
+    /// Màu nền viên thuốc (alpha thẳng; D2D tự nhân trước khi vẽ lên surface premultiplied).
+    fill: D2D1_COLOR_F,
     icons: HashMap<u64, ID2D1Bitmap1>,
     svgs: LruCache<ID2D1SvgDocument>,
 }
@@ -341,6 +344,7 @@ impl Gfx {
                 fonts: None,
                 shadow: None,
                 brushes: None,
+                fill: color(0.0, 0.0, 0.0, 1.0),
                 icons: HashMap::new(),
                 svgs: LruCache::new(SVG_CACHE_MAX),
             })
@@ -396,7 +400,7 @@ impl Gfx {
             let dc = &self.dc;
             let make = |c: D2D1_COLOR_F| unsafe { dc.CreateSolidColorBrush(&c, None) };
             self.brushes = Some(Brushes {
-                black: make(color(0.0, 0.0, 0.0, 1.0))?,
+                fill: make(self.fill)?,
                 hair: make(color(1.0, 1.0, 1.0, HAIRLINE_ALPHA))?,
                 white: make(color(1.0, 1.0, 1.0, 1.0))?,
                 dim: make(color(1.0, 1.0, 1.0, DATE_ALPHA))?,
@@ -410,6 +414,16 @@ impl Gfx {
             });
         }
         Ok(())
+    }
+
+    /// Nền viên thuốc: `rgb` với độ đục `opacity` (kẹp 0..1; NaN → đục). Chữ/icon không đổi (vẫn đục).
+    /// Gọi ngoài khung vẽ; khung kế tiếp dùng màu mới.
+    pub fn set_fill(&mut self, rgb: (u8, u8, u8), opacity: f32) {
+        let a = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
+        self.fill = color(rgb.0 as f32 / 255.0, rgb.1 as f32 / 255.0, rgb.2 as f32 / 255.0, a);
+        if let Some(b) = &self.brushes {
+            unsafe { b.fill.SetColor(&self.fill) };
+        }
     }
 
     fn text_format(&self, size: f32, weight: DWRITE_FONT_WEIGHT, align: DWRITE_TEXT_ALIGNMENT) -> Result<IDWriteTextFormat> {
@@ -647,7 +661,11 @@ impl Gfx {
                 }
 
                 let rr = D2D1_ROUNDED_RECT { rect: rf(pill), radiusX: radius, radiusY: radius };
-                dc.FillRoundedRectangle(&rr, &brushes.black);
+                // Nền trong mờ: chép thẳng thay cho pixel shadow bên dưới (mép khử răng cưa nội suy theo độ phủ),
+                // để shadow không lộ thành mảng tối dưới viên thuốc; ngoài viên thuốc shadow giữ nguyên.
+                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+                dc.FillRoundedRectangle(&rr, &brushes.fill);
+                dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
                 let inset = D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F { left: pill.left + 0.5, top: pill.top + 0.5, right: pill.right - 0.5, bottom: pill.bottom - 0.5 },
                     radiusX: radius - 0.5,

@@ -28,6 +28,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, SetTimer, TranslateMessage, MSG, MWMO_INPUTAVAILABLE, PM_REMOVE, QS_ALLINPUT, SC_CLOSE, WA_INACTIVE,
     WM_ACTIVATE, WM_CHAR, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT, WM_SYSCOMMAND, WM_CLOSE, WM_TIMER,
 };
+use windypill_core::appearance::{Appearance, PillColor};
 use windypill_core::geometry::{
     idle_region, input_region, panel_content_rect, pill_rect, shape_panel, sys_icon_slot, window_height_for, Hit,
     PillState, Rect,
@@ -66,6 +67,15 @@ fn main() -> Result<()> {
         let scale = dx as f32 / 96.0;
 
         let mut demo = Demo::new(monitor, scale)?;
+        // Giao diện mặc định; `--opacity 0.5..1` và `--color 0..4` (chỉ số `PillColor`) để thử, kẹp như cấu hình.
+        let mut look = Appearance::default();
+        if let Some(o) = flag("--opacity").and_then(|v| v.parse::<f32>().ok()) {
+            look.opacity = o;
+        }
+        if let Some(c) = flag("--color").and_then(|v| v.parse::<u32>().ok()) {
+            look.color = PillColor::from_index(c);
+        }
+        demo.island.set_appearance(&look.clamped());
         if has("--script") {
             let ok = script(&mut demo, has("--focus").then(|| flag("--first").unwrap_or_else(|| "type".into())));
             println!("{}", if ok { "script ok" } else { "script FAILED" });

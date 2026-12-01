@@ -1,4 +1,4 @@
-//! Island: viên thuốc đen ở mép trên; giãn khi rê chuột 300 ms; mở bảng hệ thống dưới hàng 1.
+//! Island: viên thuốc (nền màu/độ đục theo `set_appearance`, mặc định đen 80%) ở mép trên; giãn khi rê chuột 300 ms; mở bảng hệ thống dưới hàng 1.
 //!
 //! Toạ độ "khung" (`Inner::window`, cỡ `window_size_max`, căn giữa ở mép trên) là gốc của mọi hàm hình học;
 //! hai cửa sổ thật chỉ chiếm phần cần thiết của khung:
@@ -45,6 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MOUSEWHEEL, WM_NCDESTROY, WM_NCHITTEST, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
     WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
+use windypill_core::appearance::Appearance;
 use windypill_core::geometry::{
     hit_test, hit_test_shown, idle_region, lerp_shape, max_tray_icons, panel_content_rect,
     shape_expanded, shape_idle, shape_panel, window_size_max, Hit, PillState, Rect, Shape,
@@ -180,6 +181,8 @@ struct Inner {
     gfx: Option<Gfx>,
     /// Gfx vừa được dựng lại (bitmap icon khay đã mất): app cần đưa lại icon.
     gfx_rebuilt: bool,
+    /// Nền viên thuốc (màu, độ đục) theo `set_appearance`; đặt lại cho Gfx mới sau khi dựng lại.
+    fill: ((u8, u8, u8), f32),
     scale: f32,
     window: Rect,
     state: PillState,
@@ -374,7 +377,8 @@ impl Inner {
         self.gfx = None;
         let (w, h) = (self.window.width(), self.window.height());
         match Gfx::new(self.visual).and_then(|mut g| g.resize(w, h).map(|_| g)) {
-            Ok(g) => {
+            Ok(mut g) => {
+                g.set_fill(self.fill.0, self.fill.1);
                 self.gfx = Some(g);
                 self.gfx_rebuilt = true;
                 log::line("gfx_rebuilt");
@@ -1270,8 +1274,13 @@ impl Island {
             };
             // Cửa sổ layered chỉ hiện sau lần đặt thuộc tính đầu tiên; nội dung vẫn do DComp vẽ.
             let _ = SetLayeredWindowAttributes(visual, COLORREF(0), 255, LWA_ALPHA);
+            let defaults = Appearance::default();
+            let fill = (defaults.color.rgb(), defaults.opacity);
             let gfx = match Gfx::new(visual) {
-                Ok(g) => g,
+                Ok(mut g) => {
+                    g.set_fill(fill.0, fill.1);
+                    g
+                }
                 Err(e) => {
                     let _ = DestroyWindow(visual);
                     let _ = DestroyWindow(hwnd);
@@ -1285,6 +1294,7 @@ impl Island {
                     visual,
                     gfx: Some(gfx),
                     gfx_rebuilt: false,
+                    fill,
                     scale,
                     window: Rect { left: 0, top: 0, right: 0, bottom: 0 },
                     state: PillState::Idle,
@@ -1505,6 +1515,21 @@ impl Island {
             if inner.clock != clock || inner.date != date {
                 inner.clock = clock.to_owned();
                 inner.date = date.to_owned();
+                inner.redraw();
+            }
+        });
+    }
+
+    /// Giao diện đã lưu: nền viên thuốc = `color` với độ đục `opacity` ở mọi trạng thái (chữ/icon vẫn đục).
+    /// Mặc định (trước lần gọi đầu) là `Appearance::default()`. Không đọc registry: app truyền vào.
+    pub fn set_appearance(&mut self, a: &Appearance) {
+        let fill = (a.color.rgb(), a.opacity);
+        self.run(|inner| {
+            if inner.fill != fill {
+                inner.fill = fill;
+                if let Some(gfx) = inner.gfx.as_mut() {
+                    gfx.set_fill(fill.0, fill.1);
+                }
                 inner.redraw();
             }
         });
