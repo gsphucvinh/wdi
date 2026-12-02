@@ -46,6 +46,8 @@ pub struct Tile {
 pub enum Row {
     /// Tiêu đề bảng, có thể kèm nút gạt (id, đang bật).
     Header { title: String, toggle: Option<(WidgetId, bool)> },
+    /// Tiêu đề kèm một nút nhỏ sát phải (ví dụ "Xoá tất cả" của trang Thông báo).
+    HeaderAction { title: String, button: Button },
     /// Giá trị lớn (ví dụ phần trăm pin) và chú thích.
     BigValue { value: String, caption: String },
     /// Thanh trượt `value` 0..=1; `icon` là nút bên trái (ví dụ tắt tiếng); `label` là ô số bên phải.
@@ -95,6 +97,9 @@ impl fmt::Debug for Row {
         match self {
             Self::Header { title, toggle } => {
                 f.debug_struct("Header").field("title", title).field("toggle", toggle).finish()
+            }
+            Self::HeaderAction { title, button } => {
+                f.debug_struct("HeaderAction").field("title", title).field("button", button).finish()
             }
             Self::BigValue { value, caption } => {
                 f.debug_struct("BigValue").field("value", value).field("caption", caption).finish()

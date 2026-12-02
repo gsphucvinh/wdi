@@ -862,7 +862,11 @@ impl DashboardModel {
                     rows.push(Row::Status { text: "Không có thông báo.".to_owned(), tone: Tone::Normal })
                 }
                 NotifState::Ready(list) => {
-                    rows.push(Row::Actions(vec![Button { id: NOTIF_CLEAR, label: "Xoá tất cả".to_owned(), enabled: true }]));
+                    // "Xoá tất cả" nhỏ, ở góc tiêu đề (xa hàng thông báo, tránh bấm nhầm).
+                    rows[1] = Row::HeaderAction {
+                        title: "Thông báo".to_owned(),
+                        button: Button { id: NOTIF_CLEAR, label: "Xoá tất cả".to_owned(), enabled: true },
+                    };
                     for (i, n) in list.iter().enumerate() {
                         let text = match (n.title.is_empty(), n.body.is_empty()) {
                             (false, false) => format!("{} — {}", n.title, n.body),

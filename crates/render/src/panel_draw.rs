@@ -22,8 +22,8 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows_numerics::{Matrix3x2, Vector2};
 use windypill_core::geometry::{dip_to_px, tray_icon_px, Rect};
 use windypill_core::panel::layout::{
-    action_rects, slider_thumb_x, slider_track, tray_grid_cell, PanelLayout, BUTTON_DIP, BUTTON_INSET_DIP, INPUT_GAP_DIP,
-    PAGE_DOTS_DIP, REVEAL_DIP, SLIDER_ICON_DIP, SLIDER_LABEL_DIP,
+    action_rects, header_button_rect, slider_thumb_x, slider_track, tray_grid_cell, PanelLayout, BUTTON_DIP,
+    BUTTON_INSET_DIP, INPUT_GAP_DIP, PAGE_DOTS_DIP, REVEAL_DIP, SEARCH_GAP_DIP, SLIDER_ICON_DIP, SLIDER_LABEL_DIP,
 };
 use windypill_core::panel::widgets::{AppCell, Button, Row, Tile, Tone};
 use windypill_core::panel::{PanelKind, WidgetId};
@@ -286,6 +286,11 @@ impl Painter<'_> {
     fn row(&self, row: &Row, r: Rect, p: &PanelFrame, t: &Matrix3x2) {
         match row {
             Row::Header { title, toggle } => self.header(title, *toggle, r),
+            Row::HeaderAction { title, button } => {
+                let area = ri(header_button_rect(r, self.scale));
+                self.header(title, None, Rect { right: area.left as i32, ..r });
+                self.button(button, area, p);
+            }
             Row::BigValue { value, caption } => self.big_value(value, caption, r),
             Row::Slider { id, icon: (icon_id, icon), value, label } => {
                 self.slider(*id, *icon_id, icon, *value, label, r, p, t)
@@ -453,7 +458,8 @@ impl Painter<'_> {
         let b = self.brushes;
         let inset = self.px(FIELD_INSET_DIP);
         let right = (r.right - dip_to_px(PAGE_DOTS_DIP, self.scale)) as f32;
-        let (top, bottom) = (r.top as f32 + inset, r.bottom as f32 - inset);
+        // Khe dưới ô tìm (`SEARCH_GAP_DIP`) nằm trong hàng nhưng ngoài ô.
+        let (top, bottom) = (r.top as f32 + inset, r.bottom as f32 - inset - self.px(SEARCH_GAP_DIP));
         let field = rect(r.left as f32, top, right, bottom);
         let radius = self.px(ROW_RADIUS_DIP);
         self.fill_round(field, radius, &b.field);
@@ -465,7 +471,7 @@ impl Painter<'_> {
             };
             unsafe { self.rt().DrawRoundedRectangle(&border, &b.accent, 1.0, None) };
         }
-        self.icon(SEARCH_SVG, r.left as f32 + self.px(ICON_CX_DIP), Self::mid(r), self.px(ICON_DIP), t);
+        self.icon(SEARCH_SVG, r.left as f32 + self.px(ICON_CX_DIP), (top + bottom) / 2.0, self.px(ICON_DIP), t);
         let (l, rr) = (r.left as f32 + self.px(TEXT_X_DIP), right - self.px(PAD_DIP));
         let caret_h = self.px(CARET_DIP);
         let caret_t = top + ((bottom - top - caret_h) / 2.0).round();
@@ -817,12 +823,16 @@ impl Painter<'_> {
         let text_left = r.left as f32 + self.px(TEXT_X_DIP);
         let mut right = r.right as f32 - self.px(PAD_DIP);
         let mut button_area = None;
+        // Nút cuối hàng chỉ hiện khi rê vào hàng (hoặc vào chính nút); vẫn chừa chỗ để chữ không nhảy.
+        let hot = p.hover == Some(id) || trailing.is_some_and(|b| p.hover == Some(b.id));
         if let Some(btn) = trailing {
             let inset = self.px(BUTTON_INSET_DIP);
             let br = r.right as f32 - inset;
             let area = rect(br - self.px(BUTTON_DIP), r.top as f32 + inset, br, r.bottom as f32 - inset);
             right = area.left - self.px(PAD_DIP);
-            button_area = Some((btn, area));
+            if hot {
+                button_area = Some((btn, area));
+            }
         }
         if let Some(sub) = subtitle.filter(|s| !s.is_empty()) {
             // Phụ đề cùng dòng, sát phải (như bản phác: "Nha_Bill   Đã kết nối   [Ngắt]"); tối đa nửa chỗ còn lại.

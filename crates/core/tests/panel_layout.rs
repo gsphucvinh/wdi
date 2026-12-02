@@ -425,16 +425,29 @@ fn page_area_excludes_footer() {
     let result = Row::Result { id: WidgetId(51), icon: None, title: "Notepad".into(), secondary: "App".into(), selected: true };
     let l = layout_panel(&[search, strip(3, None), result, footer()], DW, 1.0);
     let h: Vec<i32> = l.rows.iter().map(|r| r.height()).collect();
-    assert_eq!(h, vec![36, 64, 36, 30]);
-    assert_eq!(l.page_area(), Rect { left: 0, top: 0, right: DW, bottom: 36 + 64 + 36 });
+    // Hàng tìm 40 = ô 28 + 2×4 lề + 4 khe dưới (gấp đôi khe trước đây).
+    assert_eq!(h, vec![40, 64, 36, 30]);
+    assert_eq!(l.page_area(), Rect { left: 0, top: 0, right: DW, bottom: 40 + 64 + 36 });
     assert_eq!(l.page_area().bottom, l.rows[3].top);
     assert_eq!(l.hit(10, 18, 0), Some(WidgetId(50)));
-    assert_eq!(l.hit(10, 100 + 18, 0), Some(WidgetId(51)));
+    assert_eq!(l.hit(10, 104 + 18, 0), Some(WidgetId(51)));
     // Cột chấm mép phải vùng trang không thuộc hàng nào.
     assert_eq!(l.hit(DW - 5, 18, 0), None);
     // Không có footer: vùng trang là mọi hàng.
     let l = layout_panel(&[strip(3, None)], DW, 1.0);
     assert_eq!(l.page_area(), Rect { left: 0, top: 0, right: DW, bottom: 64 });
+}
+
+#[test]
+fn header_action_button_is_small_and_at_right_corner() {
+    let btn = Button { id: WidgetId(7), label: "Xoá tất cả".into(), enabled: true };
+    let l = layout_panel(&[Row::HeaderAction { title: "Thông báo".into(), button: btn }], DW, 1.0);
+    let r = l.rect_of(WidgetId(7)).unwrap();
+    assert_eq!(r.width(), 76);
+    assert_eq!(r.right, DW - 6);
+    assert!(r.height() < l.rows[0].height());
+    assert_eq!(l.hit(r.left + 3, l.rows[0].height() / 2, 0), Some(WidgetId(7)));
+    assert_eq!(l.hit(10, l.rows[0].height() / 2, 0), None);
 }
 
 #[test]

@@ -41,7 +41,19 @@ pub const SAMPLE_DIP: f32 = 52.0;
 /// Cột chấm trang ở mép phải vùng trang: hàng trang (`Search`, `Result`, lưới) không nhận chuột ở đây.
 pub const PAGE_DOTS_DIP: f32 = 14.0;
 /// Ô tìm và hàng kết quả.
-pub const SEARCH_DIP: f32 = 36.0;
+/// Hàng cao 36 + `SEARCH_GAP_DIP` khe dưới ô (khe dưới ô tìm so với nội dung trang gấp đôi 4 → 8 DIP).
+pub const SEARCH_DIP: f32 = 40.0;
+pub const SEARCH_GAP_DIP: f32 = 4.0;
+/// Nút nhỏ sát phải của `HeaderAction`: rộng, và thụt trên/dưới so với hàng.
+pub const HEADER_BUTTON_DIP: f32 = 76.0;
+pub const HEADER_BUTTON_INSET_DIP: f32 = 8.0;
+
+/// Ô nút của `HeaderAction` trong hàng `r` (px). Vẽ và nhận chuột dùng chung.
+pub fn header_button_rect(r: Rect, scale: f32) -> Rect {
+    let inset = dip_to_px(HEADER_BUTTON_INSET_DIP, scale);
+    let right = r.right - dip_to_px(BUTTON_INSET_DIP, scale);
+    Rect { left: right - dip_to_px(HEADER_BUTTON_DIP, scale), top: r.top + inset, right, bottom: r.bottom - inset }
+}
 pub const RESULT_DIP: f32 = 36.0;
 /// Ô app của `AppStrip` (rộng, cao), khe giữa các ô (ngang và dọc), số hàng tối đa.
 pub const APP_CELL_DIP: (f32, f32) = (62.0, 64.0);
@@ -148,6 +160,7 @@ fn row_px(row: &Row, width_px: i32, scale: f32, tray_count: usize) -> i32 {
         Row::Result { .. } => RESULT_DIP,
         Row::Footer { .. } => FOOTER_DIP,
         Row::Header { .. }
+        | Row::HeaderAction { .. }
         | Row::Slider { .. }
         | Row::Item { .. }
         | Row::Segmented { .. }
@@ -235,6 +248,7 @@ fn row_hots(row: &Row, r: Rect, scale: f32, hots: &mut Vec<Hot>) {
             hots.push(Hot { id: *reveal, rect: Rect { left: field_right - px(REVEAL_DIP), right: field_right, ..r } });
             hots.push(Hot { id: *id, rect: Rect { right: field_right, ..r } });
         }
+        Row::HeaderAction { button, .. } => push_button(hots, button, header_button_rect(r, scale)),
         Row::Link { id, .. } => hots.push(Hot { id: *id, rect: r }),
         Row::Actions(buttons) => {
             for (b, rect) in buttons.iter().zip(action_rects(r, buttons.len(), scale)) {
