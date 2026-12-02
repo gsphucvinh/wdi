@@ -52,7 +52,8 @@ use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windows_numerics::{Matrix3x2, Vector2};
 use windypill_core::island_anim::{clock_alpha, pill_alpha};
 use windypill_core::geometry::{
-    clock_rect_for, date_rect, dip_to_px, panel_content_rect, pill_rect, shape_expanded, shape_for_panel, sys_icon_slot,
+    clock_rect_for, date_rect_w, dip_to_px, panel_content_rect, pill_rect, row_width_dip, shape_expanded, shape_for_panel,
+    sys_icon_slot_w,
     Hit, Rect, RectF, Shape, PILL_EXPANDED_DIP, SHADOW_BLUR_DIP, SHADOW_OFFSET_DIP,
 };
 
@@ -734,9 +735,11 @@ impl Gfx {
                 if f.row1_alpha > 0.003 {
                     // Hàng 1 mở rộng (ngày, icon hệ thống): cắt theo viên thuốc, mờ theo `row1_alpha`.
                     push_layer(dc, rf(pill), f.row1_alpha.min(1.0));
-                    self.draw_text(f.date, &fonts.date, date_rect(f.scale), &brushes.dim);
+                    // Hàng 1 bám hai mép viên thuốc đang vẽ (dashboard rộng hơn: ngày/icon dãn sát hai mép).
+                    let row_w = row_width_dip(f.shape.w);
+                    self.draw_text(f.date, &fonts.date, date_rect_w(f.scale, row_w), &brushes.dim);
                     for (i, doc) in sys_docs.iter().enumerate() {
-                        let slot = sys_icon_slot(i, f.sys.len(), f.scale);
+                        let slot = sys_icon_slot_w(i, f.sys.len(), f.scale, row_w);
                         if f.hover == Some(Hit::System(i)) || f.active_sys == Some(i) {
                             draw_hover(slot);
                         }

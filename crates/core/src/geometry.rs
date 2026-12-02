@@ -349,8 +349,19 @@ pub fn clock_rect_for(idle: Shape, shape: Shape, scale: f32) -> RectF {
 
 /// Ô ngày, sát trái hàng 1 của viên thuốc mở rộng.
 pub fn date_rect(scale: f32) -> RectF {
+    date_rect_w(scale, PILL_EXPANDED_DIP.0)
+}
+
+/// Rộng (DIP) của hàng 1 khi viên thuốc rộng `shape_w` DIP: không hẹp hơn viên thuốc mở rộng; dashboard (rộng
+/// hơn) dãn ô ngày và icon hệ thống sát hai mép.
+pub fn row_width_dip(shape_w: f32) -> f32 {
+    if shape_w.is_finite() { shape_w.max(PILL_EXPANDED_DIP.0) } else { PILL_EXPANDED_DIP.0 }
+}
+
+/// Như `date_rect`, viên thuốc rộng `pill_w` DIP (`row_width_dip`).
+pub fn date_rect_w(scale: f32, pill_w: f32) -> RectF {
     let (top, bottom) = row1(scale);
-    let pill = pill_at(1.0, scale).0;
+    let pill = pill_rect(Shape { w: pill_w, ..shape_expanded() }, scale, true).0;
     let left = pill.left + CONTENT_PAD_DIP * scale;
     RectF { left, top, right: clock_rect(scale).left - 8.0 * scale, bottom }
 }
@@ -370,9 +381,14 @@ pub fn sys_icon_px(scale: f32) -> i32 {
 
 /// Ô icon hệ thống thứ `index` trong `count` icon, xếp từ phải sang (icon cuối sát mép phải).
 pub fn sys_icon_slot(index: usize, count: usize, scale: f32) -> Rect {
+    sys_icon_slot_w(index, count, scale, PILL_EXPANDED_DIP.0)
+}
+
+/// Như `sys_icon_slot`, viên thuốc rộng `pill_w` DIP (`row_width_dip`).
+pub fn sys_icon_slot_w(index: usize, count: usize, scale: f32, pill_w: f32) -> Rect {
     let size = sys_icon_px(scale);
     let pitch = size + dip_to_px(SYS_ICON_GAP_DIP, scale);
-    let pill = to_rect(pill_at(1.0, scale).0);
+    let pill = to_rect(pill_rect(Shape { w: pill_w, ..shape_expanded() }, scale, true).0);
     let right_most = pill.right - dip_to_px(CONTENT_PAD_DIP, scale);
     // `count` = 0 không tràn (Phase0 M13): coi như một ô.
     let last = count.saturating_sub(1);
@@ -451,7 +467,11 @@ pub fn hit_test(
 ) -> Hit {
     let pad = dip_to_px(TRAY_ICON_GAP_DIP / 2.0, scale);
     let grow = |r: Rect| Rect { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad };
-    let sys_hit = || (0..sys_count).find(|&i| grow(sys_icon_slot(i, sys_count, scale)).contains(x, y));
+    let row_w = match state {
+        PillState::Panel(kind) => row_width_dip(shape_for_panel(kind, 0.0).w),
+        _ => PILL_EXPANDED_DIP.0,
+    };
+    let sys_hit = || (0..sys_count).find(|&i| grow(sys_icon_slot_w(i, sys_count, scale, row_w)).contains(x, y));
     match state {
         PillState::Idle => hit_test_idle(x, y, idle, scale),
         PillState::Expanded => {
@@ -513,7 +533,8 @@ pub fn hit_test_shown(
     }
     let pad = dip_to_px(TRAY_ICON_GAP_DIP / 2.0, scale);
     let grow = |r: Rect| Rect { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad };
-    if let Some(i) = (0..sys_count).find(|&i| grow(sys_icon_slot(i, sys_count, scale)).contains(x, y)) {
+    let row_w = row_width_dip(shape.w);
+    if let Some(i) = (0..sys_count).find(|&i| grow(sys_icon_slot_w(i, sys_count, scale, row_w)).contains(x, y)) {
         return Hit::System(i);
     }
     if let Some(hit) = panel_widget_hit(x, y, panel_content_rect(shape, scale), panel, tray_ids, scale) {

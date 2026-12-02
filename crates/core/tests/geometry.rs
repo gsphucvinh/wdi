@@ -292,8 +292,10 @@ fn dash_layout(scale: f32, tray: usize) -> (windypill_core::panel::layout::Panel
         assert_eq!(hit(cx, row1_y), Hit::PanelHead, "centre at {scale}");
         assert_eq!(hit(pill.left as i32 + dip_to_px(24.0, scale), row1_y), Hit::PanelHead, "left at {scale}");
         // Icon hệ thống ở hàng 1.
-        let s = sys_icon_slot(3, 4, scale);
+        // Dashboard rộng 540 DIP: icon dãn sát mép phải của nó (không còn ở bề ngang 380).
+        let s = sys_icon_slot_w(3, 4, scale, row_width_dip(DASHBOARD_WIDTH_DIP));
         assert_eq!(hit((s.left + s.right) / 2, (s.top + s.bottom) / 2), Hit::System(3), "sys at {scale}");
+        assert!(s.right as f32 > pill.right - dip_to_px(24.0, scale) as f32 - 1.0, "right edge at {scale}");
         // Dưới hàng 1: widget, hoặc thân bảng.
         let search = layout.rect_of(WidgetId(50)).unwrap();
         assert_eq!(hit(content.left + search.left + 4, content.top + search.top + 4), Hit::Panel(WidgetId(50)), "search at {scale}");
