@@ -67,7 +67,7 @@ Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-mo
 ## Open
 - Tìm thông minh: phần bí danh/chữ cái đầu/sai thứ tự/gõ nhầm đã làm (79582a9); còn xếp hạng theo app hay mở — cần Bill xác nhận có lưu lịch sử mở app cục bộ không.
 - Module kéo-thả: ra ngay trong 1b hay sau khi merge 1b làm giai đoạn riêng (3b)? Module đầu tiên là gì, kích thước ô? Chặn 3b và 1c.
-- Badge thông báo trên pill: làm trong 1b hay 1c; có đọc được badge taskbar của app không (chưa rõ khả thi) — cần spike nhỏ trước khi hứa.
+- Badge thông báo trên pill: spike xong (`docs/spike/notification-badge-results.md`): không đọc được badge overlay taskbar; dùng đếm toast theo app từ `UserNotificationListener`, kích hoạt bằng WinEvent trên nút Action Center (chưa thử). Cần Bill: icon theo app hay một chấm tổng; làm trong 1b hay 1c.
 - Bill quyết: > 6 cửa sổ thì 3 thumbnail + danh sách tiêu đề (đang làm) hay 6 thumbnail + danh sách? Và: bấm hàng 1 của bảng đang mở có chuyển sang dashboard không; có cần UI `Không tìm thấy` khi mở/launch lỗi (hiện chỉ log).
 - Khay thiếu app không đăng ký lại khi nhận TaskbarCreated (NVDisplay.Container, PowerToys.Awake…): đề xuất đọc toolbar khay Explorer lúc khởi động — chờ duyệt. Icon exe làm mất trạng thái icon khay (OneDrive) — cần xác nhận chấp nhận. Chặn giai đoạn 2.
 
