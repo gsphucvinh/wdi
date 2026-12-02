@@ -1,5 +1,5 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-03 06:40
+Updated: 2026-12-03 08:10
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
@@ -36,7 +36,7 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 
 **Module 1c (Claude tự quyết lúc Bill ngủ, chờ Bill duyệt khi thử tay)**
 - Nhạc và Hẹn giờ là hai ô lõi cuối trang 2 (7 ô, 2 hàng); không panel riêng, không đụng pill. Chạm ô Nhạc = phát/dừng, dashboard giữ nguyên; Bài sau/Bài trước/Dừng/Phát nằm ở lệnh tìm ("Nhạc: Bài sau"). Chạm ô Hẹn giờ = 25 phút hoặc huỷ; lệnh tìm: 5/10/25/60 phút, Huỷ
-- Hẹn giờ: một `SetTimer` `USER_TIMER` (107), hết giờ = 3 tiếng bíp; ô hiện giờ xong (không đếm ngược trực tiếp)
+- Hẹn giờ: một `SetTimer` `USER_TIMER` (107), hết giờ = 3 tiếng bíp + toast Windows (Bill chọn; `crates/platform/src/toast.rs`, AUMID `WindyPill.App`, chưa thử tay); ô hiện giờ xong (không đếm ngược trực tiếp)
 - Xếp hạng tìm theo lượt mở (Bill đồng ý lưu cục bộ): `%LOCALAPPDATA%\WindyPill\usage.txt`, chỉ phá hoà trong cùng hạng khớp, nhóm Windows theo tên app, nhóm App theo parsing name; tối đa 400 khoá
 
 **Cách làm**
@@ -55,10 +55,10 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 ## Next session
 1. Bill thử tay 1b (`manual-test-final.md`) rồi 1c (`docs/spike/manual-test-1c.md`, 13 điểm); sửa lỗi Bill báo, build lại `--target-dir target-1c`
 2. Đo `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (0 timer lúc nghỉ, kể cả sau khi đặt/huỷ Hẹn giờ); ghi `docs/spike/dashboard-modules-results.md`; merge 1b rồi 1c vào `main`
-3. Hết giờ Hẹn giờ hiện thông báo thấy được thay vì chỉ bíp (cần quyết định ở Open), rồi module tiếp theo trong "Danh mục module"
+3. Thử toast hết giờ (đặt 5 phút, xem Action Center; nếu không hiện: kiểm tra spike.log dòng `toast_failed`); rồi module kế (Bill chưa thử tay nên build tiếp, thử gộp sau)
 
 ## Open
-- Hẹn giờ hết giờ nên báo thế nào: chỉ bíp (hiện tại), pill tự dãn kèm chữ, hay toast Windows? Pill hiện live activity (đồng hồ đếm ngược / tên bài trên pill) có muốn không? Chặn 1c phần UI pill.
+- Pill hiện live activity (đồng hồ đếm ngược / tên bài trên pill) có muốn không? Chặn phần UI pill của 1c.
 - Module kéo-thả (hoãn): Bill chưa trả lời vì sao cần kéo-thả và đang vướng gì với menu chuột phải; chưa dán lại ảnh mẫu. Tìm hiểu: chỉ đổi thứ tự (rẻ) hay ô nhiều cỡ 2×1/2×2 (đổi cách lưu và vẽ); kéo chuột phải đi cùng con lăn lật trang. Chặn 4b.
 - Bill quyết: > 6 cửa sổ thì 3 thumbnail + danh sách hay 6 thumbnail + danh sách; bấm hàng 1 của bảng đang mở có chuyển sang dashboard không; có cần UI `Không tìm thấy` khi mở app lỗi.
 - Khay thiếu app không đăng ký lại khi nhận TaskbarCreated: đề xuất đọc toolbar khay Explorer lúc khởi động; icon exe làm mất trạng thái icon khay (OneDrive) — chờ Bill duyệt. Chặn giai đoạn 2.

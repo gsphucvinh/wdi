@@ -21,6 +21,8 @@ windows = { workspace = true, features = [
   "UI_Notifications", "UI_Notifications_Management", "ApplicationModel", "Win32_System_Time",
   # Nhạc đang phát (1c): SMTC.
   "Media_Control",
+  # Toast hết giờ Hẹn giờ.
+  "Data_Xml_Dom",
 ] }
 windows-core.workspace = true
 

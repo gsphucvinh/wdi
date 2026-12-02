@@ -1302,6 +1302,7 @@ impl App {
             Ev::TimerDone => {
                 self.user_timer = None;
                 log_line("user_timer_done");
+                windypill_platform::toast::show("Hẹn giờ", "Đã hết giờ");
                 // Ba tiếng bíp ở luồng riêng (không chặn vòng lặp chính).
                 std::thread::spawn(|| {
                     for _ in 0..3 {

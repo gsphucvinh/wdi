@@ -60,7 +60,7 @@ const ORDER: &str = "Order";
 const FOOTER: &str = "Footer";
 
 /// Một giá trị ghi vào khoá con.
-enum RegValue {
+pub(crate) enum RegValue {
     Dword(u32),
     Str(String),
 }
@@ -109,7 +109,7 @@ fn read_string_at(subkey: &str, name: &str) -> Option<String> {
 }
 
 /// Ghi các giá trị theo thứ tự rồi flush; dừng ở giá trị đầu tiên ghi lỗi.
-fn write_values_at(subkey: &str, values: &[(&str, RegValue)]) -> Result<(), String> {
+pub(crate) fn write_values_at(subkey: &str, values: &[(&str, RegValue)]) -> Result<(), String> {
     unsafe {
         let mut key = HKEY::default();
         let r = RegCreateKeyExW(

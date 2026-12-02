@@ -19,6 +19,7 @@ pub mod settings;
 pub mod state_store;
 pub mod sysstatus;
 pub mod taskbar;
+pub mod toast;
 pub mod tray_host;
 pub mod usage_file;
 pub mod windows_watch;
