@@ -1,12 +1,12 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-02 21:00
+Updated: 2026-12-02 22:00
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-modules`: xong nhóm a–d (e23740e…d21dbd5) và nhóm e (menu custom 6ad2768, icon ngôn ngữ 74842a0, thanh tìm mọi trang 91b43fb, trang Thông báo f85abc5); test xanh, đã build release `target-1b/release/windypill.exe` (app không đang chạy), CHƯA thử tay nhóm a–e. Chưa merge. Danh sách thử gốc: `.superpowers/sdd/2026-12-01-dashboard-modules/manual-test-final.md` (15 điểm).
+Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-modules`: xong nhóm a–d (e23740e…d21dbd5) và nhóm e (menu custom 6ad2768, icon ngôn ngữ 74842a0, thanh tìm mọi trang 91b43fb, trang Thông báo f85abc5); test xanh, đã build release `target-1b/release/windypill.exe` (đã mở cho Bill thử tay lúc 22:00, PID 10740), CHƯA có kết quả thử tay nhóm a–e. Chưa merge. Danh sách thử gốc: `.superpowers/sdd/2026-12-01-dashboard-modules/manual-test-final.md` (15 điểm).
 
 ## Decisions
 **Sản phẩm**
@@ -20,11 +20,11 @@ Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-mo
 - Khi dashboard xổ, cụm trái (thứ/ngày) và phải (icon hệ thống) dãn sát hai mép dashboard
 - Phím đánh thức pill khi tự ẩn: Ctrl+Alt+Space (not Shift+Space: nuốt dấu cách khi gõ; not phím Win: còn cần Start menu đến giai đoạn 2)
 - Menu chuột phải trên pill và menu nguồn ⏻ vẽ custom đồng bộ với pill (not menu native)
-- Footer thêm icon ngôn ngữ bàn phím: bấm chuyển nhanh hoặc mở Settings ngôn ngữ; thêm trang Thông báo (Windows + trình duyệt được cấp phép); thanh tìm cố định ở mọi trang
+- Footer thêm icon ngôn ngữ bàn phím: bấm chuyển nhanh hoặc mở Settings ngôn ngữ; trang Thông báo (trang 3, chỉ Windows); thanh tìm cố định ở mọi trang
 - Ô tìm gõ được tiếng Việt có dấu; app/file/folder/extension không có icon thì dùng icon SVG mặc định theo loại
 - Tự ẩn: tick trong menu chuột phải (`HKCU\Software\WindyPill\AutoHide`); menu/bảng/ô nhập/kéo thanh trượt chặn thu
 - Bảng hệ thống: rời chuột đóng sau 800 ms (trừ khi đang gõ mật khẩu / nối Wi-Fi); icon hệ thống bấm trái mở bảng, chuột phải mở Settings Windows
-- Bluetooth không ghép đôi trong island (mở Settings; không bao giờ gọi `BluetoothSetServiceState`: từng làm AW-V80 mất âm thanh); ô nhập lấy phím qua hook bàn phím khi có focus (vượt EVKey Telex)
+- Bluetooth không ghép đôi trong island (mở Settings; không bao giờ gọi `BluetoothSetServiceState`: từng làm AW-V80 mất âm thanh); ô mật khẩu Wi-Fi lấy phím qua hook bàn phím (vượt EVKey Telex), ô tìm đi đường phím thường
 - Taskbar: giữ Explorer, chỉ ẩn taskbar, trạng thái gốc ở `HKCU\Software\WindyPill`, khôi phục khi thoát/crash/đăng xuất, `--restore` để cứu
 - Dashboard nhiều trang lật bằng con lăn + cột chấm; trang 1 = ô tìm đa năng + dải app đang mở (thứ tự cố định, rê 400 ms hiện thumbnail DWM sống); trang 2 = ô Điều khiển nhanh; footer icon ⚙ ⌃ ⏻ ⊞, tắt được
 - Chuyển app: `SetForegroundWindow` + thử lại một lần với tiêm Alt; thu nhỏ thì `ShowWindowAsync(SW_RESTORE)`; không `ShowWindow` đồng bộ chéo tiến trình
@@ -49,8 +49,8 @@ Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-mo
 7. [ ] Giai đoạn 4 · Online; 5 · Dashboard và công cụ dev; 6 · Nâng cao và phát hành
 
 ## Next session
-1. Bill thử tay bản vừa build (chạy `target-1b\release\windypill.exe`), báo lỗi còn lại: (a) PillHeight 32 → pill rê dài cao bằng pill nhỏ, mở app từ ô tìm xong pill không dãn lại; (b) Alt+Space mở dashboard rồi để yên không tự thu, ESC thu, Settings từ dashboard có hàng ← Dashboard và ESC quay về, Ctrl+Alt+Space hiện lại pill tự ẩn; (c) dashboard xổ: ngày sát trái, icon hệ thống sát phải; (d) ô tìm gõ Telex ra chữ có dấu, kết quả file/thư mục/app thiếu icon hiện SVG mặc định
-2. Bill thử nhóm e: menu chuột phải pill / ⏻ / ô app vẽ custom (↑↓ Enter Esc, bấm ngoài đóng); icon quả cầu footer (bấm = Win+Space, chuột phải = Settings ngôn ngữ); thanh tìm hiện và gõ được ở trang 2 và 3, đứng yên khi lật trang; trang 3 Thông báo (bấm một thông báo = xoá; nếu Windows từ chối thì hiện hướng dẫn). Sửa lỗi Bill báo
+1. Hỏi Bill kết quả thử tay bản đang chạy (thoát bằng event `Local\WindyPill.Quit` trước khi build lại), sửa lỗi Bill báo. Điểm cần thử: (a) PillHeight 32 → pill rê dài cao bằng pill nhỏ, mở app từ ô tìm xong pill không dãn lại; (b) Alt+Space mở dashboard rồi để yên không tự thu, ESC thu, Settings từ dashboard có hàng ← Dashboard và ESC quay về, Ctrl+Alt+Space hiện lại pill tự ẩn; (c) dashboard xổ: ngày sát trái, icon hệ thống sát phải; (d) ô tìm gõ Telex ra chữ có dấu, kết quả file/thư mục/app thiếu icon hiện SVG mặc định
+2. Bill thử nhóm e: menu chuột phải pill / ⏻ / ô app vẽ custom (↑↓ Enter Esc, bấm ngoài đóng); icon quả cầu footer (bấm = Win+Space, chuột phải = Settings ngôn ngữ); thanh tìm hiện và gõ được ở trang 2 và 3, đứng yên khi lật trang; trang 3 Thông báo (bấm một thông báo = xoá; nếu Windows từ chối thì hiện hướng dẫn)
 3. Sau khi Bill duyệt: build release `--target-dir target-1b`, thử tay phần chưa thử của `manual-test-final.md`; ghi kết quả vào `docs/spike/dashboard-modules-results.md`
 4. Chạy `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (mặt DComp lớn thường trực +2,4 MB chưa đo; vượt thì cấp phát lúc mở dashboard), rồi merge vào `main` và lên kế hoạch 1c
 
