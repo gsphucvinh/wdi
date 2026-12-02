@@ -19,6 +19,7 @@ use windypill_core::context_menu::{island_menu, MenuCmd, MenuEntry, MenuState};
 use windypill_core::log;
 use windypill_core::module::TileCmd;
 
+use crate::custom_menu::{self, MenuItem};
 use crate::session::{sleep_allowed, PowerCmd};
 use crate::taskbar::window_pid;
 
@@ -184,7 +185,21 @@ fn popup(owner: HWND, x: i32, y: i32, items: &[Item]) -> u32 {
             }
             log::line(&format!("menu_foreground ok={ok} dropped_noactivate={dropped}"));
         }
-        let picked = TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, x, y, owner, None);
+        // Menu vẽ tay đồng bộ với viên thuốc; dựng đồ hoạ lỗi thì rơi về menu Win32.
+        let custom: Vec<MenuItem> = items
+            .iter()
+            .map(|e| match *e {
+                Item::Separator => MenuItem::Separator,
+                Item::Text { id, text, enabled, checked } => MenuItem::Text { id, text, enabled, checked },
+            })
+            .collect();
+        let picked_id = match custom_menu::run(owner, x, y, &custom) {
+            Some(id) => id,
+            None => {
+                log::line("custom_menu_failed fallback_native");
+                TrackPopupMenuEx(menu, (TPM_RETURNCMD | TPM_RIGHTBUTTON).0, x, y, owner, None).0 as u32
+            }
+        };
         // Win32 yêu cầu: để lần mở menu sau không bị đóng ngay.
         let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
         if dropped {
@@ -197,7 +212,7 @@ fn popup(owner: HWND, x: i32, y: i32, items: &[Item]) -> u32 {
             let _ = SetForegroundWindow(prev);
         }
         let _ = DestroyMenu(menu);
-        picked.0 as u32
+        picked_id
     }
 }
 
