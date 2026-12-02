@@ -27,6 +27,7 @@ pub fn initial_snapshot(bt_present: bool, timer: Option<TimerInfo>) -> SysSnapsh
     SysSnapshot {
         bt_present,
         timer,
+        awake: windypill_platform::awake::is_on(),
         battery: sysstatus::battery(),
         date: (t.wDayOfWeek as u8, t.wDay as u8, t.wMonth as u8),
         ..SysSnapshot::default()
@@ -72,7 +73,7 @@ pub fn run_quick(cmd: Cmd) -> bool {
         Cmd::Mute(m) => audio::set_mute(m),
         Cmd::Power(mode) => power::set_power_mode(mode),
         // Nhạc và hẹn giờ chạy qua `Action::Media` / `Action::SetTimer`, không qua đường lệnh nhanh.
-        Cmd::Open(_) | Cmd::Media(_) | Cmd::Timer(_) | Cmd::MicMute(_) => return false,
+        Cmd::Open(_) | Cmd::Media(_) | Cmd::Timer(_) | Cmd::MicMute(_) | Cmd::Awake(_) => return false,
     };
     match r {
         Ok(()) => true,

@@ -137,7 +137,7 @@ fn page_wheel_bounds() {
     assert_eq!(m.page(), 0);
     m.input(PanelInput::Page(1));
     assert_eq!(m.page(), 1);
-    assert!(tiles(&m).0.len() == 7);
+    assert!(tiles(&m).0.len() == 8);
     // Trang 3 = Thông báo: vào trang thì xin đọc thông báo; lăn tiếp thì về trang đầu.
     assert_eq!(m.input(PanelInput::Page(1)), vec![Action::LoadNotifications]);
     assert_eq!(m.page(), 2);
@@ -507,6 +507,7 @@ fn tile_click_opens_panel() {
             ("Đồng hồ", "Thứ Ba, 1/12"),
             ("Nhạc", "Không có nhạc"),
             ("Hẹn giờ", "Chạm để đặt 25 phút"),
+            ("Giữ máy thức", "Chạm để giữ thức"),
         ]
     );
     assert_eq!(m.input(PanelInput::Click(tile_id(0))), vec![Action::OpenPanel(PanelKind::Network)]);
@@ -575,21 +576,21 @@ fn secondary_tile_menu_and_unpin_saves() {
     let mut expect = ModuleLayout::default_core();
     expect.move_left(BATTERY);
     assert_eq!(a, vec![Action::SaveModules(expect.clone())]);
-    assert_eq!(tiles(&m).0.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Wi-Fi", "Bluetooth", "Pin", "Âm lượng", "Đồng hồ", "Nhạc", "Hẹn giờ"]);
+    assert_eq!(tiles(&m).0.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Wi-Fi", "Bluetooth", "Pin", "Âm lượng", "Đồng hồ", "Nhạc", "Hẹn giờ", "Giữ máy thức"]);
     // Bỏ ghim Bluetooth: ô biến mất, ô `+` hiện.
     m.input(PanelInput::Secondary(tile_id(1)));
     let a = m.input(PanelInput::TileMenuPick(TileCmd::Unpin));
     expect.unpin(BLUETOOTH);
     assert_eq!(a, vec![Action::SaveModules(expect)]);
     let (t, plus) = tiles(&m);
-    assert_eq!(t.len(), 6);
+    assert_eq!(t.len(), 7);
     assert_eq!(plus, Some(PLUS));
     // Không dời ra ngoài rìa: không có gì để lưu.
     m.input(PanelInput::Secondary(tile_id(0)));
     assert!(m.input(PanelInput::TileMenuPick(TileCmd::MoveLeft)).is_empty());
     // Chọn menu khi không có ô đích (menu đã dùng): bỏ qua.
     assert!(m.input(PanelInput::TileMenuPick(TileCmd::Unpin)).is_empty());
-    assert_eq!(tiles(&m).0.len(), 6);
+    assert_eq!(tiles(&m).0.len(), 7);
 }
 
 #[test]

@@ -1,4 +1,5 @@
 pub mod app_icon;
+pub mod awake;
 pub mod audio;
 pub mod appbar;
 pub mod bluetooth;

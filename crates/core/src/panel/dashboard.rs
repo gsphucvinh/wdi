@@ -21,7 +21,7 @@ use crate::module::search::{
 };
 use crate::module::{
     commands, fold, tile, title, Cmd, CommandSpec, MediaCmd, ModuleId, ModuleLayout, SnapshotFill, SysSnapshot,
-    TileCmd, TileSpec, TimerInfo, BATTERY, BLUETOOTH, CLOCK, MEDIA, MIC, TIMER, TIMER_DEFAULT_MIN, VOLUME, WIFI,
+    TileCmd, TileSpec, TimerInfo, BATTERY, BLUETOOTH, AWAKE, CLOCK, MEDIA, MIC, TIMER, TIMER_DEFAULT_MIN, VOLUME, WIFI,
 };
 
 /// `TAG_FILL`: `SnapshotFill` đọc ở luồng phụ khi dashboard mở.
@@ -546,6 +546,11 @@ impl DashboardModel {
                 out.push(Action::Close);
                 out
             }
+            Cmd::Awake(a) => {
+                let mut out = self.awake_cmd(a);
+                out.push(Action::Close);
+                out
+            }
             Cmd::Timer(n) => {
                 let mut out = self.timer_cmd(n);
                 out.push(Action::Close);
@@ -581,8 +586,15 @@ impl DashboardModel {
                 Some(m) => self.mic_cmd(!m),
                 None => Vec::new(),
             },
+            AWAKE => self.awake_cmd(!self.snapshot.awake),
             _ => Vec::new(),
         }
+    }
+
+    /// Bật/tắt giữ máy thức; ô đổi ngay.
+    fn awake_cmd(&mut self, on: bool) -> Vec<Action> {
+        self.snapshot.awake = on;
+        vec![Action::SetAwake(on)]
     }
 
     /// Tắt/bật micro; ô đổi ngay (lạc quan).

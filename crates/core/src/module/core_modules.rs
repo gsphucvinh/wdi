@@ -1,7 +1,7 @@
 //! Năm module lõi: ô trang Điều khiển nhanh (icon, tên, dòng phụ) và lệnh cho tìm kiếm, cùng phép so khớp
 //! không dấu dùng chung cho tìm kiếm đa năng.
 
-use super::registry::{ModuleId, BATTERY, BLUETOOTH, CLOCK, MEDIA, MIC, TIMER, VOLUME, WIFI};
+use super::registry::{ModuleId, AWAKE, BATTERY, BLUETOOTH, CLOCK, MEDIA, MIC, TIMER, VOLUME, WIFI};
 use crate::glyphs::{battery_svg, bluetooth_svg, volume_svg, wifi_svg, BtGlyph};
 use crate::panel::PowerMode;
 
@@ -32,6 +32,8 @@ pub struct SysSnapshot {
     pub timer: Option<TimerInfo>,
     /// Micro mặc định: Some(true) = đang tắt; None = chưa đọc / không có micro.
     pub mic_muted: Option<bool>,
+    /// Đang giữ máy thức (trạng thái của chính WindyPill).
+    pub awake: bool,
 }
 
 /// Bài của phiên nhạc hiện tại (SMTC).
@@ -110,6 +112,8 @@ pub enum Cmd {
     Timer(Option<u32>),
     /// Tắt (	rue) / bật (alse) tiếng micro.
     MicMute(bool),
+    /// Bật (	rue) / tắt giữ máy thức.
+    Awake(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -131,6 +135,7 @@ pub fn title(id: ModuleId) -> &'static str {
         MEDIA => "Nhạc",
         TIMER => "Hẹn giờ",
         MIC => "Micro",
+        AWAKE => "Giữ máy thức",
         ModuleId(other) => other,
     }
 }
@@ -144,6 +149,8 @@ const TIMER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 const MIC_SVG: &str = r##"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"#fff\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"9\" y=\"3\" width=\"6\" height=\"11\" rx=\"3\"/><path d=\"M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21\"/></svg>"##;
 
 const MIC_OFF_SVG: &str = r##"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"#fff\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"9\" y=\"3\" width=\"6\" height=\"11\" rx=\"3\"/><path d=\"M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M3 3l18 18\"/></svg>"##;
+
+const AWAKE_SVG: &str = r##"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"#fff\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M7 17h10a4 4 0 0 0 .5-8 5.5 5.5 0 0 0-10.7 1A3.6 3.6 0 0 0 7 17z\"/></svg>"##;
 
 const WEEKDAYS: [&str; 7] = ["Chủ nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy"];
 
@@ -210,6 +217,10 @@ pub fn tile(id: ModuleId, s: &SysSnapshot) -> Option<TileSpec> {
             Some(true) => (MIC_OFF_SVG.to_owned(), "Đã tắt".to_owned()),
             Some(false) => (MIC_SVG.to_owned(), "Đang bật".to_owned()),
         },
+        AWAKE => {
+            let sub = if s.awake { "Đang giữ thức" } else { "Chạm để giữ thức" };
+            (AWAKE_SVG.to_owned(), sub.to_owned())
+        }
         _ => return None,
     };
     Some(TileSpec { module: id, icon, title: title(id).to_owned(), subtitle })
@@ -271,6 +282,7 @@ pub fn commands(id: ModuleId, s: &SysSnapshot) -> Vec<CommandSpec> {
             Some(true) => out.push(spec(Cmd::MicMute(false), "Bật micro")),
             None => {}
         },
+        AWAKE => out.push(if s.awake { spec(Cmd::Awake(false), "Tắt giữ máy thức") } else { spec(Cmd::Awake(true), "Giữ máy thức") }),
         _ => {}
     }
     out

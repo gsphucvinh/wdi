@@ -228,6 +228,8 @@ pub enum Action {
     SetTimer(Option<u32>),
     /// Tắt (	rue) / bật (alse) tiếng micro mặc định.
     SetMic(bool),
+    /// Bật/tắt giữ máy thức.
+    SetAwake(bool),
 }
 
 /// `Some("<redacted>")` thay cho mật khẩu thật.
@@ -299,6 +301,7 @@ impl fmt::Debug for Action {
             Self::Media(c) => f.debug_tuple("Media").field(c).finish(),
             Self::SetTimer(n) => f.debug_tuple("SetTimer").field(n).finish(),
             Self::SetMic(m) => f.debug_tuple("SetMic").field(m).finish(),
+            Self::SetAwake(a) => f.debug_tuple("SetAwake").field(a).finish(),
         }
     }
 }

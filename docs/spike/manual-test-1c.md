@@ -22,8 +22,11 @@ Muốn thử nhạc mà không mở app nhạc: đặt `WINDYPILL_FAKE_MEDIA=1` 
 12. CPU nghỉ khi không có hẹn giờ vẫn 0 timer (không thêm timer lúc nghỉ).
 
 ## Chung
-13. Trang 2 giờ có 8 ô (2 hàng): Wi-Fi, Bluetooth, Âm lượng, Pin, Đồng hồ, Nhạc, Hẹn giờ, Micro; chuột phải ô Nhạc/Hẹn giờ có Bỏ ghim/Dời; ô `+` đưa lại.
+13. Trang 2 giờ có 8-9 ô (2 hàng; Micro chỉ khi máy có micro): Wi-Fi, Bluetooth, Âm lượng, Pin, Đồng hồ, Nhạc, Hẹn giờ, Micro, Giữ máy thức; chuột phải ô Nhạc/Hẹn giờ có Bỏ ghim/Dời; ô `+` đưa lại.
 
 ## Micro (ô "Micro")
 14. Bấm ô Micro: đổi "Đang bật" <-> "Đã tắt", dashboard giữ nguyên; mở Settings > Âm thanh > Đầu vào thấy micro mặc định tắt/bật theo. Gõ mic -> "Tắt micro"/"Bật micro" -> Enter. Máy không có micro: không có ô.
 15. Toast hết giờ: đặt hẹn giờ 5 phút, hết giờ phải có toast "Hẹn giờ - Đã hết giờ" (nếu không: spike.log dòng toast_failed).
+
+## Giữ máy thức
+16. Bấm ô "Giữ máy thức": ghi "Đang giữ thức", dashboard giữ nguyên. Chạy `powercfg /requests` (admin) thấy WindyPill giữ SYSTEM và DISPLAY; bấm lại là hết. Gõ `giu may` -> "Giữ máy thức"/"Tắt giữ máy thức". Thoát WindyPill thì tự hết giữ.

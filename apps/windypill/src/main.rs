@@ -760,6 +760,11 @@ impl App {
                     run_in_background(hwnd, TAG_DONE, move || ("media_cmd", windypill_platform::media::send(cmd)));
                 }
                 Action::SetTimer(minutes) => self.set_user_timer(minutes),
+                Action::SetAwake(on) => {
+                    if !windypill_platform::awake::set(on) {
+                        log_line("awake_failed");
+                    }
+                }
                 Action::SetMic(m) => {
                     run_in_background(hwnd, TAG_DONE, move || ("mic_mute", audio::set_mic_mute(m)));
                 }

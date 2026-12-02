@@ -860,6 +860,7 @@ impl Panels {
                 | Action::Media(_)
                 | Action::SetTimer(_)
                 | Action::SetMic(_)
+                | Action::SetAwake(_)
                 | Action::SaveFooter(_)) => self.actions.push(a),
             }
         }

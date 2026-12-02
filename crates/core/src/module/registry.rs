@@ -13,9 +13,10 @@ pub const CLOCK: ModuleId = ModuleId("clock");
 pub const MEDIA: ModuleId = ModuleId("media");
 pub const TIMER: ModuleId = ModuleId("timer");
 pub const MIC: ModuleId = ModuleId("mic");
+pub const AWAKE: ModuleId = ModuleId("awake");
 
 /// Module nhóm Lõi, theo thứ tự mặc định. Lõi chỉ có Ẩn / Ghim.
-pub const CORE: [ModuleId; 8] = [WIFI, BLUETOOTH, VOLUME, BATTERY, CLOCK, MEDIA, TIMER, MIC];
+pub const CORE: [ModuleId; 9] = [WIFI, BLUETOOTH, VOLUME, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE];
 
 fn is_core(id: ModuleId) -> bool {
     CORE.contains(&id)
