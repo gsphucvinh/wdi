@@ -20,8 +20,8 @@ use crate::module::search::{
     build_results_with_usage, web_url, FileHit, FileState, Group, InstalledApp, SearchItem, Target, WebEngine,
 };
 use crate::module::{
-    commands, fold, tile, title, Cmd, CommandSpec, ModuleId, ModuleLayout, SnapshotFill, SysSnapshot, TileCmd,
-    TileSpec, BATTERY, BLUETOOTH, CLOCK, VOLUME, WIFI,
+    commands, fold, tile, title, Cmd, CommandSpec, MediaCmd, ModuleId, ModuleLayout, SnapshotFill, SysSnapshot,
+    TileCmd, TileSpec, TimerInfo, BATTERY, BLUETOOTH, CLOCK, MEDIA, TIMER, TIMER_DEFAULT_MIN, VOLUME, WIFI,
 };
 
 /// `TAG_FILL`: `SnapshotFill` đọc ở luồng phụ khi dashboard mở.
@@ -536,6 +536,16 @@ impl DashboardModel {
     fn run_command(&mut self, cmd: Cmd) -> Vec<Action> {
         match cmd {
             Cmd::Open(id) => self.open_module(id),
+            Cmd::Media(c) => {
+                let mut out = self.media_cmd(c);
+                out.push(Action::Close);
+                out
+            }
+            Cmd::Timer(n) => {
+                let mut out = self.timer_cmd(n);
+                out.push(Action::Close);
+                out
+            }
             other => {
                 if self.quick_running {
                     return Vec::new();
@@ -548,7 +558,7 @@ impl DashboardModel {
     }
 
     /// Mở bảng hệ thống (hoặc trang Settings) của module.
-    fn open_module(&self, id: ModuleId) -> Vec<Action> {
+    fn open_module(&mut self, id: ModuleId) -> Vec<Action> {
         match id {
             WIFI => vec![Action::OpenPanel(PanelKind::Network)],
             BLUETOOTH => vec![Action::OpenPanel(PanelKind::Bluetooth)],
@@ -556,8 +566,29 @@ impl DashboardModel {
             BATTERY => vec![Action::OpenPanel(PanelKind::Battery)],
             // Cùng một đường cho ô và lệnh tìm: mở Settings rồi đóng dashboard.
             CLOCK => vec![Action::OpenSettings(SETTINGS_CLOCK), Action::Close],
+            // Chạm ô: phát/dừng nhạc; bật hẹn giờ mặc định hoặc huỷ nếu đang chạy. Dashboard giữ nguyên.
+            MEDIA => self.media_cmd(MediaCmd::PlayPause),
+            TIMER => {
+                let next = if self.snapshot.timer.is_some() { None } else { Some(TIMER_DEFAULT_MIN) };
+                self.timer_cmd(next)
+            }
             _ => Vec::new(),
         }
+    }
+
+    /// Lệnh nhạc; phát/dừng cập nhật ô ngay (lạc quan). Không có app nhạc thì không làm gì.
+    fn media_cmd(&mut self, c: MediaCmd) -> Vec<Action> {
+        let Some(m) = self.snapshot.media.as_mut() else { return Vec::new() };
+        if c == MediaCmd::PlayPause {
+            m.playing = !m.playing;
+        }
+        vec![Action::Media(c)]
+    }
+
+    /// Đặt (`Some(phút)`) hoặc huỷ hẹn giờ; ô đổi ngay, giờ xong thật do lớp app báo lại khi mở lần sau.
+    fn timer_cmd(&mut self, minutes: Option<u32>) -> Vec<Action> {
+        self.snapshot.timer = minutes.map(|m| TimerInfo { minutes: m, ends_at: None });
+        vec![Action::SetTimer(minutes)]
     }
 
     fn quick_done(&mut self, ok: bool) -> Vec<Action> {

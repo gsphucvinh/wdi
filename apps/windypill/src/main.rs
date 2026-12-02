@@ -89,6 +89,8 @@ const FILES_MS: u32 = 150;
 /// không timer.
 const TOAST_TIMER: usize = 106;
 const TOAST_MS: u32 = 1200;
+/// Timer một lần của module Hẹn giờ: tới hạn thì kêu bíp rồi xoá; huỷ thì KillTimer.
+const USER_TIMER: usize = 107;
 /// Hai lượt liệt kê lại cửa sổ cách nhau tối thiểu (cửa sổ không đọc được `win_info` không được kéo liệt kê mãi).
 const RESEED_MIN_MS: u128 = 2000;
 
@@ -137,6 +139,8 @@ enum Ev {
     ThumbsGone,
     HoverTick,
     FilesTick,
+    /// Hẹn giờ của người dùng đã hết.
+    TimerDone,
     TestPanic,
 }
 
@@ -285,6 +289,9 @@ struct App {
     badge_keys: Vec<String>,
     /// Đang chờ `TOAST_TIMER` (đã hẹn đọc huy hiệu sau toast).
     toast_pending: bool,
+    /// Hẹn giờ của người dùng (module Hẹn giờ): số phút đã đặt và giờ xong (giờ, phút cục bộ). Một `USER_TIMER`
+    /// một lần; không đặt thì không timer.
+    user_timer: Option<windypill_core::module::TimerInfo>,
 }
 
 /// Tag của việc nền thuộc app (không gắn thế hệ bảng; bảng chỉ dùng 0x08xx–0x0Dxx).
@@ -749,6 +756,10 @@ impl App {
                         log_line(&format!("footer_save_failed {e}"));
                     }
                 }
+                Action::Media(cmd) => {
+                    run_in_background(hwnd, TAG_DONE, move || ("media_cmd", windypill_platform::media::send(cmd)));
+                }
+                Action::SetTimer(minutes) => self.set_user_timer(minutes),
                 Action::SaveUsage(text) => {
                     if let Err(e) = windypill_platform::usage_file::save(&text) {
                         log_line(&format!("usage_save_failed {e}"));
@@ -949,7 +960,7 @@ impl App {
         // Cờ thu nhỏ có thể cũ (shell hook không báo thu nhỏ): đọc lại một lượt khi mở.
         self.refresh_minimized();
         let (snapshot, layout, apps, footer) =
-            (dashboard::initial_snapshot(self.bt_present), self.modules.clone(), self.list.apps(), self.footer);
+            (dashboard::initial_snapshot(self.bt_present, self.user_timer), self.modules.clone(), self.list.apps(), self.footer);
         self.hover_pending = None;
         self.hover_sent = None;
         self.panels.toggle_with(
@@ -1164,6 +1175,28 @@ impl App {
         }
     }
 
+    /// Đặt (`Some(phút)`) hoặc huỷ hẹn giờ của người dùng.
+    fn set_user_timer(&mut self, minutes: Option<u32>) {
+        let hwnd = self.island.hwnd();
+        match minutes.filter(|m| *m > 0) {
+            Some(m) => {
+                let t = unsafe { GetLocalTime() };
+                let total = (u32::from(t.wHour) * 60 + u32::from(t.wMinute) + m) % (24 * 60);
+                let ends_at = Some(((total / 60) as u8, (total % 60) as u8));
+                self.user_timer = Some(windypill_core::module::TimerInfo { minutes: m, ends_at });
+                unsafe { SetTimer(Some(hwnd), USER_TIMER, m.saturating_mul(60_000), None) };
+                log_line(&format!("user_timer_set minutes={m}"));
+            }
+            None => {
+                self.user_timer = None;
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), USER_TIMER);
+                }
+                log_line("user_timer_cancelled");
+            }
+        }
+    }
+
     /// Dashboard vừa đóng (mọi đường): không timer, không thumbnail, bỏ danh sách app đã cài, kết quả file và icon.
     fn dashboard_closed(&mut self) {
         let hwnd = self.island.hwnd();
@@ -1266,6 +1299,21 @@ impl App {
             Ev::ThumbsGone => self.thumbs_gone(),
             Ev::HoverTick => self.hover_tick(),
             Ev::FilesTick => self.files_tick(),
+            Ev::TimerDone => {
+                self.user_timer = None;
+                log_line("user_timer_done");
+                // Ba tiếng bíp ở luồng riêng (không chặn vòng lặp chính).
+                std::thread::spawn(|| {
+                    for _ in 0..3 {
+                        unsafe {
+                            let _ = windows::Win32::System::Diagnostics::Debug::MessageBeep(
+                                windows::Win32::UI::WindowsAndMessaging::MB_ICONEXCLAMATION,
+                            );
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(600));
+                    }
+                });
+            }
             Ev::TaskbarCreated => {
                 log_line("taskbar_created");
                 if self.user_visible {
@@ -1686,6 +1734,13 @@ fn run(
                 push(Ev::ToastTick);
                 handled
             }
+            WM_TIMER if wparam.0 == USER_TIMER => {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), USER_TIMER);
+                }
+                push(Ev::TimerDone);
+                handled
+            }
             WM_TIMER if wparam.0 == FILES_TIMER => {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), FILES_TIMER);
@@ -1802,7 +1857,7 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new(), toast_pending: false };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new(), toast_pending: false, user_timer: None };
     app.refresh_tray();
     app.refresh_system();
     // Icon Bluetooth hiện khi luồng phụ báo có adapter và đọc xong trạng thái (WinRT chặn, không làm chậm khởi động).

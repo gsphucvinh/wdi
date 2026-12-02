@@ -1,7 +1,7 @@
 //! Năm module lõi: ô trang Điều khiển nhanh (icon, tên, dòng phụ) và lệnh cho tìm kiếm, cùng phép so khớp
 //! không dấu dùng chung cho tìm kiếm đa năng.
 
-use super::registry::{ModuleId, BATTERY, BLUETOOTH, CLOCK, VOLUME, WIFI};
+use super::registry::{ModuleId, BATTERY, BLUETOOTH, CLOCK, MEDIA, TIMER, VOLUME, WIFI};
 use crate::glyphs::{battery_svg, bluetooth_svg, volume_svg, wifi_svg, BtGlyph};
 use crate::panel::PowerMode;
 
@@ -26,12 +26,43 @@ pub struct SysSnapshot {
     pub power_mode: Option<PowerMode>,
     /// (thứ 0=CN..6, ngày, tháng).
     pub date: (u8, u8, u8),
+    /// Bài đang phát; `None` = không có app nhạc.
+    pub media: Option<MediaInfo>,
+    /// Hẹn giờ đang chạy; `None` = không có.
+    pub timer: Option<TimerInfo>,
 }
+
+/// Bài của phiên nhạc hiện tại (SMTC).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MediaInfo {
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+}
+
+/// Lệnh điều khiển nhạc.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaCmd {
+    PlayPause,
+    Next,
+    Prev,
+}
+
+/// Hẹn giờ đang chạy: tổng số phút và giờ xong (giờ, phút cục bộ; `None` khi mới đặt, chưa biết).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimerInfo {
+    pub minutes: u32,
+    pub ends_at: Option<(u8, u8)>,
+}
+
+/// Số phút của hẹn giờ bấm ô (không chọn): kiểu Pomodoro ngắn.
+pub const TIMER_DEFAULT_MIN: u32 = 25;
 
 /// Phần đọc ở luồng phụ khi dashboard mở. `apply` ghi đè toàn bộ các trường này (kết quả đọc là đầy đủ:
 /// `ssid: None` nghĩa là không nối).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SnapshotFill {
+    pub media: Option<MediaInfo>,
     pub wifi_radio: Option<bool>,
     pub ssid: Option<String>,
     pub bt_radio: Option<bool>,
@@ -48,6 +79,7 @@ impl SysSnapshot {
         self.bt_device = f.bt_device;
         self.volume = f.volume;
         self.power_mode = f.power_mode;
+        self.media = f.media;
     }
 }
 
@@ -69,6 +101,9 @@ pub enum Cmd {
     BtRadio(bool),
     Mute(bool),
     Power(PowerMode),
+    Media(MediaCmd),
+    /// Đặt hẹn giờ `n` phút; `None` = huỷ.
+    Timer(Option<u32>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -87,11 +122,17 @@ pub fn title(id: ModuleId) -> &'static str {
         VOLUME => "Âm lượng",
         BATTERY => "Pin",
         CLOCK => "Đồng hồ",
+        MEDIA => "Nhạc",
+        TIMER => "Hẹn giờ",
         ModuleId(other) => other,
     }
 }
 
 const CLOCK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>"##;
+
+const NOTE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg>"##;
+
+const TIMER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12M6 21h12M7 3c0 5 5 6 5 9s-5 4-5 9M17 3c0 5-5 6-5 9s5 4 5 9"/></svg>"##;
 
 const WEEKDAYS: [&str; 7] = ["Chủ nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy"];
 
@@ -137,6 +178,22 @@ pub fn tile(id: ModuleId, s: &SysSnapshot) -> Option<TileSpec> {
             };
             (CLOCK_SVG.to_owned(), sub)
         }
+        MEDIA => {
+            let sub = match &s.media {
+                None => "Không có nhạc".to_owned(),
+                Some(m) if m.artist.is_empty() => m.title.clone(),
+                Some(m) => format!("{} · {}", m.title, m.artist),
+            };
+            (NOTE_SVG.to_owned(), sub)
+        }
+        TIMER => {
+            let sub = match s.timer {
+                None => format!("Chạm để đặt {TIMER_DEFAULT_MIN} phút"),
+                Some(TimerInfo { ends_at: Some((h, m)), .. }) => format!("Xong lúc {h:02}:{m:02}"),
+                Some(TimerInfo { minutes, .. }) => format!("Đã đặt {minutes} phút"),
+            };
+            (TIMER_SVG.to_owned(), sub)
+        }
         _ => return None,
     };
     Some(TileSpec { module: id, icon, title: title(id).to_owned(), subtitle })
@@ -176,6 +233,21 @@ pub fn commands(id: ModuleId, s: &SysSnapshot) -> Vec<CommandSpec> {
                 if s.power_mode != Some(mode) {
                     out.push(spec(Cmd::Power(mode), t));
                 }
+            }
+        }
+        MEDIA => {
+            if let Some(m) = &s.media {
+                out.push(spec(Cmd::Media(MediaCmd::PlayPause), if m.playing { "Nhạc: Dừng" } else { "Nhạc: Phát" }));
+                out.push(spec(Cmd::Media(MediaCmd::Next), "Nhạc: Bài sau"));
+                out.push(spec(Cmd::Media(MediaCmd::Prev), "Nhạc: Bài trước"));
+            }
+        }
+        TIMER => {
+            if s.timer.is_some() {
+                out.push(spec(Cmd::Timer(None), "Huỷ hẹn giờ"));
+            }
+            for (n, t) in [(5, "Hẹn giờ 5 phút"), (10, "Hẹn giờ 10 phút"), (25, "Hẹn giờ 25 phút (Pomodoro)"), (60, "Hẹn giờ 1 giờ")] {
+                out.push(spec(Cmd::Timer(Some(n)), t));
             }
         }
         _ => {}

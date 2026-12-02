@@ -222,6 +222,10 @@ pub enum Action {
     SaveFooter(bool),
     /// Lưu bảng đếm lượt mở app (văn bản `Usage::serialize`) vào `%LOCALAPPDATA%\WindyPill\usage.txt`.
     SaveUsage(String),
+    /// Lệnh nhạc tới phiên SMTC hiện tại (việc nền).
+    Media(crate::module::MediaCmd),
+    /// Đặt hẹn giờ `n` phút (`None` = huỷ); lớp app giữ timer một lần.
+    SetTimer(Option<u32>),
 }
 
 /// `Some("<redacted>")` thay cho mật khẩu thật.
@@ -290,6 +294,8 @@ impl fmt::Debug for Action {
             Self::OpenCustomize => f.write_str("OpenCustomize"),
             Self::SaveFooter(on) => f.debug_tuple("SaveFooter").field(on).finish(),
             Self::SaveUsage(_) => f.write_str("SaveUsage(<redacted>)"),
+            Self::Media(c) => f.debug_tuple("Media").field(c).finish(),
+            Self::SetTimer(n) => f.debug_tuple("SetTimer").field(n).finish(),
         }
     }
 }

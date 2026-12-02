@@ -2,7 +2,7 @@
 
 use windows::core::{w, HSTRING};
 use windows::Win32::System::Registry::{RegDeleteKeyW, RegDeleteTreeW, HKEY_CURRENT_USER};
-use windypill_core::module::{ModuleLayout, ModuleLevel, BATTERY, CLOCK, VOLUME, WIFI};
+use windypill_core::module::{ModuleLayout, ModuleLevel, BATTERY, TIMER, VOLUME, WIFI};
 use windypill_platform::settings::{load_footer_from, load_modules_from, save_footer_to, save_modules_to};
 
 /// Xoá khoá con khi ra khỏi phạm vi (kể cả khi test panic).
@@ -50,7 +50,7 @@ fn missing_key_gives_default() {
     assert_eq!(load_modules_from(&key.0), ModuleLayout::default_core());
     let order = load_modules_from(&key.0).pinned();
     assert_eq!(order.first(), Some(&WIFI));
-    assert_eq!(order.last(), Some(&CLOCK));
+    assert_eq!(order.last(), Some(&TIMER));
 }
 
 #[test]

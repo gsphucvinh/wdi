@@ -19,6 +19,8 @@ windows = { workspace = true, features = [
   "Win32_System_Search", "Win32_UI_Shell_Common",
   # Trang Thông báo của dashboard: UserNotificationListener, tên app, giờ cục bộ.
   "UI_Notifications", "UI_Notifications_Management", "ApplicationModel", "Win32_System_Time",
+  # Nhạc đang phát (1c): SMTC.
+  "Media_Control",
 ] }
 windows-core.workspace = true
 

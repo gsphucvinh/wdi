@@ -8,6 +8,7 @@ pub mod notifications;
 pub mod crash;
 pub mod hotkey;
 pub mod keyhook;
+pub mod media;
 pub mod net;
 pub mod power;
 pub mod radios;

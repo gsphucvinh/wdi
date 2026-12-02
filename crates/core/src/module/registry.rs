@@ -10,9 +10,11 @@ pub const BLUETOOTH: ModuleId = ModuleId("bluetooth");
 pub const VOLUME: ModuleId = ModuleId("volume");
 pub const BATTERY: ModuleId = ModuleId("battery");
 pub const CLOCK: ModuleId = ModuleId("clock");
+pub const MEDIA: ModuleId = ModuleId("media");
+pub const TIMER: ModuleId = ModuleId("timer");
 
 /// Module nhóm Lõi, theo thứ tự mặc định. Lõi chỉ có Ẩn / Ghim.
-pub const CORE: [ModuleId; 5] = [WIFI, BLUETOOTH, VOLUME, BATTERY, CLOCK];
+pub const CORE: [ModuleId; 7] = [WIFI, BLUETOOTH, VOLUME, BATTERY, CLOCK, MEDIA, TIMER];
 
 fn is_core(id: ModuleId) -> bool {
     CORE.contains(&id)

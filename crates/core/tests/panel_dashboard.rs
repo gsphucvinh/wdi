@@ -2,7 +2,7 @@ use std::any::Any;
 
 use windypill_core::app_list::{AppEntry, SwitchCmd, WinView};
 use windypill_core::module::search::{FileHit, InstalledApp};
-use windypill_core::module::{Cmd, ModuleLayout, SnapshotFill, SysSnapshot, TileCmd, BATTERY, BLUETOOTH, CLOCK, WIFI};
+use windypill_core::module::{Cmd, MediaCmd, ModuleLayout, SnapshotFill, SysSnapshot, TileCmd, BATTERY, BLUETOOTH, CLOCK, WIFI};
 use windypill_core::panel::back::{WithBack, BACK_ID};
 use windypill_core::panel::customize::CustomizeModel;
 use windypill_core::panel::dashboard::*;
@@ -21,6 +21,7 @@ fn snapshot() -> SysSnapshot {
         battery: Some((82, true)),
         power_mode: Some(PowerMode::Balanced),
         date: (2, 1, 12),
+        ..SysSnapshot::default()
     }
 }
 
@@ -136,7 +137,7 @@ fn page_wheel_bounds() {
     assert_eq!(m.page(), 0);
     m.input(PanelInput::Page(1));
     assert_eq!(m.page(), 1);
-    assert!(tiles(&m).0.len() == 5);
+    assert!(tiles(&m).0.len() == 7);
     // Trang 3 = Thông báo: vào trang thì xin đọc thông báo; lăn tiếp thì về trang đầu.
     assert_eq!(m.input(PanelInput::Page(1)), vec![Action::LoadNotifications]);
     assert_eq!(m.page(), 2);
@@ -504,6 +505,8 @@ fn tile_click_opens_panel() {
             ("Âm lượng", "65%"),
             ("Pin", "82% · Đang sạc"),
             ("Đồng hồ", "Thứ Ba, 1/12"),
+            ("Nhạc", "Không có nhạc"),
+            ("Hẹn giờ", "Chạm để đặt 25 phút"),
         ]
     );
     assert_eq!(m.input(PanelInput::Click(tile_id(0))), vec![Action::OpenPanel(PanelKind::Network)]);
@@ -564,7 +567,7 @@ fn secondary_tile_menu_and_unpin_saves() {
     );
     assert_eq!(
         m.input(PanelInput::Secondary(tile_id(4))),
-        vec![Action::TileMenu { module: CLOCK, left: true, right: false }]
+        vec![Action::TileMenu { module: CLOCK, left: true, right: true }]
     );
     // Dời Pin sang trái.
     m.input(PanelInput::Secondary(tile_id(3)));
@@ -572,21 +575,21 @@ fn secondary_tile_menu_and_unpin_saves() {
     let mut expect = ModuleLayout::default_core();
     expect.move_left(BATTERY);
     assert_eq!(a, vec![Action::SaveModules(expect.clone())]);
-    assert_eq!(tiles(&m).0.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Wi-Fi", "Bluetooth", "Pin", "Âm lượng", "Đồng hồ"]);
+    assert_eq!(tiles(&m).0.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Wi-Fi", "Bluetooth", "Pin", "Âm lượng", "Đồng hồ", "Nhạc", "Hẹn giờ"]);
     // Bỏ ghim Bluetooth: ô biến mất, ô `+` hiện.
     m.input(PanelInput::Secondary(tile_id(1)));
     let a = m.input(PanelInput::TileMenuPick(TileCmd::Unpin));
     expect.unpin(BLUETOOTH);
     assert_eq!(a, vec![Action::SaveModules(expect)]);
     let (t, plus) = tiles(&m);
-    assert_eq!(t.len(), 4);
+    assert_eq!(t.len(), 6);
     assert_eq!(plus, Some(PLUS));
     // Không dời ra ngoài rìa: không có gì để lưu.
     m.input(PanelInput::Secondary(tile_id(0)));
     assert!(m.input(PanelInput::TileMenuPick(TileCmd::MoveLeft)).is_empty());
     // Chọn menu khi không có ô đích (menu đã dùng): bỏ qua.
     assert!(m.input(PanelInput::TileMenuPick(TileCmd::Unpin)).is_empty());
-    assert_eq!(tiles(&m).0.len(), 4);
+    assert_eq!(tiles(&m).0.len(), 6);
 }
 
 #[test]
@@ -687,6 +690,7 @@ fn fill_updates_subtitles() {
         bt_device: None,
         volume: Some((30, false)),
         power_mode: Some(PowerMode::Saver),
+        ..SnapshotFill::default()
     };
     assert!(post(&mut m, TAG_FILL, fill).is_empty());
     assert_eq!(subs(&m)[..3], ["Cafe", "Tắt", "30%"]);
@@ -853,4 +857,47 @@ fn badge_apps_match_by_aumid_or_name_newest_first() {
 /// Bỏ lệnh lưu bảng đếm lượt mở (kiểm riêng ở `usage_saved_on_launch`).
 fn no_usage(v: Vec<Action>) -> Vec<Action> {
     v.into_iter().filter(|a| !matches!(a, Action::SaveUsage(_))).collect()
+}
+
+fn media_snapshot(playing: bool) -> SysSnapshot {
+    use windypill_core::module::MediaInfo;
+    SysSnapshot { media: Some(MediaInfo { title: "Song".into(), artist: "Band".into(), playing }), ..snapshot() }
+}
+
+#[test]
+fn media_tile_toggles_play_and_stays_open() {
+    let mut m = DashboardModel::new(media_snapshot(true), ModuleLayout::default_core(), three_apps(), true, true, false);
+    m.input(PanelInput::Page(1));
+    assert_eq!(tiles(&m).0[5].subtitle, "Song · Band");
+    assert_eq!(m.input(PanelInput::Click(tile_id(5))), vec![Action::Media(MediaCmd::PlayPause)]);
+    // Không có app nhạc: chạm ô không làm gì.
+    let mut m = model();
+    m.input(PanelInput::Page(1));
+    assert!(m.input(PanelInput::Click(tile_id(5))).is_empty());
+}
+
+#[test]
+fn media_commands_from_search() {
+    let mut m = DashboardModel::new(media_snapshot(false), ModuleLayout::default_core(), three_apps(), true, true, false);
+    ty(&mut m, "bai sau");
+    assert_eq!(selected_title(&m), "Nhạc: Bài sau");
+    assert_eq!(m.input(PanelInput::Key(EditKey::Enter)), vec![Action::Media(MediaCmd::Next), Action::Close]);
+}
+
+#[test]
+fn timer_tile_starts_default_then_cancels() {
+    let mut m = model();
+    m.input(PanelInput::Page(1));
+    assert_eq!(m.input(PanelInput::Click(tile_id(6))), vec![Action::SetTimer(Some(25))]);
+    assert_eq!(tiles(&m).0[6].subtitle, "Đã đặt 25 phút");
+    assert_eq!(m.input(PanelInput::Click(tile_id(6))), vec![Action::SetTimer(None)]);
+    assert_eq!(tiles(&m).0[6].subtitle, "Chạm để đặt 25 phút");
+}
+
+#[test]
+fn timer_command_from_search_closes() {
+    let mut m = model();
+    ty(&mut m, "hen gio 10");
+    assert_eq!(selected_title(&m), "Hẹn giờ 10 phút");
+    assert_eq!(m.input(PanelInput::Key(EditKey::Enter)), vec![Action::SetTimer(Some(10)), Action::Close]);
 }

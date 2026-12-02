@@ -1,4 +1,4 @@
-﻿//! Dashboard (1b) phía app: dữ liệu ban đầu và việc nền của dashboard (đọc trạng thái, chạy lệnh nhanh) cùng sổ icon
+//! Dashboard (1b) phía app: dữ liệu ban đầu và việc nền của dashboard (đọc trạng thái, chạy lệnh nhanh) cùng sổ icon
 //! app (icon nạp cho `Island::set_app_icons`). Logic model nằm ở `windypill_core::panel::dashboard`.
 
 use std::collections::{HashMap, HashSet};
@@ -9,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windypill_core::app_list::AppEntry;
 use windypill_core::module::search::InstalledApp;
-use windypill_core::module::{Cmd, SnapshotFill, SysSnapshot};
+use windypill_core::module::{Cmd, SnapshotFill, SysSnapshot, TimerInfo};
 use windypill_core::panel::battery::ModeState;
 use windypill_core::panel::bluetooth::{BtDevice, BtKind};
 use windypill_core::panel::dashboard::icon_key;
@@ -22,10 +22,11 @@ use crate::log::log_line;
 
 /// Phần trạng thái đọc rẻ, đồng bộ ở luồng giao diện lúc mở dashboard: pin và ngày. Phần còn lại (radio, mạng,
 /// thiết bị, âm lượng, chế độ pin) hiện `…` tới khi `read_fill` về.
-pub fn initial_snapshot(bt_present: bool) -> SysSnapshot {
+pub fn initial_snapshot(bt_present: bool, timer: Option<TimerInfo>) -> SysSnapshot {
     let t = unsafe { GetLocalTime() };
     SysSnapshot {
         bt_present,
+        timer,
         battery: sysstatus::battery(),
         date: (t.wDayOfWeek as u8, t.wDay as u8, t.wMonth as u8),
         ..SysSnapshot::default()
@@ -49,6 +50,7 @@ pub fn read_fill() -> SnapshotFill {
     let bt_radio = radio_state(RadioKind::Bluetooth);
     let bt_device = if bt_radio == Some(true) { pick_bt_device(&btsys::paired_devices()) } else { None };
     SnapshotFill {
+        media: windypill_platform::media::read(),
         wifi_radio: radio_state(RadioKind::Wifi),
         ssid: wlan::current_ssid(),
         bt_radio,
@@ -68,7 +70,8 @@ pub fn run_quick(cmd: Cmd) -> bool {
         Cmd::BtRadio(on) => set_radio(RadioKind::Bluetooth, on),
         Cmd::Mute(m) => audio::set_mute(m),
         Cmd::Power(mode) => power::set_power_mode(mode),
-        Cmd::Open(_) => return false,
+        // Nhạc và hẹn giờ chạy qua `Action::Media` / `Action::SetTimer`, không qua đường lệnh nhanh.
+        Cmd::Open(_) | Cmd::Media(_) | Cmd::Timer(_) => return false,
     };
     match r {
         Ok(()) => true,
