@@ -375,3 +375,17 @@ fn badge_slots_sit_right_of_clock_inside_idle_pill() {
     let div = badge_divider_x(2, idle, 1.0);
     assert!(div >= pill.left as i32 + 128 - 1 && div < a.left);
 }
+
+#[test]
+fn row_badges_sit_between_clock_and_system_icons() {
+    use windypill_core::geometry::{badge_divider_x_row, badge_ext_for, badge_slot_row, clock_rect, sys_icon_slot_w, PILL_EXPANDED_DIP};
+    let w = PILL_EXPANDED_DIP.0 + badge_ext_for(3);
+    let (a, b, c) = (badge_slot_row(0, 3, 5, 1.0, w), badge_slot_row(1, 3, 5, 1.0, w), badge_slot_row(2, 3, 5, 1.0, w));
+    let sys0 = sys_icon_slot_w(0, 5, 1.0, w);
+    assert!(a.right <= b.left && b.right <= c.left && c.right < sys0.left);
+    // Vạch ngăn nằm sau chữ đồng hồ (đồng hồ lệch trái nửa phần rộng thêm) và trước icon đầu.
+    let clock = clock_rect(1.0);
+    let clock_mid = (clock.left + clock.right) / 2.0 - badge_ext_for(3) / 2.0;
+    let div = badge_divider_x_row(3, 5, 1.0, w);
+    assert!(div as f32 > clock_mid + 30.0 && div < a.left);
+}

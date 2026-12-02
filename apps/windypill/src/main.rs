@@ -1225,7 +1225,7 @@ impl App {
             }
             // Thân viên thuốc (lúc nghỉ / mở rộng) hoặc hàng 1 của bảng: mở dashboard, hoặc đóng nếu đang mở.
             // Icon huy hiệu trên pill: chuyển tới cửa sổ của app (như bấm nút taskbar).
-            Ev::Hit(Hit::Pill, MouseButton::Left, x, y) if self.island.badge_at(i32::from(x), i32::from(y)).is_some() => {
+            Ev::Hit(Hit::Pill | Hit::PanelHead, MouseButton::Left, x, y) if self.island.badge_at(i32::from(x), i32::from(y)).is_some() => {
                 let i = self.island.badge_at(i32::from(x), i32::from(y)).unwrap_or(0);
                 let wid = self
                     .badge_keys

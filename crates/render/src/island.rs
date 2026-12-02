@@ -51,7 +51,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windypill_core::appearance::Appearance;
 use windypill_core::auto_hide::{Activity, AutoHide, Cmd, COLLAPSE_MS, REVEAL_MS};
 use windypill_core::geometry::{
-    badge_ext_for, badge_slot, set_badge_ext_dip, BADGE_GAP_DIP, BADGE_MAX_APPS, dashboard_content_max_px, dip_to_px, hit_test, hit_test_shown, idle_region, lerp_shape, panel_content_rect,
+    badge_ext_for, badge_slot, badge_slot_row, row_has_badges, row_width_dip, set_badge_ext_dip, BADGE_GAP_DIP, BADGE_MAX_APPS, dashboard_content_max_px, dip_to_px, hit_test, hit_test_shown, idle_region, lerp_shape, panel_content_rect,
     pill_rect, set_row_height_dip, shape_expanded, shape_for_panel, shape_idle_for, shape_line,
     window_size_for_dashboard, Hit, PillState, Rect, Shape,
 };
@@ -2031,15 +2031,25 @@ impl Island {
     /// Icon huy hiệu (chỉ số trong danh sách của `set_badges`) tại toạ độ màn hình `sx, sy`; chỉ ở idle.
     pub fn badge_at(&self, sx: i32, sy: i32) -> Option<usize> {
         self.read(|st| {
-            if st.state != PillState::Idle || st.badges.is_empty() {
+            if st.badges.is_empty() {
                 return None;
             }
             let (x, y) = st.to_frame(sx, sy);
             let n = st.badges.len();
             let idle = st.idle_shape();
             let pad = dip_to_px(BADGE_GAP_DIP / 2.0, st.scale);
+            // Idle: icon trên vùng phải viên thuốc; mở rộng / bảng: icon ở hàng 1, ngay trái cụm icon hệ thống.
+            let row = match st.state {
+                PillState::Idle => None,
+                PillState::Expanded | PillState::Panel(_) if row_has_badges(st.shape.w) => Some(row_width_dip(st.shape.w)),
+                _ => return None,
+            };
+            let sc = st.sys.len();
             (0..n).find(|&i| {
-                let r = badge_slot(i, n, idle, st.scale);
+                let r = match row {
+                    Some(w) => badge_slot_row(i, n, sc, st.scale, w),
+                    None => badge_slot(i, n, idle, st.scale),
+                };
                 x >= r.left - pad && x < r.right + pad && y >= r.top - pad && y < r.bottom + pad
             })
         })

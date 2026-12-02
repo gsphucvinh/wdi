@@ -177,6 +177,38 @@ pub fn badge_divider_x(count: usize, idle: Shape, scale: f32) -> i32 {
     first.left - dip_to_px(BADGE_DIVIDER_PAD_DIP, scale)
 }
 
+/// Rộng (DIP) của viên thuốc mở rộng một hàng / bảng hệ thống: 380 cộng phần rộng thêm cho huy hiệu.
+pub fn expanded_w_dip() -> f32 {
+    PILL_EXPANDED_DIP.0 + badge_ext_dip()
+}
+
+/// Vùng đồng hồ (DIP) của viên thuốc idle khi có huy hiệu: vừa chữ, không để lề trái quá rộng.
+pub const BADGE_CLOCK_AREA_DIP: f32 = 84.0;
+
+/// Ô icon huy hiệu thứ `index` trong `count` ở hàng 1 của viên thuốc rộng `pill_w` DIP: nằm ngay trái cụm icon
+/// hệ thống (`sys_count` icon), từ trái sang phải.
+pub fn badge_slot_row(index: usize, count: usize, sys_count: usize, scale: f32, pill_w: f32) -> Rect {
+    let size = dip_to_px(BADGE_ICON_DIP, scale);
+    let pitch = size + dip_to_px(BADGE_GAP_DIP, scale);
+    let count = count.min(BADGE_MAX_APPS).max(1);
+    let sys_left = sys_icon_slot_w(0, sys_count, scale, pill_w).left;
+    let from_right = (count - 1 - index.min(count - 1)) as i32;
+    let right = sys_left - dip_to_px(SYS_ICON_GAP_DIP, scale) - from_right * pitch;
+    let (top, bottom) = row1(scale);
+    let top = ((top + bottom) / 2.0 - size as f32 / 2.0).round() as i32;
+    Rect { left: right - size, top, right, bottom: top + size }
+}
+
+/// Hoành độ (px) vạch ngăn đồng hồ | huy hiệu ở hàng 1.
+pub fn badge_divider_x_row(count: usize, sys_count: usize, scale: f32, pill_w: f32) -> i32 {
+    badge_slot_row(0, count, sys_count, scale, pill_w).left - dip_to_px(BADGE_DIVIDER_PAD_DIP, scale)
+}
+
+/// Hàng 1 có đủ chỗ cho huy hiệu không (viên thuốc rộng ít nhất như mở rộng kèm huy hiệu).
+pub fn row_has_badges(pill_w: f32) -> bool {
+    badge_ext_dip() > 0.0 && pill_w + 0.5 >= expanded_w_dip()
+}
+
 /// Viên thuốc idle mặc định (128×26). Island dùng `shape_idle_for(&look)`.
 pub fn shape_idle() -> Shape {
     Shape { w: PILL_IDLE_DIP.0, h: PILL_IDLE_DIP.1, radius: PILL_IDLE_RADIUS_DIP, lift: 0.0 }
@@ -186,7 +218,10 @@ pub fn shape_idle() -> Shape {
 /// Chỉ hình Idle đổi theo cấu hình; Expanded/Panel (và hàng 1 của chúng) giữ hằng số.
 pub fn shape_idle_for(a: &Appearance) -> Shape {
     let a = a.clamped();
-    Shape { w: a.pill_width_dip + badge_ext_dip(), h: a.pill_height_dip, radius: a.pill_height_dip / 2.0, lift: 0.0 }
+    let ext = badge_ext_dip();
+    // Có huy hiệu: vùng đồng hồ co vừa chữ (không quá `BADGE_CLOCK_AREA_DIP`) rồi cộng vùng huy hiệu.
+    let w = if ext > 0.0 { a.pill_width_dip.min(BADGE_CLOCK_AREA_DIP) + ext } else { a.pill_width_dip };
+    Shape { w, h: a.pill_height_dip, radius: a.pill_height_dip / 2.0, lift: 0.0 }
 }
 
 /// Hình idle nhỏ nhất cấu hình cho phép: cửa sổ phải đủ cho spring nảy từ hình này (nảy xa nhất).
@@ -198,7 +233,7 @@ fn smallest_idle() -> Shape {
 /// Mở rộng một hàng: bo tròn hai đầu (bán kính nửa chiều cao).
 pub fn shape_expanded() -> Shape {
     let h = row_height_dip();
-    Shape { w: PILL_EXPANDED_DIP.0, h, radius: h / 2.0, lift: 0.0 }
+    Shape { w: expanded_w_dip(), h, radius: h / 2.0, lift: 0.0 }
 }
 
 /// Vạch của trạng thái `Line`: cao `line_thickness_px` pixel vật lý, rộng `line_width_dip`, bán kính = nửa
@@ -211,7 +246,7 @@ pub fn shape_line(a: &Appearance, scale: f32) -> Shape {
 /// Bảng có vùng nội dung cao `content_dip` (đã kẹp theo `PANEL_MAX_DIP` bởi người gọi).
 pub fn shape_panel(content_dip: f32) -> Shape {
     Shape {
-        w: PILL_EXPANDED_DIP.0,
+        w: expanded_w_dip(),
         h: row_height_dip() + PANEL_TOP_GAP_DIP + content_dip + PANEL_BOTTOM_PAD_DIP,
         radius: PILL_EXPANDED_RADIUS_DIP,
         lift: 0.0,
@@ -391,23 +426,26 @@ pub fn clock_rect(scale: f32) -> RectF {
 /// rộng như mở rộng. Với idle mặc định đúng bằng `clock_rect`.
 pub fn clock_rect_for(idle: Shape, shape: Shape, scale: f32) -> RectF {
     let row = clock_rect(scale);
-    let span = PILL_EXPANDED_DIP.0 - idle.w;
-    let t = if span > 0.0 { ((shape.w - idle.w) / span).clamp(0.0, 1.0) } else { 1.0 };
+    let span = expanded_w_dip() - idle.w;
+    let t = if span > 0.0 { ((shape.w - idle.w) / span).max(0.0).min(1.0) } else { 1.0 };
     let at_idle = pill_rect(idle, scale, true).0;
-    // Có huy hiệu: ở idle đồng hồ nằm nửa trái (lệch trái nửa phần rộng thêm), về giữa khi giãn ra.
-    let dx = -badge_ext_dip() * scale / 2.0 * (1.0 - t);
+    // Có huy hiệu: đồng hồ lệch trái nửa phần rộng thêm ở idle và mở rộng/bảng (vùng huy hiệu ở bên phải); về
+    // giữa chỉ khi viên thuốc rộng hơn nữa (dashboard).
+    let wide = DASHBOARD_WIDTH_DIP - expanded_w_dip();
+    let u = if wide > 0.0 { ((shape.w - expanded_w_dip()) / wide).max(0.0).min(1.0) } else { 0.0 };
+    let dx = -badge_ext_dip() * scale / 2.0 * (1.0 - u);
     RectF { left: row.left + dx, right: row.right + dx, top: lerp(at_idle.top, row.top, t), bottom: lerp(at_idle.bottom, row.bottom, t) }
 }
 
 /// Ô ngày, sát trái hàng 1 của viên thuốc mở rộng.
 pub fn date_rect(scale: f32) -> RectF {
-    date_rect_w(scale, PILL_EXPANDED_DIP.0)
+    date_rect_w(scale, expanded_w_dip())
 }
 
 /// Rộng (DIP) của hàng 1 khi viên thuốc rộng `shape_w` DIP: không hẹp hơn viên thuốc mở rộng; dashboard (rộng
 /// hơn) dãn ô ngày và icon hệ thống sát hai mép.
 pub fn row_width_dip(shape_w: f32) -> f32 {
-    if shape_w.is_finite() { shape_w.max(PILL_EXPANDED_DIP.0) } else { PILL_EXPANDED_DIP.0 }
+    if shape_w.is_finite() { shape_w.max(expanded_w_dip()) } else { expanded_w_dip() }
 }
 
 /// Như `date_rect`, viên thuốc rộng `pill_w` DIP (`row_width_dip`).
@@ -433,7 +471,7 @@ pub fn sys_icon_px(scale: f32) -> i32 {
 
 /// Ô icon hệ thống thứ `index` trong `count` icon, xếp từ phải sang (icon cuối sát mép phải).
 pub fn sys_icon_slot(index: usize, count: usize, scale: f32) -> Rect {
-    sys_icon_slot_w(index, count, scale, PILL_EXPANDED_DIP.0)
+    sys_icon_slot_w(index, count, scale, expanded_w_dip())
 }
 
 /// Như `sys_icon_slot`, viên thuốc rộng `pill_w` DIP (`row_width_dip`).
@@ -521,7 +559,7 @@ pub fn hit_test(
     let grow = |r: Rect| Rect { left: r.left - pad, top: r.top - pad, right: r.right + pad, bottom: r.bottom + pad };
     let row_w = match state {
         PillState::Panel(kind) => row_width_dip(shape_for_panel(kind, 0.0).w),
-        _ => PILL_EXPANDED_DIP.0,
+        _ => expanded_w_dip(),
     };
     let sys_hit = || (0..sys_count).find(|&i| grow(sys_icon_slot_w(i, sys_count, scale, row_w)).contains(x, y));
     match state {

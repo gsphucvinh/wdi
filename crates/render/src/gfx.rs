@@ -52,7 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windows_numerics::{Matrix3x2, Vector2};
 use windypill_core::island_anim::{clock_alpha, pill_alpha};
 use windypill_core::geometry::{
-    badge_divider_x, badge_slot, BADGE_MAX_APPS, clock_rect_for, date_rect_w, dip_to_px, panel_content_rect, pill_rect, row_width_dip, shape_expanded, shape_for_panel,
+    badge_divider_x, badge_divider_x_row, badge_slot, badge_slot_row, row_has_badges, BADGE_MAX_APPS, clock_rect_for, date_rect_w, dip_to_px, panel_content_rect, pill_rect, row_width_dip, shape_expanded, shape_for_panel,
     sys_icon_slot_w,
     Hit, Rect, RectF, Shape, PILL_EXPANDED_DIP, SHADOW_BLUR_DIP, SHADOW_OFFSET_DIP,
 };
@@ -721,16 +721,21 @@ impl Gfx {
                     dc.PopLayer();
                 }
 
-                // Huy hiệu thông báo ở vùng phải viên thuốc idle: vạch ngăn + icon app + số; mờ dần khi giãn ra.
-                let badge_a = 1.0 - ((f.shape.w - f.idle.w) / 40.0).clamp(0.0, 1.0);
-                if !f.badges.is_empty() && badge_a > 0.003 && f.panel.is_none() {
-                    push_layer(dc, rf(pill), badge_a);
+                // Huy hiệu thông báo: vạch ngăn + icon app + số. Ở idle nằm vùng phải viên thuốc (mờ dần khi giãn);
+                // ở hàng 1 (mở rộng / bảng) nằm ngay trái cụm icon hệ thống, mờ theo `row1_alpha`.
+                let badge_a = 1.0 - ((f.shape.w - f.idle.w) / 40.0).max(0.0).min(1.0);
+                let row_w = row_width_dip(f.shape.w);
+                let in_row = f.row1_alpha > 0.003 && row_has_badges(f.shape.w);
+                let in_idle = badge_a > 0.003 && f.panel.is_none() && !in_row;
+                if !f.badges.is_empty() && (in_idle || in_row) {
+                    push_layer(dc, rf(pill), if in_row { f.row1_alpha.min(1.0) } else { badge_a });
                     let n = f.badges.len().min(BADGE_MAX_APPS);
-                    let dx = badge_divider_x(n, f.idle, f.scale) as f32;
+                    let sc = f.sys.len();
+                    let dx = if in_row { badge_divider_x_row(n, sc, f.scale, row_w) } else { badge_divider_x(n, f.idle, f.scale) } as f32;
                     let (top, bottom) = (pill.top + pill.height() * 0.28, pill.bottom - pill.height() * 0.28);
                     dc.FillRectangle(&D2D_RECT_F { left: dx, top, right: dx + f.scale.round().max(1.0), bottom }, &brushes.sep);
                     for (i, (key, count)) in f.badges.iter().take(n).enumerate() {
-                        let slot = badge_slot(i, n, f.idle, f.scale);
+                        let slot = if in_row { badge_slot_row(i, n, sc, f.scale, row_w) } else { badge_slot(i, n, f.idle, f.scale) };
                         let dest = D2D_RECT_F {
                             left: slot.left as f32,
                             top: slot.top as f32,
