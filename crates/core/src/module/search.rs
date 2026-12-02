@@ -2,6 +2,7 @@
 //! Phần đọc dữ liệu (cửa sổ, app đã cài, chỉ mục Windows Search) nằm ở tầng platform; ở đây chỉ xếp hạng và cắt.
 
 use super::core_modules::{fold, rank, Cmd, CommandSpec};
+use crate::usage::Usage;
 
 /// Một trang Settings tìm được: tên, từ khoá tiếng Việt (và tiếng Anh) cách dấu phẩy, URI `ms-settings:`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,6 +300,7 @@ fn ranked<T>(
     key: impl Fn(&T) -> (String, String),
     cap: usize,
     fuzzy: bool,
+    used: impl Fn(&T) -> u32,
 ) -> Vec<(T, u8)> {
     let mut hits: Vec<(T, u8)> = src
         .into_iter()
@@ -307,7 +309,8 @@ fn ranked<T>(
             smart_rank(raw, q, &t, &s, fuzzy).map(|r| (x, r))
         })
         .collect();
-    hits.sort_by_key(|(_, r)| *r);
+    // Cùng hạng: mục hay dùng hơn đứng trước (sắp ổn định: hoà thì giữ thứ tự nguồn).
+    hits.sort_by_key(|(x, r)| (*r, std::cmp::Reverse(used(x))));
     hits.truncate(cap);
     hits
 }
@@ -325,6 +328,20 @@ pub fn build_results(
     files: &FileState,
     engine: WebEngine,
 ) -> Vec<(Group, Vec<SearchItem>)> {
+    build_results_with_usage(query, windows, apps, commands, files, engine, &Usage::new())
+}
+
+/// Như `build_results`; cùng hạng khớp thì app / cửa sổ (theo tên app) đã dùng nhiều lần hơn xếp trước.
+/// Khoá đếm: parsing name của app đã cài; tên app cho cửa sổ.
+pub fn build_results_with_usage(
+    query: &str,
+    windows: &[(isize, String, String)],
+    apps: &[InstalledApp],
+    commands: &[CommandSpec],
+    files: &FileState,
+    engine: WebEngine,
+    usage: &Usage,
+) -> Vec<(Group, Vec<SearchItem>)> {
     let q = fold(query);
     if q.is_empty() {
         return Vec::new();
@@ -338,14 +355,14 @@ pub fn build_results(
 
     push(
         Group::Windows,
-        ranked(query, &q, windows, |w| (w.1.clone(), w.2.clone()), 5, true)
+        ranked(query, &q, windows, |w| (w.1.clone(), w.2.clone()), 5, true, |w| usage.count(&w.2))
             .into_iter()
             .map(|(w, _)| SearchItem { target: Target::Window(w.0), title: w.1.clone(), secondary: w.2.clone() })
             .collect(),
     );
     push(
         Group::Apps,
-        ranked(query, &q, apps, |a| (a.name.clone(), String::new()), 5, true)
+        ranked(query, &q, apps, |a| (a.name.clone(), String::new()), 5, true, |a| usage.count(&a.launch))
             .into_iter()
             .map(|(a, _)| SearchItem {
                 target: Target::App(a.launch.clone()),
@@ -356,7 +373,7 @@ pub fn build_results(
     );
     push(
         Group::Settings,
-        ranked(query, &q, SETTINGS, |p| (p.title.to_owned(), p.keywords.to_owned()), 3, false)
+        ranked(query, &q, SETTINGS, |p| (p.title.to_owned(), p.keywords.to_owned()), 3, false, |_| 0)
             .into_iter()
             .map(|(p, _)| SearchItem {
                 target: Target::Setting(p.uri),
@@ -367,7 +384,7 @@ pub fn build_results(
     );
     push(
         Group::Commands,
-        ranked(query, &q, commands, |c| (c.title.clone(), c.module_title.to_owned()), 3, false)
+        ranked(query, &q, commands, |c| (c.title.clone(), c.module_title.to_owned()), 3, false, |_| 0)
             .into_iter()
             .map(|(c, _)| SearchItem {
                 target: Target::Command(c.cmd),

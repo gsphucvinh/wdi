@@ -277,10 +277,10 @@ fn enter_on_window_activates() {
     let mut m = model();
     ty(&mut m, "wiki");
     assert_eq!(selected_title(&m), "Wiki - Chrome");
-    assert_eq!(m.input(PanelInput::Key(EditKey::Enter)), vec![Action::Switch(SwitchCmd::Activate(3)), Action::Close]);
+    assert_eq!(no_usage(m.input(PanelInput::Key(EditKey::Enter))), vec![Action::Switch(SwitchCmd::Activate(3)), Action::Close]);
     // Bấm cũng vậy.
     let id = results(&m)[0].0;
-    assert_eq!(m.input(PanelInput::Click(id)), vec![Action::Switch(SwitchCmd::Activate(3)), Action::Close]);
+    assert_eq!(no_usage(m.input(PanelInput::Click(id))), vec![Action::Switch(SwitchCmd::Activate(3)), Action::Close]);
 }
 
 #[test]
@@ -369,9 +369,20 @@ fn enter_on_app_launches_and_closes() {
     m.input(PanelInput::Key(EditKey::Down));
     assert_eq!(selected_title(&m), "Notepad");
     assert_eq!(
-        m.input(PanelInput::Key(EditKey::Enter)),
+        no_usage(m.input(PanelInput::Key(EditKey::Enter))),
         vec![Action::Launch("Microsoft.Notepad_8wekyb3d8bbwe!App".into()), Action::Close]
     );
+}
+
+#[test]
+fn usage_saved_on_launch() {
+    let mut m = model();
+    ty(&mut m, "notepad");
+    m.input(PanelInput::InstalledApps(installed()));
+    m.input(PanelInput::Key(EditKey::Down));
+    let acts = m.input(PanelInput::Key(EditKey::Enter));
+    let saved = acts.iter().find_map(|a| if let Action::SaveUsage(t) = a { Some(t.clone()) } else { None });
+    assert_eq!(saved.as_deref(), Some("1\tMicrosoft.Notepad_8wekyb3d8bbwe!App\n"));
 }
 
 #[test]
@@ -837,4 +848,9 @@ fn badge_apps_match_by_aumid_or_name_newest_first() {
     assert_eq!(badge_count(&notifs, "x", "Outlook"), 2);
     assert_eq!(badge_count(&notifs, "t!app", "Khac"), 1, "AUMID so khớp không phân biệt hoa thường");
     assert!(badge_apps(&[], &apps).is_empty());
+}
+
+/// Bỏ lệnh lưu bảng đếm lượt mở (kiểm riêng ở `usage_saved_on_launch`).
+fn no_usage(v: Vec<Action>) -> Vec<Action> {
+    v.into_iter().filter(|a| !matches!(a, Action::SaveUsage(_))).collect()
 }

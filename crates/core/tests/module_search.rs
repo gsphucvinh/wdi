@@ -389,3 +389,28 @@ fn smart_exact_prefix_still_first() {
     assert_eq!(app_names("word", APPS)[0], "Microsoft Word");
     assert_eq!(app_names("note", APPS)[0], "Notepad");
 }
+
+#[test]
+fn usage_breaks_ties_within_same_rank_only() {
+    use windypill_core::module::search::build_results_with_usage;
+    use windypill_core::usage::Usage;
+    let apps: Vec<InstalledApp> = ["Chrome Beta", "Chrome Canary", "Calculator"]
+        .iter()
+        .map(|n| InstalledApp { name: (*n).into(), launch: format!("l:{n}") })
+        .collect();
+    let names = |u: &Usage| -> Vec<String> {
+        let r = build_results_with_usage("chrome", &[], &apps, &[], &FileState::Done(vec![]), WebEngine::Google, u);
+        r.iter().find(|(g, _)| *g == Group::Apps).unwrap().1.iter().map(|i| i.title.clone()).collect()
+    };
+    assert_eq!(names(&Usage::new()), ["Chrome Beta", "Chrome Canary"]);
+    let mut u = Usage::new();
+    u.bump("l:Chrome Canary");
+    assert_eq!(names(&u), ["Chrome Canary", "Chrome Beta"]);
+    // Hạng khớp tốt hơn vẫn thắng số lần dùng: "ca" đầu tên Calculator/Canary (hạng 0) trước "Chrome" (không chứa).
+    let mut u = Usage::new();
+    for _ in 0..9 {
+        u.bump("l:Chrome Beta");
+    }
+    let r = build_results_with_usage("calc", &[], &apps, &[], &FileState::Done(vec![]), WebEngine::Google, &u);
+    assert_eq!(r.iter().find(|(g, _)| *g == Group::Apps).unwrap().1[0].title, "Calculator");
+}

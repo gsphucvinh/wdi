@@ -220,6 +220,8 @@ pub enum Action {
     OpenCustomize,
     /// Lưu bật/tắt footer (`HKCU\Software\WindyPill\Footer`).
     SaveFooter(bool),
+    /// Lưu bảng đếm lượt mở app (văn bản `Usage::serialize`) vào `%LOCALAPPDATA%\WindyPill\usage.txt`.
+    SaveUsage(String),
 }
 
 /// `Some("<redacted>")` thay cho mật khẩu thật.
@@ -287,6 +289,7 @@ impl fmt::Debug for Action {
             Self::DismissNotification(id) => f.debug_tuple("DismissNotification").field(id).finish(),
             Self::OpenCustomize => f.write_str("OpenCustomize"),
             Self::SaveFooter(on) => f.debug_tuple("SaveFooter").field(on).finish(),
+            Self::SaveUsage(_) => f.write_str("SaveUsage(<redacted>)"),
         }
     }
 }

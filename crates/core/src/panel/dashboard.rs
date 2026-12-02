@@ -14,9 +14,10 @@ use super::widgets::{AppCell, Button, Row, Tile, Tone};
 use super::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
 use crate::app_list::{AppEntry, SwitchCmd, Wid};
 use crate::geometry::DASHBOARD_WIDTH_DIP;
+use crate::usage::Usage;
 use crate::glyphs::{back_svg, bell_svg, chevron_up_svg, gear_svg, lang_svg, power_svg, start_svg};
 use crate::module::search::{
-    build_results, web_url, FileHit, FileState, Group, InstalledApp, SearchItem, Target, WebEngine,
+    build_results_with_usage, web_url, FileHit, FileState, Group, InstalledApp, SearchItem, Target, WebEngine,
 };
 use crate::module::{
     commands, fold, tile, title, Cmd, CommandSpec, ModuleId, ModuleLayout, SnapshotFill, SysSnapshot, TileCmd,
@@ -217,6 +218,8 @@ pub struct DashboardModel {
     quick_notice: Option<Notice<()>>,
     hotkey_notice: Option<Notice<()>>,
     notifs: NotifState,
+    /// Lượt mở app qua ô tìm: cùng hạng khớp thì app hay mở xếp trước.
+    usage: Usage,
 }
 
 impl DashboardModel {
@@ -252,7 +255,23 @@ impl DashboardModel {
             quick_notice: None,
             hotkey_notice: hotkey_failed.then(|| Notice::new((), "Alt+Space đang bị app khác dùng")),
             notifs: NotifState::Loading,
+            usage: Usage::new(),
         }
+    }
+
+    /// Gắn bảng đếm lượt mở đã lưu (đọc ở lớp app).
+    pub fn with_usage(mut self, usage: Usage) -> Self {
+        self.usage = usage;
+        self
+    }
+
+    /// Tính một lượt mở cho `key` rồi trả lệnh lưu.
+    fn note_use(&mut self, key: &str) -> Option<Action> {
+        if key.is_empty() {
+            return None;
+        }
+        self.usage.bump(key);
+        Some(Action::SaveUsage(self.usage.serialize()))
     }
 
     /// Mở thẳng màn App chạy nền (lưới icon khay): mục App chạy nền của menu chuột phải island khi footer tắt.
@@ -392,7 +411,15 @@ impl DashboardModel {
             .chain(self.layout.hidden())
             .flat_map(|id| commands(id, &self.snapshot))
             .collect();
-        build_results(&self.field.display(true), &windows, &self.installed, &cmds, &self.files, self.engine)
+        build_results_with_usage(
+            &self.field.display(true),
+            &windows,
+            &self.installed,
+            &cmds,
+            &self.files,
+            self.engine,
+            &self.usage,
+        )
     }
 
     fn flat(&self) -> Vec<SearchItem> {
@@ -483,8 +510,17 @@ impl DashboardModel {
 
     fn activate(&mut self, target: Target, reveal: bool) -> Vec<Action> {
         match target {
-            Target::Window(w) => vec![Action::Switch(SwitchCmd::Activate(w)), Action::Close],
-            Target::App(launch) => vec![Action::Launch(launch), Action::Close],
+            Target::Window(w) => {
+                let name = self.apps.iter().find(|a| a.windows.iter().any(|x| x.wid == w)).map(|a| a.app_name.clone());
+                let mut out = name.and_then(|n| self.note_use(&n)).into_iter().collect::<Vec<_>>();
+                out.extend([Action::Switch(SwitchCmd::Activate(w)), Action::Close]);
+                out
+            }
+            Target::App(launch) => {
+                let mut out = self.note_use(&launch).into_iter().collect::<Vec<_>>();
+                out.extend([Action::Launch(launch), Action::Close]);
+                out
+            }
             Target::Setting(uri) => vec![Action::OpenSettings(uri), Action::Close],
             Target::Command(cmd) => self.run_command(cmd),
             Target::File { path, .. } => vec![Action::OpenPath { path, reveal }, Action::Close],

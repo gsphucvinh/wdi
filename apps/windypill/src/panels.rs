@@ -856,6 +856,7 @@ impl Panels {
                 | Action::LoadNotifications
                 | Action::DismissNotification(_)
                 | Action::OpenCustomize
+                | Action::SaveUsage(_)
                 | Action::SaveFooter(_)) => self.actions.push(a),
             }
         }

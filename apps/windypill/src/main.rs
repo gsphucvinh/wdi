@@ -749,6 +749,11 @@ impl App {
                         log_line(&format!("footer_save_failed {e}"));
                     }
                 }
+                Action::SaveUsage(text) => {
+                    if let Err(e) = windypill_platform::usage_file::save(&text) {
+                        log_line(&format!("usage_save_failed {e}"));
+                    }
+                }
                 Action::SaveModules(layout) => {
                     if let Err(e) = save_modules(&layout) {
                         log_line(&format!("modules_save_failed {e}"));
@@ -950,7 +955,9 @@ impl App {
         self.panels.toggle_with(
             PanelKind::Dashboard,
             move || {
-                let m = DashboardModel::new(snapshot, layout, apps, footer, focus_search, hotkey_failed);
+                let usage = windypill_core::usage::Usage::parse(&windypill_platform::usage_file::load());
+                let m = DashboardModel::new(snapshot, layout, apps, footer, focus_search, hotkey_failed)
+                    .with_usage(usage);
                 Box::new(if tray { m.start_on_tray() } else { m })
             },
             &mut self.island,
