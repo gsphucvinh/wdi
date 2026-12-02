@@ -1,12 +1,12 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-03 10:45
+Updated: 2026-12-03 11:30
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-1a đã merge `main`. 1b ở `feat/dashboard-modules` (chưa merge, Bill đã thử tay badge OK). 1c ở `feat/1c-modules` (cắt từ 1b, HEAD a45c170 + doc): xếp hạng tìm theo lượt mở, ô Nhạc (SMTC), ô Hẹn giờ, toast hết giờ, ô Micro, ô Giữ máy thức; test xanh, build `target-1c/release/windypill.exe`, chưa ai thử tay (xem `docs/spike/manual-test-1c.md`).
+1a đã merge `main`. 1b ở `feat/dashboard-modules` (chưa merge, Bill đã thử tay badge OK). 1c ở `feat/1c-modules` (cắt từ 1b, HEAD e0ead34): xếp hạng tìm theo lượt mở, ô Nhạc (SMTC), ô Hẹn giờ, toast hết giờ, ô Micro, ô Giữ máy thức; test xanh, build `target-1c/release/windypill.exe`, Bill đang thử tay (bản `target-1c` đã mở, 16 điểm trong `docs/spike/manual-test-1c.md`), chưa có kết quả.
 
 ## Decisions
 **Sản phẩm**
@@ -37,7 +37,7 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 **Module 1c (Claude tự quyết lúc Bill ngủ, chờ Bill duyệt khi thử tay)**
 - Micro là ô lõi thứ 8 (Claude tự quyết): chạm = tắt/bật tiếng micro mặc định (kênh Communications), dashboard giữ nguyên; lệnh tìm "Tắt/Bật micro"; không có micro thì không có ô; chưa có theo dõi trực tiếp (đọc lúc mở dashboard)
 - Giữ máy thức (Awake) là ô lõi thứ 9 (Claude tự quyết, chưa ở stage 1 của plan nhưng cùng mẫu): chạm = bật/tắt `SetThreadExecutionState` (hệ thống + màn hình, chỉ luồng UI), trạng thái trong RAM (`awake.rs`), mặc định tắt mỗi lần chạy; lệnh tìm
-- Nhạc và Hẹn giờ là hai ô lõi cuối trang 2 (8 ô với Micro, 2 hàng); không panel riêng, không đụng pill. Chạm ô Nhạc = phát/dừng, dashboard giữ nguyên; Bài sau/Bài trước/Dừng/Phát nằm ở lệnh tìm ("Nhạc: Bài sau"). Chạm ô Hẹn giờ = 25 phút hoặc huỷ; lệnh tìm: 5/10/25/60 phút, Huỷ
+- Nhạc và Hẹn giờ là hai ô lõi cuối trang 2 (9 ô với Micro và Giữ máy thức, 2 hàng); không panel riêng, không đụng pill. Chạm ô Nhạc = phát/dừng, dashboard giữ nguyên; Bài sau/Bài trước/Dừng/Phát nằm ở lệnh tìm ("Nhạc: Bài sau"). Chạm ô Hẹn giờ = 25 phút hoặc huỷ; lệnh tìm: 5/10/25/60 phút, Huỷ
 - Hẹn giờ: một `SetTimer` `USER_TIMER` (107), hết giờ = 3 tiếng bíp + toast Windows (Bill chọn; `crates/platform/src/toast.rs`, AUMID `WindyPill.App`, chưa thử tay); ô hiện giờ xong (không đếm ngược trực tiếp)
 - Xếp hạng tìm theo lượt mở (Bill đồng ý lưu cục bộ): `%LOCALAPPDATA%\WindyPill\usage.txt`, chỉ phá hoà trong cùng hạng khớp, nhóm Windows theo tên app, nhóm App theo parsing name; tối đa 400 khoá
 
@@ -49,7 +49,7 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn thử tay 7–15 của Task 11, Shift+`, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn; giai đoạn 1a · Bảng hệ thống
 3. [~] Giai đoạn 1b · Dashboard + chuyển app + tìm đa năng + badge — còn thử tay phần còn lại của `manual-test-final.md`, đo RAM, merge
-4. [~] Giai đoạn 1c · Nhạc, Hẹn giờ đã build (chờ thử tay); còn lịch, ghi chú nhanh… (Overall Plan, "Danh mục module" + "Lộ trình")
+4. [~] Giai đoạn 1c · Nhạc, Hẹn giờ + toast, Micro, Giữ máy thức đã build (chờ thử tay); còn module kế (lịch, ghi chú nhanh…) (Overall Plan, "Danh mục module" + "Lộ trình")
 4b. [ ] Module kéo-thả (hoãn, làm sau khi có vài module 1c) — brainstorm đã mở, xem Open
 5. [ ] Giai đoạn 2 · Thay taskbar
 6. [ ] Giai đoạn 3 · Tiện ích Windows; 4 · Online; 5 · Dashboard và công cụ dev; 6 · Nâng cao và phát hành
@@ -57,9 +57,10 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 ## Next session
 1. Bill thử tay 1b (`manual-test-final.md`) rồi 1c (`docs/spike/manual-test-1c.md`, 16 điểm); sửa lỗi Bill báo, build lại `--target-dir target-1c`
 2. Đo `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (0 timer lúc nghỉ, kể cả sau khi đặt/huỷ Hẹn giờ); ghi `docs/spike/dashboard-modules-results.md`; merge 1b rồi 1c vào `main`
-3. Thử toast hết giờ (đặt 5 phút, xem Action Center; nếu không hiện: kiểm tra spike.log dòng `toast_failed`); rồi module kế (Bill chưa thử tay nên build tiếp, thử gộp sau)
+3. Nếu toast hết giờ không hiện: xem `spike.log` dòng `toast_failed`, đổi cách đăng ký AUMID (`toast.rs`); chưa build module mới cho tới khi Bill báo kết quả thử tay
 
 ## Open
+- Giữ máy thức hiện chỉ bật/tắt: có muốn hẹn tự tắt (30 phút/1 giờ…) không? Không chặn gì.
 - Pill hiện live activity (đồng hồ đếm ngược / tên bài trên pill) có muốn không? Chặn phần UI pill của 1c.
 - Module kéo-thả (hoãn): Bill chưa trả lời vì sao cần kéo-thả và đang vướng gì với menu chuột phải; chưa dán lại ảnh mẫu. Tìm hiểu: chỉ đổi thứ tự (rẻ) hay ô nhiều cỡ 2×1/2×2 (đổi cách lưu và vẽ); kéo chuột phải đi cùng con lăn lật trang. Chặn 4b.
 - Bill quyết: > 6 cửa sổ thì 3 thumbnail + danh sách hay 6 thumbnail + danh sách; bấm hàng 1 của bảng đang mở có chuyển sang dashboard không; có cần UI `Không tìm thấy` khi mở app lỗi.
