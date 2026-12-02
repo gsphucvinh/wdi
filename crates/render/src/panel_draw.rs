@@ -242,7 +242,11 @@ impl Painter<'_> {
             push_layer(self.dc, ri(clip), p.alpha.min(1.0));
             if p.page_alpha > 0.003 && page_clip.height() > 0 {
                 push_layer(self.dc, ri(page_clip), p.page_alpha.min(1.0));
-                let t = matrix(1.0, 1.0, origin.0 as f32, origin.1 as f32 - p.scroll as f32 + p.page_dy) * *base;
+                // Thanh tìm ghim đỉnh: hàng cuộn bị cắt phía dưới nó.
+                let hb = p.layout.header_bottom().unwrap_or(0);
+                let rows_clip = Rect { top: (origin.1 + hb).min(page_clip.bottom).max(page_clip.top), ..page_clip };
+                push_layer(self.dc, ri(rows_clip), 1.0);
+                let t =matrix(1.0, 1.0, origin.0 as f32, origin.1 as f32 - p.scroll as f32 + p.page_dy) * *base;
                 self.rt().SetTransform(&t);
                 let visible = p.scroll..p.scroll + page_clip.height();
                 for (row, r) in p.rows.iter().zip(&p.layout.rows) {
@@ -255,10 +259,13 @@ impl Painter<'_> {
                     }
                     self.row(row, *r, p, &t);
                 }
-                let fixed = matrix(1.0, 1.0, origin.0 as f32, origin.1 as f32 - p.scroll as f32) * *base;
+                self.rt().SetTransform(base);
+                self.dc.PopLayer();
+                // Thanh tìm: đứng yên ở đỉnh, không theo cuộn lẫn lật trang.
+                let fixed = matrix(1.0, 1.0, origin.0 as f32, origin.1 as f32) * *base;
                 self.rt().SetTransform(&fixed);
                 for (row, r) in p.rows.iter().zip(&p.layout.rows) {
-                    if matches!(row, Row::Search { .. }) && r.bottom > visible.start && r.top < visible.end {
+                    if matches!(row, Row::Search { .. }) {
                         self.row(row, *r, p, &fixed);
                     }
                 }

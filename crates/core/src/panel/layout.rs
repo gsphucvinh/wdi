@@ -90,6 +90,8 @@ pub struct PanelLayout {
     tray: Option<Rect>,
     /// Đỉnh (toạ độ nội dung) và tổng cao của các hàng `Footer`: footer ghim ở đáy khung nhìn, không cuộn.
     footer: Option<(i32, i32)>,
+    /// Đáy (toạ độ nội dung) của hàng `Search` đầu tiên: ghim ở đỉnh khung nhìn, không cuộn; hàng khác cuộn bên dưới.
+    header: Option<i32>,
 }
 
 /// Số ô app (2 hàng) vừa bề rộng `width_dip` (vùng trang, đã trừ cột chấm): ô 62 DIP, khe 8.
@@ -348,6 +350,10 @@ fn layout_inner(
         rects.push(r);
         top = r.bottom;
     }
+    let header = match (rows.first(), rects.first()) {
+        (Some(Row::Search { .. }), Some(r)) => Some(r.bottom),
+        _ => None,
+    };
     PanelLayout {
         rows: rects,
         hots,
@@ -357,6 +363,7 @@ fn layout_inner(
         page: page.unwrap_or(Rect { left: 0, top: 0, right: width_px, bottom: 0 }),
         tray,
         footer,
+        header,
     }
 }
 
@@ -414,9 +421,14 @@ impl PanelLayout {
         if y < 0 || y >= self.viewport_height {
             return None;
         }
+        // Thanh tìm ghim đỉnh: vùng đỉnh chỉ trúng nó (không cộng cuộn); phần dưới chỉ trúng hàng cuộn.
+        let hb = self.header.unwrap_or(0);
+        if self.header.is_some() && y < hb {
+            return self.hots.iter().find(|h| h.rect.bottom <= hb && h.rect.contains(x, y)).map(|h| h.id);
+        }
         let Some((footer_top, _)) = self.footer else {
             let y = y + scroll;
-            return self.hots.iter().find(|h| h.rect.contains(x, y)).map(|h| h.id);
+            return self.hots.iter().find(|h| h.rect.top >= hb && h.rect.contains(x, y)).map(|h| h.id);
         };
         // Footer ghim: vùng đáy khung nhìn chỉ trúng footer, phần trên chỉ trúng hàng trang (cuộn).
         if y >= self.page_viewport_height() {
@@ -424,7 +436,12 @@ impl PanelLayout {
             return self.hots.iter().find(|h| h.rect.top >= footer_top && h.rect.contains(x, y)).map(|h| h.id);
         }
         let y = y + scroll;
-        self.hots.iter().find(|h| h.rect.bottom <= footer_top && h.rect.contains(x, y)).map(|h| h.id)
+        self.hots.iter().find(|h| h.rect.top >= hb && h.rect.bottom <= footer_top && h.rect.contains(x, y)).map(|h| h.id)
+    }
+
+    /// Đáy (toạ độ nội dung) của thanh tìm ghim đỉnh; `None` khi hàng đầu không phải `Search`.
+    pub fn header_bottom(&self) -> Option<i32> {
+        self.header
     }
 
     /// Kẹp cuộn vào 0..=(nội dung − khung nhìn); gọi lại sau mỗi lần nội dung đổi.

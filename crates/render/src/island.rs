@@ -1594,7 +1594,8 @@ impl Inner {
                 if y - content.top >= p.layout.page_viewport_height() {
                     return false;
                 }
-                let yy = y - content.top + p.scroll;
+                let pinned = p.layout.header_bottom().is_some_and(|hb| y - content.top < hb);
+                let yy = y - content.top + if pinned { 0 } else { p.scroll };
                 let row = p.rows.iter().zip(&p.layout.rows).find(|(_, r)| yy >= r.top && yy < r.bottom).map(|(row, _)| row);
                 if matches!(row, Some(Row::Item { .. })) {
                     return false;
@@ -1602,10 +1603,7 @@ impl Inner {
                 if p.layout.content_height <= p.layout.viewport_height {
                     return true;
                 }
-                // Thanh tìm ghim đứng yên: toạ độ của nó không cộng cuộn.
-                let on_fixed = matches!(row, Some(Row::Search { .. }))
-                    || (y - content.top < p.layout.rows.first().map_or(0, |r| r.bottom)
-                        && matches!(p.rows.first(), Some(Row::Search { .. })));
+                let on_fixed = matches!(row, Some(Row::Search { .. }));
                 let on_title = matches!(row, Some(Row::Header { .. } | Row::HeaderAction { .. }));
                 (on_fixed || on_title) && !p.rows.iter().any(|r| matches!(r, Row::Result { .. }))
             }) {
