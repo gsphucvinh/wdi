@@ -1,4 +1,4 @@
-//! Dashboard (1b) phía app: dữ liệu ban đầu và việc nền của dashboard (đọc trạng thái, chạy lệnh nhanh) cùng sổ icon
+﻿//! Dashboard (1b) phía app: dữ liệu ban đầu và việc nền của dashboard (đọc trạng thái, chạy lệnh nhanh) cùng sổ icon
 //! app (icon nạp cho `Island::set_app_icons`). Logic model nằm ở `windypill_core::panel::dashboard`.
 
 use std::collections::{HashMap, HashSet};
@@ -299,7 +299,7 @@ mod tests {
     fn wanted_icons_collects_strip_and_results() {
         use windypill_core::panel::widgets::AppCell;
         use windypill_core::panel::WidgetId;
-        let cell = |i, icon| AppCell { id: WidgetId(i), icon, name: String::new(), count: 1, active: false, flashing: false };
+        let cell = |i, icon| AppCell { id: WidgetId(i), icon, name: String::new(), count: 1, active: false, flashing: false, badge: 0 };
         let rows = vec![
             Row::AppStrip { apps: vec![cell(1, 9), cell(2, 3)], more: None },
             Row::Result { id: WidgetId(5), icon: Some(3), title: String::new(), secondary: String::new(), selected: false },

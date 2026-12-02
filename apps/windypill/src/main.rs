@@ -1131,6 +1131,11 @@ impl App {
         self.apply_panel_actions();
         let open = self.panels.open_kind() == Some(PanelKind::Dashboard);
         if open {
+            if !self.dash_active {
+                // Dashboard vừa mở: đọc thông báo một lần để hiện huy hiệu trên ô app (trang Thông báo đọc lại khi vào).
+                let hwnd = self.island.hwnd().0 as isize;
+                run_in_background(hwnd, self.panels.tag(dash::TAG_NOTIFS), windypill_platform::notifications::read);
+            }
             self.sync_icons();
         } else if self.dash_active {
             self.dashboard_closed();

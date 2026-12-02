@@ -195,6 +195,8 @@ pub(crate) struct Brushes {
     /// Trắng 8% (nền ô điều khiển nhanh).
     pub(crate) tile: ID2D1SolidColorBrush,
     pub(crate) orange: ID2D1SolidColorBrush,
+    /// Đỏ của huy hiệu thông báo (như taskbar).
+    pub(crate) red: ID2D1SolidColorBrush,
     /// Màu nhấn 38% (hàng kết quả đang chọn).
     pub(crate) accent_soft: ID2D1SolidColorBrush,
     pub(crate) tip: ID2D1SolidColorBrush,
@@ -432,6 +434,7 @@ impl Gfx {
                 sep: make(color(1.0, 1.0, 1.0, SEPARATOR_ALPHA))?,
                 tile: make(color(1.0, 1.0, 1.0, TILE_ALPHA))?,
                 orange: make(color(FLASH_ORANGE.0, FLASH_ORANGE.1, FLASH_ORANGE.2, 1.0))?,
+                red: make(color(232.0 / 255.0, 17.0 / 255.0, 35.0 / 255.0, 1.0))?,
                 accent_soft: make(color(ACCENT.0, ACCENT.1, ACCENT.2, SELECTED_ALPHA))?,
                 tip: make(color(0.0, 0.0, 0.0, TIP_ALPHA))?,
             });

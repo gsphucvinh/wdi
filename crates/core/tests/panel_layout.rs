@@ -1,4 +1,4 @@
-use windypill_core::geometry::{dip_to_px, Rect};
+﻿use windypill_core::geometry::{dip_to_px, Rect};
 use windypill_core::panel::layout::*;
 use windypill_core::panel::widgets::*;
 use windypill_core::panel::*;
@@ -340,7 +340,7 @@ fn slider_wheel_hit_at_every_scale() {
 const DW: i32 = 520;
 
 fn cell(id: u32) -> AppCell {
-    AppCell { id: WidgetId(id), icon: id as u64, name: format!("App {id}"), count: 1, active: false, flashing: false }
+    AppCell { id: WidgetId(id), icon: id as u64, name: format!("App {id}"), count: 1, active: false, flashing: false, badge: 0 }
 }
 
 fn strip(n: u32, more: Option<(WidgetId, usize)>) -> Row {

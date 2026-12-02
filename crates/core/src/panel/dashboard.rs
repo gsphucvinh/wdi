@@ -282,7 +282,21 @@ impl DashboardModel {
             count: a.windows.len(),
             active: a.active,
             flashing: a.flashing,
+            badge: self.badge_for(&a.app_key, &a.app_name),
         }
+    }
+
+    /// Số thông báo chưa xoá của app: cùng AUMID với `app_key`, hoặc cùng tên hiển thị (app Win32 không có AUMID
+    /// trùng khoá).
+    fn badge_for(&self, app_key: &str, app_name: &str) -> usize {
+        let NotifState::Ready(list) = &self.notifs else { return 0 };
+        let name = fold(app_name);
+        list.iter()
+            .filter(|n| {
+                (!n.aumid.is_empty() && n.aumid.eq_ignore_ascii_case(app_key))
+                    || (!name.is_empty() && fold(&n.app) == name)
+            })
+            .count()
     }
 
     fn tiles(&self) -> Vec<TileSpec> {

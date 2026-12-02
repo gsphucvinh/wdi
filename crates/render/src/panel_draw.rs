@@ -530,6 +530,16 @@ impl Painter<'_> {
             self.fill_round(area, h / 2.0, &b.accent);
             self.text(&label, &self.fonts.badge, area.left, area.top, area.right, area.bottom, &b.white);
         }
+        if a.badge > 0 {
+            // Huy hiệu thông báo đỏ góc dưới phải icon (như overlay taskbar).
+            let label = if a.badge > 9 { "9+".to_owned() } else { a.badge.to_string() };
+            let h = self.px(BADGE_DIP);
+            let w = (self.measure(&label, &self.fonts.badge).ceil() + self.px(8.0)).max(h);
+            let right = icon.right + self.px(6.0);
+            let area = rect(right - w, icon.bottom - h, right, icon.bottom);
+            self.fill_round(area, h / 2.0, &b.red);
+            self.text(&label, &self.fonts.badge, area.left, area.top, area.right, area.bottom, &b.white);
+        }
         let name_top = icon.bottom + self.px(5.0);
         self.text(&a.name, &self.fonts.tiny, c.left as f32 + self.px(1.0), name_top, c.right as f32 - self.px(1.0), c.bottom as f32, &b.white);
     }

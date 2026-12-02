@@ -31,6 +31,8 @@ pub struct AppCell {
     pub active: bool,
     /// App đang nháy cần chú ý (chấm cam).
     pub flashing: bool,
+    /// Số thông báo Windows chưa xoá của app (huy hiệu đỏ góc dưới phải icon, như taskbar); 0 = không hiện.
+    pub badge: usize,
 }
 
 /// Ô điều khiển nhanh (trang 2).
