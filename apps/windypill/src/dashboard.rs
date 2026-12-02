@@ -85,7 +85,8 @@ pub fn wanted_icons(rows: &[Row]) -> Vec<u64> {
     for r in rows {
         match r {
             Row::AppStrip { apps, .. } => keys.extend(apps.iter().map(|a| a.icon)),
-            Row::Result { icon: Some(k), .. } => keys.push(*k),
+            // Khoá giữ chỗ (tệp, thư mục) không có bitmap để nạp: bộ vẽ dùng SVG mặc định.
+            Row::Result { icon: Some(k), .. } if *k > windypill_core::panel::dashboard::ICON_PLACEHOLDER_MAX => keys.push(*k),
             _ => {}
         }
     }

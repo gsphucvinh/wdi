@@ -143,6 +143,21 @@ pub(crate) const DOT_PITCH_DIP: f32 = 18.0;
 const DOT_DIP: f32 = 5.0;
 const DOT_CURRENT_DIP: (f32, f32) = (5.0, 14.0);
 
+/// Icon mặc định khi chưa có / không nạp được icon thật: app, tệp, thư mục.
+pub(crate) const APP_DEFAULT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M9 9h.01M15 9h.01M9 15h.01M15 15h.01"/></svg>"##;
+pub(crate) const FILE_DEFAULT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5"/></svg>"##;
+pub(crate) const FOLDER_DEFAULT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>"##;
+
+/// Icon SVG mặc định của khoá `Row::Result::icon` khi chưa có bitmap: tệp, thư mục, còn lại (app) là ô ứng dụng.
+fn default_svg_for(key: u64) -> &'static str {
+    use windypill_core::panel::dashboard::{ICON_FILE, ICON_FOLDER};
+    match key {
+        ICON_FILE => FILE_DEFAULT_SVG,
+        ICON_FOLDER => FOLDER_DEFAULT_SVG,
+        _ => APP_DEFAULT_SVG,
+    }
+}
+
 /// Mọi icon SVG mà `rows` cần (để nạp trước BeginDraw).
 pub(crate) fn icon_sources(rows: &[Row]) -> Vec<&str> {
     let mut out = Vec::new();
@@ -153,6 +168,8 @@ pub(crate) fn icon_sources(rows: &[Row]) -> Vec<&str> {
             }
             Row::Input { .. } => out.push(EYE_SVG),
             Row::Search { .. } => out.push(SEARCH_SVG),
+            Row::AppStrip { .. } => out.push(APP_DEFAULT_SVG),
+            Row::Result { icon: Some(k), .. } => out.push(default_svg_for(*k)),
             Row::TileGrid { tiles, .. } => out.extend(tiles.iter().map(|t| t.icon.as_str()).filter(|s| !s.is_empty())),
             Row::Footer { left, right } => {
                 out.extend(left.iter().chain(right).map(|(_, svg, _)| svg.as_str()).filter(|s| !s.is_empty()))
@@ -293,7 +310,7 @@ impl Painter<'_> {
             Row::AppStrip { apps, more } => {
                 for a in apps {
                     if let Some(c) = p.layout.rect_of(a.id) {
-                        self.app_cell(a, c, p);
+                        self.app_cell(a, c, p, t);
                     }
                 }
                 if let Some((id, n)) = more {
@@ -315,7 +332,7 @@ impl Painter<'_> {
                 }
             }
             Row::Result { id, icon, title, secondary, selected } => {
-                self.result(*id, *icon, title, secondary, *selected, r, p)
+                self.result(*id, *icon, title, secondary, *selected, r, p, t)
             }
             Row::TrayGrid => self.tray_grid(r, p),
             Row::Footer { left, right } => self.footer(left, right, r, p, t),
@@ -455,7 +472,7 @@ impl Painter<'_> {
 
     /// Ô app: icon 44 DIP, tên 11 DIP; gạch xanh 12 × 3 dưới app active, chấm cam 6 DIP góc trên trái khi nháy,
     /// số đếm `#0A84FF` góc trên phải khi nhiều cửa sổ.
-    fn app_cell(&self, a: &AppCell, c: Rect, p: &PanelFrame) {
+    fn app_cell(&self, a: &AppCell, c: Rect, p: &PanelFrame, t: &Matrix3x2) {
         let b = self.brushes;
         if let Some(hl) = self.highlight(p, a.id) {
             self.fill_round(ri(c), self.px(TILE_RADIUS_DIP), hl);
@@ -466,10 +483,10 @@ impl Painter<'_> {
         let iy = c.top as f32 + self.px(1.0);
         let icon = rect(ix, iy, ix + size, iy + size);
         if !self.bitmap(a.icon, icon) {
-            // Chưa có icon: ô mờ với chữ cái đầu của tên.
+            // Chưa có icon: ô mờ với icon ứng dụng mặc định.
             self.fill_round(icon, self.px(TILE_RADIUS_DIP), &b.tile);
-            let initial: String = a.name.chars().next().map(|ch| ch.to_uppercase().collect()).unwrap_or_default();
-            self.text(&initial, &self.fonts.center, icon.left, icon.top, icon.right, icon.bottom, &b.white);
+            let glyph = self.px(APP_ICON_DIP * 0.5);
+            self.icon(APP_DEFAULT_SVG, (icon.left + icon.right) / 2.0, (icon.top + icon.bottom) / 2.0, glyph, t);
         }
         if a.active {
             let (w, h) = (self.px(ACTIVE_BAR_DIP.0), self.px(ACTIVE_BAR_DIP.1));
@@ -539,7 +556,8 @@ impl Painter<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn result(&self, id: WidgetId, icon: Option<u64>, title: &str, secondary: &str, selected: bool, r: Rect, p: &PanelFrame) {
+    #[allow(clippy::too_many_arguments)]
+    fn result(&self, id: WidgetId, icon: Option<u64>, title: &str, secondary: &str, selected: bool, r: Rect, p: &PanelFrame, t: &Matrix3x2) {
         let b = self.brushes;
         let right = (r.right - dip_to_px(PAGE_DOTS_DIP, self.scale)) as f32;
         let area = rect(r.left as f32, r.top as f32 + self.px(1.0), right, r.bottom as f32 - self.px(1.0));
@@ -553,7 +571,10 @@ impl Painter<'_> {
         if let Some(key) = icon {
             let (cx, s) = (r.left as f32 + self.px(ICON_CX_DIP), self.px(RESULT_ICON_DIP));
             let (x, y) = ((cx - s / 2.0).round(), (cy - s / 2.0).round());
-            self.bitmap(key, rect(x, y, x + s, y + s));
+            if !self.bitmap(key, rect(x, y, x + s, y + s)) {
+                // Chưa có / không nạp được icon thật: icon SVG mặc định theo loại.
+                self.icon(default_svg_for(key), cx, cy, s, t);
+            }
         }
         let text_left = r.left as f32 + self.px(TEXT_X_DIP);
         let mut text_right = right - self.px(PAD_DIP);
@@ -1001,8 +1022,12 @@ mod tests {
                 right: vec![(WidgetId(12), "<svg f2/>".into(), "Start")],
             },
         ];
-        // Theo thứ tự hàng; ô và nút footer không icon bị bỏ; Result / AppStrip / TrayGrid dùng bitmap, không SVG.
-        assert_eq!(icon_sources(&rows), vec![SEARCH_SVG, "<svg t1/>", "<svg t2/>", "<svg f1/>", "<svg f2/>"]);
+        // Theo thứ tự hàng; ô và nút footer không icon bị bỏ; TrayGrid dùng bitmap, không SVG; AppStrip và Result
+        // thêm icon mặc định (dùng khi chưa có bitmap).
+        assert_eq!(
+            icon_sources(&rows),
+            vec![SEARCH_SVG, APP_DEFAULT_SVG, "<svg t1/>", "<svg t2/>", APP_DEFAULT_SVG, "<svg f1/>", "<svg f2/>"]
+        );
     }
 
     #[test]

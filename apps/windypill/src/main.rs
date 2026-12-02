@@ -1234,9 +1234,11 @@ impl App {
             Ev::KeyboardFocus(on) => {
                 self.text_focus = on;
                 self.sync_chord();
-                // Ô nhập của island nhận phím: hook dịch phím vật lý thẳng vào ô (bộ gõ tiếng Việt không chen vào).
+                // Ô mật khẩu Wi-Fi (chỉ ASCII): hook dịch phím vật lý thẳng vào ô, bộ gõ tiếng Việt không chen vào.
+                // Ô tìm của dashboard (và bảng chỉ cần Esc) đi đường phím thường để Telex/VNI ra chữ có dấu.
+                let capture = on && self.panels.open_kind() == Some(PanelKind::Network);
                 if let Some(chord) = &self.chord {
-                    chord.set_text_capture(on.then(|| self.island.hwnd()));
+                    chord.set_text_capture(capture.then(|| self.island.hwnd()));
                 }
                 self.panels.on_keyboard_focus(on, &mut self.island);
             }

@@ -90,6 +90,13 @@ fn index_in(id: WidgetId, base: u32) -> Option<usize> {
     (id.0 >= base && id.0 - base < RANGE).then(|| (id.0 - base) as usize)
 }
 
+/// Khoá giữ chỗ của `Row::Result::icon`: không có bitmap, bộ vẽ dùng icon SVG mặc định theo loại (tệp, thư mục).
+/// Khoá icon app là FNV-1a 64 bit nên không đụng các số nhỏ này.
+pub const ICON_FILE: u64 = 1;
+pub const ICON_FOLDER: u64 = 2;
+/// Số lớn nhất của khoá giữ chỗ (khoá `<=` số này không nạp bitmap).
+pub const ICON_PLACEHOLDER_MAX: u64 = 2;
+
 /// Khoá icon (`AppCell::icon`, `Row::Result::icon`) của một app: FNV-1a 64 bit trên khoá app (`app_key`, hoặc
 /// parsing name `shell:AppsFolder` cho app đã cài).
 pub fn icon_key(key: &str) -> u64 {
@@ -350,6 +357,9 @@ impl DashboardModel {
                 .find(|a| a.windows.iter().any(|x| x.wid == *w))
                 .map(|a| icon_key(&a.app_key)),
             Target::App(launch) => Some(icon_key(launch)),
+            // Không có icon riêng của file/thư mục: icon SVG mặc định theo loại (khoá giữ chỗ, xem `ICON_FILE`).
+            Target::File { is_dir: true, .. } => Some(ICON_FOLDER),
+            Target::File { is_dir: false, .. } => Some(ICON_FILE),
             _ => None,
         }
     }
