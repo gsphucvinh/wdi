@@ -51,7 +51,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windypill_core::appearance::Appearance;
 use windypill_core::auto_hide::{Activity, AutoHide, Cmd, COLLAPSE_MS, REVEAL_MS};
 use windypill_core::geometry::{
-    badge_ext_for, badge_slot, badge_slot_row, row_has_badges, row_width_dip, set_badge_ext_dip, BADGE_GAP_DIP, BADGE_MAX_APPS, dashboard_content_max_px, dip_to_px, hit_test, hit_test_shown, idle_region, lerp_shape, panel_content_rect,
+    app_pitch, app_slot, apps_max_scroll, apps_region, clock_wide, expanded_w_dip, set_clock_wide, set_timer_ext_dip, APP_ICON_GAP_DIP,
+    badge_ext_for, badge_slot, set_badge_ext_dip, BADGE_GAP_DIP, BADGE_MAX_APPS, dashboard_content_max_px, dip_to_px, hit_test, hit_test_shown, idle_region, lerp_shape, panel_content_rect,
     pill_rect, set_row_height_dip, shape_expanded, shape_for_panel, shape_idle_for, shape_line,
     window_size_for_dashboard, Hit, PillState, Rect, Shape,
 };
@@ -265,10 +266,18 @@ struct Inner {
     flip: Option<Flip>,
     /// Con lăn cộng dồn chưa đủ một nấc (đổi trang).
     wheel_acc: i32,
+    /// Con lăn cộng dồn chưa đủ một nấc (cuộn cụm icon app).
+    wheel_apps: i32,
     /// Huy hiệu thông báo ở idle: (khoá icon app, số), tối đa `BADGE_MAX_APPS`.
     badges: Vec<(u64, usize)>,
     /// Icon huy hiệu đang rê chuột (chỉ số trong `badges`).
     badge_hover: Option<usize>,
+    /// Mọi app đang mở (khoá icon, số thông báo) ở cụm trái hàng 1 khi giãn / mở bảng, và độ cuộn ngang (px).
+    apps: Vec<(u64, usize)>,
+    apps_scroll: i32,
+    apps_hover: Option<usize>,
+    /// Đếm ngược Hẹn giờ đang chạy ("" = không có).
+    countdown: String,
     /// Widget bảng đã báo cho `on_hover` lần trước.
     hover_sent: Option<WidgetId>,
     /// Vùng nhận chuột đã đặt (toạ độ khung; tránh đặt lại cùng một vùng). Cửa sổ nhận chuột
@@ -754,6 +763,10 @@ impl Inner {
             active_sys,
             badges: &self.badges,
             badge_hover: self.badge_hover,
+            apps: &self.apps,
+            apps_scroll: self.apps_scroll,
+            apps_hover: self.apps_hover,
+            countdown: &self.countdown,
         };
         gfx.draw(&frame)
     }
@@ -1342,22 +1355,45 @@ impl Inner {
         let n = self.badges.len();
         let idle = self.idle_shape();
         let pad = dip_to_px(BADGE_GAP_DIP / 2.0, self.scale);
-        let row = match self.state {
-            PillState::Idle => None,
-            PillState::Expanded | PillState::Panel(_) if row_has_badges(self.shape.w) => Some(row_width_dip(self.shape.w)),
-            _ => return None,
-        };
-        let sc = self.sys.len();
+        // Hàng 1 giãn / bảng: huy hiệu thông báo nằm ngay trên icon app ở cụm trái (`app_index`).
+        if self.state != PillState::Idle {
+            return None;
+        }
         (0..n).find(|&i| {
-            let r = match row {
-                Some(w) => badge_slot_row(i, n, sc, self.scale, w),
-                None => badge_slot(i, n, idle, self.scale),
-            };
+            let r = badge_slot(i, n, idle, self.scale);
             x >= r.left - pad && x < r.right + pad && y >= r.top - pad && y < r.bottom + pad
         })
     }
 
+    /// Cụm icon app có hiện không (hàng 1 đã giãn: viên thuốc mở rộng / bảng) và vùng của nó.
+    fn apps_region_now(&self) -> Option<Rect> {
+        let shown = matches!(self.state, PillState::Expanded | PillState::Panel(_)) && self.shape.w + 0.5 >= expanded_w_dip();
+        if !shown || self.apps.is_empty() {
+            return None;
+        }
+        let r = apps_region(self.idle_shape(), self.shape, self.scale);
+        (r.width() > app_pitch(self.scale) / 2).then_some(r)
+    }
+
+    /// Icon app tại toạ độ khung `x, y` (chỉ phần nhìn thấy trong vùng cụm).
+    fn app_index(&self, x: i32, y: i32) -> Option<usize> {
+        let region = self.apps_region_now()?;
+        if !region.contains(x, y) {
+            return None;
+        }
+        (0..self.apps.len()).find(|&i| {
+            let s = app_slot(i, region, self.apps_scroll, self.scale);
+            let pad = dip_to_px(APP_ICON_GAP_DIP / 2.0, self.scale);
+            x >= s.left - pad && x < s.right + pad
+        })
+    }
+
     fn set_hover(&mut self, hit: Hit) {
+        let ah = self.cursor.and_then(|(x, y)| self.app_index(x, y)).filter(|_| hit != Hit::Transparent);
+        if ah != self.apps_hover {
+            self.apps_hover = ah;
+            self.redraw();
+        }
         // Rê icon huy hiệu: phóng nhẹ icon đó (vẽ lại khi đổi).
         let bh = self.cursor.and_then(|(x, y)| self.badge_index(x, y)).filter(|_| hit != Hit::Transparent);
         if bh != self.badge_hover {
@@ -1606,6 +1642,24 @@ impl Inner {
                 self.outbox.push_back(Out::Input(PanelInput::Wheel(slider, delta)));
                 return;
             }
+        }
+        // Cụm icon app ở trái hàng 1: con lăn cuộn ngang icon (không lật trang, kể cả khi đã hết icon để cuộn).
+        if let Some(region) = self.apps_region_now().filter(|r| r.contains(x, y)) {
+            self.wheel_apps = self.wheel_apps.signum().eq(&i32::from(delta).signum()).then_some(self.wheel_apps).unwrap_or(0);
+            self.wheel_apps += i32::from(delta);
+            let steps = self.wheel_apps / 120;
+            if steps != 0 {
+                self.wheel_apps -= steps * 120;
+                let max = apps_max_scroll(self.apps.len(), region, self.scale);
+                let s = (self.apps_scroll - steps * app_pitch(self.scale)).max(0).min(max);
+                if s != self.apps_scroll {
+                    self.apps_scroll = s;
+                    self.cursor = Some((x, y));
+                    self.refresh_hover();
+                    self.redraw();
+                }
+            }
+            return;
         }
         if matches!(self.state, PillState::Panel(_)) && !matches!(hit, Hit::System(_) | Hit::Transparent) {
             let content = panel_content_rect(self.shape, self.scale);
@@ -2004,8 +2058,13 @@ impl Island {
                     flip_pending: None,
                     flip: None,
                     wheel_acc: 0,
+                    wheel_apps: 0,
                     badges: Vec::new(),
                     badge_hover: None,
+                    apps: Vec::new(),
+                    apps_scroll: 0,
+                    apps_hover: None,
+                    countdown: String::new(),
                     hover_sent: None,
                     region: None,
                     visual_h: 0,
@@ -2137,6 +2196,52 @@ impl Island {
             set_badge_ext_dip(badge_ext_for(b.len()));
             st.badges = b;
             st.badge_hover = None;
+            if st.state == PillState::Idle {
+                st.transition(PillState::Idle, st.idle_shape());
+            } else {
+                st.redraw();
+            }
+        });
+    }
+
+    /// Mọi app đang mở ở cụm trái hàng 1 (khoá icon, số thông báo), thứ tự = thứ tự cụm; rỗng = ẩn cụm. Giữ độ cuộn
+    /// (đã kẹp) khi danh sách đổi.
+    pub fn set_apps(&mut self, apps: Vec<(u64, usize)>) {
+        self.run(|st| {
+            if apps == st.apps {
+                return;
+            }
+            st.apps = apps;
+            st.apps_hover = None;
+            let region = apps_region(st.idle_shape(), st.shape, st.scale);
+            st.apps_scroll = st.apps_scroll.max(0).min(apps_max_scroll(st.apps.len(), region, st.scale));
+            st.redraw();
+        });
+    }
+
+    /// Icon app (chỉ số trong danh sách của `set_apps`) tại toạ độ màn hình `sx, sy`; chỉ khi hàng 1 đã giãn.
+    pub fn app_at(&self, sx: i32, sy: i32) -> Option<usize> {
+        self.read(|st| {
+            let (x, y) = st.to_frame(sx, sy);
+            st.app_index(x, y)
+        })
+    }
+
+    /// Đếm ngược Hẹn giờ (`mm:ss`) cạnh đồng hồ ở mọi trạng thái trừ vạch; `None` = bỏ. Viên thuốc idle rộng ra / hẹp lại
+    /// khi có / hết đếm ngược; chỉ đổi chữ thì chỉ vẽ lại.
+    pub fn set_countdown(&mut self, text: Option<&str>) {
+        self.run(|st| {
+            let text = text.unwrap_or("");
+            if st.countdown == text {
+                return;
+            }
+            let was = !st.countdown.is_empty();
+            st.countdown = text.to_owned();
+            if was == !text.is_empty() {
+                st.redraw();
+                return;
+            }
+            set_timer_ext_dip(!text.is_empty());
             if st.state == PillState::Idle {
                 st.transition(PillState::Idle, st.idle_shape());
             } else {
@@ -2344,6 +2449,15 @@ impl Island {
             if inner.clock != clock || inner.date != date {
                 inner.clock = clock.to_owned();
                 inner.date = date.to_owned();
+                // Giờ kèm ngày dài hơn "20:37": nới vùng đồng hồ của viên thuốc idle.
+                let wide = clock.chars().count() > 6;
+                if wide != clock_wide() {
+                    set_clock_wide(wide);
+                    if inner.state == PillState::Idle {
+                        inner.transition(PillState::Idle, inner.idle_shape());
+                        return;
+                    }
+                }
                 inner.redraw();
             }
         });

@@ -1,4 +1,4 @@
-﻿use windypill_core::geometry::{dip_to_px, Rect};
+use windypill_core::geometry::{dip_to_px, Rect};
 use windypill_core::panel::layout::*;
 use windypill_core::panel::widgets::*;
 use windypill_core::panel::*;
@@ -512,4 +512,19 @@ fn tray_grid_height_follows_count() {
     assert_eq!(l.viewport_height, 20);
     // Trần thấp hơn cả footer: vùng trang 0, không âm.
     assert_eq!(l.page_viewport_height(), 0);
+}
+
+#[test]
+fn dashboard_notification_rows_leave_the_dots_column_alone() {
+    let btn = Button { id: WidgetId(7), label: "Xoá tất cả".into(), enabled: true };
+    let mut rows = vec![Row::HeaderAction { title: "Thông báo".into(), button: btn }];
+    rows.extend(items(2));
+    let l = layout_dashboard(&rows, DW, 1.0, 0, 1000);
+    let dots_x = DW - 5;
+    for (i, r) in l.rows.iter().enumerate() {
+        assert!(r.right <= DW - 14, "row {i} must stop before the dots column");
+        assert_eq!(l.hit(dots_x, (r.top + r.bottom) / 2, 0), None, "row {i}");
+    }
+    let b = l.rect_of(WidgetId(7)).unwrap();
+    assert_eq!(l.hit((b.left + b.right) / 2, (b.top + b.bottom) / 2, 0), Some(WidgetId(7)));
 }

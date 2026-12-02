@@ -39,7 +39,7 @@ use windypill_core::panel::WidgetId;
 use windypill_platform::search_sources::{icon_for, installed_apps, launch_app, open_path, open_url, search_files};
 use windypill_platform::windows_watch::{self, WindowWatch};
 use windypill_platform::{
-    load_footer, load_modules, open_start, register_dashboard_hotkey, run_power, save_footer, save_modules, switch_language,
+    load_footer, load_modules, load_prefs, save_prefs, open_start, register_dashboard_hotkey, run_power, save_footer, save_modules, switch_language,
     show_app_menu, show_power_menu, show_tile_menu, unregister_dashboard_hotkey, AppMenuCmd, DASHBOARD_HOTKEY_ID, WAKE_HOTKEY_ID,
 };
 use windypill_core::geometry::{tray_icon_px, Hit, Rect};
@@ -91,6 +91,8 @@ const TOAST_TIMER: usize = 106;
 const TOAST_MS: u32 = 1200;
 /// Timer một lần của module Hẹn giờ: tới hạn thì kêu bíp rồi xoá; huỷ thì KillTimer.
 const USER_TIMER: usize = 107;
+/// Timer 1 giây của đếm ngược Hẹn giờ: chỉ đặt khi hẹn giờ đang chạy, KillTimer khi xong / huỷ.
+const COUNTDOWN_TIMER: usize = 108;
 /// Hai lượt liệt kê lại cửa sổ cách nhau tối thiểu (cửa sổ không đọc được `win_info` không được kéo liệt kê mãi).
 const RESEED_MIN_MS: u128 = 2000;
 
@@ -141,6 +143,8 @@ enum Ev {
     FilesTick,
     /// Hẹn giờ của người dùng đã hết.
     TimerDone,
+    /// Một giây của đếm ngược Hẹn giờ.
+    CountdownTick,
     TestPanic,
 }
 
@@ -159,15 +163,23 @@ fn pop() -> Option<Ev> {
 }
 
 /// Giờ "20:37", ngày "Thứ 2, 30/11" và số ms tới phút kế tiếp.
-fn clock_text_and_ms_to_next_minute() -> (String, String, u32) {
+fn clock_text_and_ms_to_next_minute(with_date: bool) -> (String, String, u32) {
     let t = unsafe { GetLocalTime() };
     let ms_into_minute = t.wSecond as u32 * 1000 + t.wMilliseconds as u32;
     let weekday = match t.wDayOfWeek {
         0 => "Chủ nhật".to_owned(),
         d => format!("Thứ {}", d + 1),
     };
+    let short = match t.wDayOfWeek {
+        0 => "CN".to_owned(),
+        d => format!("T{}", d + 1),
+    };
     (
-        format!("{:02}:{:02}", t.wHour, t.wMinute),
+        if with_date {
+            format!("{short} {:02}/{:02} · {:02}:{:02}", t.wDay, t.wMonth, t.wHour, t.wMinute)
+        } else {
+            format!("{:02}:{:02}", t.wHour, t.wMinute)
+        },
         format!("{weekday}, {}/{}", t.wDay, t.wMonth),
         60_000 - ms_into_minute + 5,
     )
@@ -294,6 +306,12 @@ struct App {
     user_timer: Option<windypill_core::module::TimerInfo>,
     /// Cửa sổ app dùng gần nhất (đích của ô Ghim cửa sổ); island nhận focus không xoá nó.
     pin_target: Option<Wid>,
+    /// Hiện ngày cạnh giờ và thứ tự trang dashboard (đọc lúc khởi động; Tuỳ chỉnh nhanh ghi).
+    prefs: windypill_core::panel::dashboard::UiPrefs,
+    /// Mốc giờ xong của Hẹn giờ đang chạy (nguồn của đếm ngược).
+    user_deadline: Option<std::time::Instant>,
+    /// Khoá app của cụm icon ở trái hàng 1 (cùng thứ tự `Island::set_apps`).
+    cluster_keys: Vec<String>,
 }
 
 /// Tag của việc nền thuộc app (không gắn thế hệ bảng; bảng chỉ dùng 0x08xx–0x0Dxx).
@@ -374,7 +392,7 @@ impl App {
     }
 
     fn update_clock(&mut self) {
-        let (clock, date, next_ms) = clock_text_and_ms_to_next_minute();
+        let (clock, date, next_ms) = clock_text_and_ms_to_next_minute(self.prefs.clock_date);
         self.island.set_clock(&clock, &date);
         unsafe { SetTimer(Some(self.island.hwnd()), CLOCK_TIMER, next_ms, None) };
     }
@@ -759,7 +777,30 @@ impl App {
                     }
                 }
                 Action::Media(cmd) => {
-                    run_in_background(hwnd, TAG_DONE, move || ("media_cmd", windypill_platform::media::send(cmd)));
+                    use windypill_core::module::MediaCmd;
+                    if matches!(cmd, MediaCmd::Next | MediaCmd::Prev) {
+                        // Bài đổi sau một nhịp: đọc lại trạng thái để trang Nhạc hiện đúng bài mới.
+                        run_in_background(hwnd, self.panels.tag(dash::TAG_FILL), move || {
+                            let _ = windypill_platform::media::send(cmd);
+                            std::thread::sleep(std::time::Duration::from_millis(450));
+                            dashboard::read_fill()
+                        });
+                    } else {
+                        run_in_background(hwnd, TAG_DONE, move || ("media_cmd", windypill_platform::media::send(cmd)));
+                    }
+                }
+                Action::ReadFill => {
+                    run_in_background(hwnd, self.panels.tag(dash::TAG_FILL), dashboard::read_fill);
+                }
+                Action::SavePrefs(p) => {
+                    if let Err(e) = save_prefs(&p) {
+                        log_line(&format!("prefs_save_failed {e}"));
+                    }
+                    let clock_changed = p.clock_date != self.prefs.clock_date;
+                    self.prefs = p;
+                    if clock_changed {
+                        self.update_clock();
+                    }
                 }
                 Action::SetTimer(minutes) => self.set_user_timer(minutes),
                 Action::SetAwake(on) => {
@@ -934,9 +975,9 @@ impl App {
     fn open_customize(&mut self) {
         let from_dashboard = self.panels.open_kind() == Some(PanelKind::Dashboard);
         if self.panels.open_kind() != Some(PanelKind::Customize) {
-            let (saved, footer) = (self.look, self.footer);
+            let (saved, footer, prefs) = (self.look, self.footer, self.prefs.clone());
             let make = move || -> Box<dyn windypill_core::panel::PanelModel> {
-                Box::new(CustomizeModel::new(saved).with_footer(footer))
+                Box::new(CustomizeModel::new(saved).with_footer(footer).with_prefs(prefs))
             };
             if from_dashboard {
                 // Settings mở từ dashboard: có `← Dashboard`, Esc quay về.
@@ -982,6 +1023,7 @@ impl App {
         self.refresh_minimized();
         let (snapshot, layout, apps, footer) =
             (dashboard::initial_snapshot(self.bt_present, self.user_timer, self.pin_info()), self.modules.clone(), self.list.apps(), self.footer);
+        let page_order = self.prefs.page_order.clone();
         self.hover_pending = None;
         self.hover_sent = None;
         self.panels.toggle_with(
@@ -989,7 +1031,8 @@ impl App {
             move || {
                 let usage = windypill_core::usage::Usage::parse(&windypill_platform::usage_file::load());
                 let m = DashboardModel::new(snapshot, layout, apps, footer, focus_search, hotkey_failed)
-                    .with_usage(usage);
+                    .with_usage(usage)
+                    .with_page_order(&page_order);
                 Box::new(if tray { m.start_on_tray() } else { m })
             },
             &mut self.island,
@@ -1100,7 +1143,62 @@ impl App {
         }
         if !self.notifs.is_empty() || !self.badge_keys.is_empty() {
             self.recompute_badges();
+        } else {
+            self.refresh_apps_cluster();
         }
+    }
+
+    /// Cụm icon trái hàng 1: mọi app đang mở, mỗi app kèm số thông báo; nạp icon rồi báo island.
+    fn refresh_apps_cluster(&mut self) {
+        let apps = self.list.apps();
+        self.cluster_keys = apps.iter().map(|a| a.app_key.clone()).collect();
+        let items: Vec<(u64, usize)> = apps
+            .iter()
+            .map(|a| (dash::icon_key(&a.app_key), dash::badge_count(&self.notifs, &a.app_key, &a.app_name)))
+            .collect();
+        self.sync_icons();
+        self.island.set_apps(items);
+    }
+
+    /// Bấm icon app ở cụm trái: xoá thông báo của app rồi chuyển tới cửa sổ (như bấm nút taskbar).
+    fn activate_app(&mut self, key: &str) {
+        let app = self.list.apps().into_iter().find(|a| a.app_key == key);
+        let Some(app) = app else { return };
+        for id in dash::app_notif_ids(&self.notifs, &app.app_key, &app.app_name) {
+            windypill_platform::notifications::dismiss(id);
+            self.notifs.retain(|n| n.id != id);
+        }
+        self.recompute_badges();
+        if let Some(w) = app.windows.first().map(|w| w.wid) {
+            // Một cửa sổ đang foreground thì bấm lại = thu nhỏ (như `AppList::click`).
+            let cmd = if app.windows.len() == 1 && app.active { SwitchCmd::Minimize(w) } else { SwitchCmd::Activate(w) };
+            self.switch_window(cmd);
+        }
+    }
+
+    /// Đếm ngược Hẹn giờ mỗi giây: cập nhật pill, ô và model dashboard (nếu đang mở).
+    fn countdown_tick(&mut self) {
+        let Some(deadline) = self.user_deadline else { return };
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let secs = (left.as_millis() as u32).div_ceil(1000);
+        if let Some(t) = self.user_timer.as_mut() {
+            t.remaining_secs = Some(secs);
+        }
+        let text = windypill_core::module::countdown_text(secs);
+        self.island.set_countdown(Some(&text));
+        if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+            let tag = self.panels.tag(dash::TAG_TIMER);
+            self.panels.posted(tag, Box::new(Some(secs)), &mut self.island);
+        }
+    }
+
+    /// Hẹn giờ xong hoặc huỷ: không còn timer 1 giây, đếm ngược biến mất.
+    fn stop_countdown(&mut self) {
+        self.user_deadline = None;
+        unsafe {
+            let _ = KillTimer(Some(self.island.hwnd()), COUNTDOWN_TIMER);
+        }
+        self.island.set_countdown(None);
     }
 
     /// Đọc thông báo Windows ở luồng phụ cho huy hiệu (kết quả `TAG_BADGE`). `force` bỏ giới hạn 5 s giữa hai lần.
@@ -1123,6 +1221,7 @@ impl App {
         let badges: Vec<(u64, usize)> = found.iter().map(|(i, c)| (dash::icon_key(&apps[*i].app_key), *c)).collect();
         self.sync_icons();
         self.island.set_badges(badges);
+        self.refresh_apps_cluster();
     }
 
     /// Rê widget của bảng (thô): mục tiêu mới phải đứng yên 400 ms mới tới model; `None` (rời đi, khe giữa thẻ,
@@ -1188,6 +1287,7 @@ impl App {
         };
         // Icon huy hiệu trên pill cần có cả khi dashboard đóng.
         wanted.extend(self.badge_keys.iter().map(|k| dash::icon_key(k)));
+        wanted.extend(self.cluster_keys.iter().map(|k| dash::icon_key(k)));
         wanted.sort_unstable();
         wanted.dedup();
         let px = ((44.0 * self.scale).round() as i32).max(16);
@@ -1220,8 +1320,11 @@ impl App {
                 let t = unsafe { GetLocalTime() };
                 let total = (u32::from(t.wHour) * 60 + u32::from(t.wMinute) + m) % (24 * 60);
                 let ends_at = Some(((total / 60) as u8, (total % 60) as u8));
-                self.user_timer = Some(windypill_core::module::TimerInfo { minutes: m, ends_at });
+                self.user_timer = Some(windypill_core::module::TimerInfo { minutes: m, ends_at, remaining_secs: Some(m.saturating_mul(60)) });
                 unsafe { SetTimer(Some(hwnd), USER_TIMER, m.saturating_mul(60_000), None) };
+                self.user_deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(u64::from(m) * 60));
+                unsafe { SetTimer(Some(hwnd), COUNTDOWN_TIMER, 1000, None) };
+                self.countdown_tick();
                 log_line(&format!("user_timer_set minutes={m}"));
             }
             None => {
@@ -1229,6 +1332,7 @@ impl App {
                 unsafe {
                     let _ = KillTimer(Some(hwnd), USER_TIMER);
                 }
+                self.stop_countdown();
                 log_line("user_timer_cancelled");
             }
         }
@@ -1310,6 +1414,13 @@ impl App {
                 self.read_badges(false);
                 run_in_background(self.island.hwnd().0 as isize, TAG_NET_INTERNET, move || (seq, net::wifi_internet()));
             }
+            // Icon app ở cụm trái hàng 1 (viên thuốc giãn / bảng): chuyển tới app, không mở / đóng dashboard.
+            Ev::Hit(Hit::Pill | Hit::PanelHead, MouseButton::Left, x, y) if self.island.app_at(i32::from(x), i32::from(y)).is_some() => {
+                let i = self.island.app_at(i32::from(x), i32::from(y)).unwrap_or(0);
+                if let Some(key) = self.cluster_keys.get(i).cloned() {
+                    self.activate_app(&key);
+                }
+            }
             // Thân viên thuốc (lúc nghỉ / mở rộng) hoặc hàng 1 của bảng: mở dashboard, hoặc đóng nếu đang mở.
             // Icon huy hiệu trên pill: chuyển tới cửa sổ của app (như bấm nút taskbar).
             Ev::Hit(Hit::Pill | Hit::PanelHead, MouseButton::Left, x, y) if self.island.badge_at(i32::from(x), i32::from(y)).is_some() => {
@@ -1336,8 +1447,10 @@ impl App {
             Ev::ThumbsGone => self.thumbs_gone(),
             Ev::HoverTick => self.hover_tick(),
             Ev::FilesTick => self.files_tick(),
+            Ev::CountdownTick => self.countdown_tick(),
             Ev::TimerDone => {
                 self.user_timer = None;
+                self.stop_countdown();
                 log_line("user_timer_done");
                 windypill_platform::toast::show("Hẹn giờ", "Đã hết giờ");
                 // Ba tiếng bíp ở luồng riêng (không chặn vòng lặp chính).
@@ -1677,7 +1790,8 @@ fn main() -> Result<()> {
     let mut island = Island::create(monitor, scale)?;
     let look = load_appearance();
     island.set_appearance(&look);
-    let (clock, date, _) = clock_text_and_ms_to_next_minute();
+    let prefs = load_prefs();
+    let (clock, date, _) = clock_text_and_ms_to_next_minute(prefs.clock_date);
     island.set_clock(&clock, &date);
     island.show(true);
     log_line(&format!("startup_ms={}", ms_since_process_creation()));
@@ -1770,6 +1884,10 @@ fn run(
                     let _ = KillTimer(Some(hwnd), TOAST_TIMER);
                 }
                 push(Ev::ToastTick);
+                handled
+            }
+            WM_TIMER if wparam.0 == COUNTDOWN_TIMER => {
+                push(Ev::CountdownTick);
                 handled
             }
             WM_TIMER if wparam.0 == USER_TIMER => {
@@ -1895,7 +2013,7 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new(), toast_pending: false, user_timer: None, pin_target: None };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new(), toast_pending: false, user_timer: None, pin_target: None, prefs: load_prefs(), user_deadline: None, cluster_keys: Vec::new() };
     app.refresh_tray();
     app.refresh_system();
     // Icon Bluetooth hiện khi luồng phụ báo có adapter và đọc xong trạng thái (WinRT chặn, không làm chậm khởi động).

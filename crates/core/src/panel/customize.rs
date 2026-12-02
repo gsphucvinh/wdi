@@ -2,12 +2,13 @@
 //! (`PreviewAppearance`); "Áp dụng" lưu (`SaveAppearance`); "Hoàn tác" và đóng bảng khi chưa áp dụng trả về
 //! giao diện đã lưu. `auto_hide` không thuộc bảng này (menu chuột phải giữ nó; app ghi đè khi áp).
 
+use super::dashboard::{normalize_page_order, UiPrefs};
 use super::widgets::{Button, Row};
 use super::{Action, PanelInput, PanelKind, PanelModel, WidgetId};
 use crate::appearance::{
     Appearance, PillColor, LINE_THICKNESS_RANGE, LINE_WIDTH_RANGE, OPACITY_RANGE, PILL_HEIGHT_RANGE, PILL_WIDTH_RANGE,
 };
-use crate::glyphs::{height_svg, line_width_svg, opacity_svg, thickness_svg, width_svg};
+use crate::glyphs::{chevron_up_svg, height_svg, line_width_svg, opacity_svg, thickness_svg, width_svg};
 
 /// Mẫu màu thứ `i` (theo `PillColor::ALL`) là `WidgetId(COLOR_BASE + i)`.
 pub const COLOR_BASE: u32 = 10;
@@ -20,6 +21,11 @@ pub const REVERT: WidgetId = WidgetId(30);
 pub const APPLY: WidgetId = WidgetId(31);
 /// Công tắc `Hiện footer` của dashboard (lưu ngay, không qua "Áp dụng").
 pub const FOOTER_TOGGLE: WidgetId = WidgetId(32);
+/// Công tắc `Hiện ngày cạnh giờ` (lưu ngay).
+pub const CLOCK_DATE_TOGGLE: WidgetId = WidgetId(33);
+/// Nút `Lên` của trang thứ `i` trong danh sách thứ tự trang (không gồm App); bấm hàng không làm gì.
+pub const PAGE_UP_BASE: u32 = 40;
+pub const PAGE_ROW_BASE: u32 = 50;
 
 pub fn color_id(c: PillColor) -> WidgetId {
     WidgetId(COLOR_BASE + c.index())
@@ -91,12 +97,34 @@ pub struct CustomizeModel {
     wheel_rest: (WidgetId, f32),
     /// Footer của dashboard đang bật (mặc định bật).
     footer: bool,
+    prefs: UiPrefs,
 }
 
 impl CustomizeModel {
     pub fn new(saved: Appearance) -> Self {
         let saved = saved.clamped();
-        Self { saved, current: saved, wheel_rest: (WidgetId(0), 0.0), footer: true }
+        Self { saved, current: saved, wheel_rest: (WidgetId(0), 0.0), footer: true, prefs: UiPrefs::default() }
+    }
+
+    /// Đặt tuỳ chọn đã lưu (hiện ngày, thứ tự trang).
+    pub fn with_prefs(mut self, prefs: UiPrefs) -> Self {
+        self.prefs = UiPrefs { page_order: normalize_page_order(&prefs.page_order), ..prefs };
+        self
+    }
+
+    pub fn prefs(&self) -> &UiPrefs {
+        &self.prefs
+    }
+
+    /// Đưa trang thứ `i` (0 = trang đầu sau App) lên một bậc.
+    fn move_page_up(&mut self, i: usize) -> Vec<Action> {
+        // phần tử 0 của `page_order` là App
+        let at = i + 1;
+        if at < 2 || at >= self.prefs.page_order.len() {
+            return Vec::new();
+        }
+        self.prefs.page_order.swap(at, at - 1);
+        vec![Action::SavePrefs(self.prefs.clone())]
     }
 
     /// Đặt trạng thái footer đã lưu (mặc định bật).
@@ -160,7 +188,7 @@ impl PanelModel for CustomizeModel {
     /// (không cuộn).
     fn rows(&self) -> Vec<Row> {
         let a = &self.current;
-        vec![
+        let mut rows = vec![
             Row::Segmented {
                 options: PillColor::ALL.iter().map(|&c| (color_id(c), c.label().to_owned())).collect(),
                 selected: PillColor::ALL.iter().position(|&c| c == a.color),
@@ -175,11 +203,25 @@ impl PanelModel for CustomizeModel {
                 line: (a.line_thickness_px, a.line_width_dip),
             },
             Row::Header { title: "Hiện footer".to_owned(), toggle: Some((FOOTER_TOGGLE, self.footer)) },
-            Row::Actions(vec![
-                Button { id: REVERT, label: "Hoàn tác".to_owned(), enabled: self.dirty() },
-                Button { id: APPLY, label: "Áp dụng".to_owned(), enabled: self.dirty() },
-            ]),
-        ]
+            Row::Header { title: "Hiện ngày cạnh giờ".to_owned(), toggle: Some((CLOCK_DATE_TOGGLE, self.prefs.clock_date)) },
+            Row::Header { title: "Thứ tự trang (sau trang App)".to_owned(), toggle: None },
+        ];
+        for (i, kind) in self.prefs.page_order.iter().skip(1).enumerate() {
+            rows.push(Row::Item {
+                id: WidgetId(PAGE_ROW_BASE + i as u32),
+                icon: chevron_up_svg(),
+                title: kind.title().to_owned(),
+                subtitle: None,
+                trailing: Some(Button { id: WidgetId(PAGE_UP_BASE + i as u32), label: "Lên".to_owned(), enabled: i > 0 }),
+                selected: false,
+                enabled: true,
+            });
+        }
+        rows.push(Row::Actions(vec![
+            Button { id: REVERT, label: "Hoàn tác".to_owned(), enabled: self.dirty() },
+            Button { id: APPLY, label: "Áp dụng".to_owned(), enabled: self.dirty() },
+        ]));
+        rows
     }
 
     fn input(&mut self, i: PanelInput) -> Vec<Action> {
@@ -189,6 +231,13 @@ impl PanelModel for CustomizeModel {
                 vec![Action::SaveAppearance(self.current)]
             }
             PanelInput::Click(REVERT) if self.dirty() => self.preview(self.saved),
+            PanelInput::Click(CLOCK_DATE_TOGGLE) => {
+                self.prefs.clock_date = !self.prefs.clock_date;
+                vec![Action::SavePrefs(self.prefs.clone())]
+            }
+            PanelInput::Click(WidgetId(id)) if (PAGE_UP_BASE..PAGE_UP_BASE + 3).contains(&id) => {
+                self.move_page_up((id - PAGE_UP_BASE) as usize)
+            }
             PanelInput::Click(FOOTER_TOGGLE) => {
                 self.footer = !self.footer;
                 vec![Action::SaveFooter(self.footer)]

@@ -132,21 +132,23 @@ fn page_wheel_bounds() {
     let mut m = model();
     // Vòng tròn: lăn ngược từ trang đầu về trang cuối (Thông báo, xin đọc thông báo).
     assert_eq!(m.input(PanelInput::Page(-1)), vec![Action::LoadNotifications]);
-    assert_eq!(m.page(), 2);
+    assert_eq!(m.page(), 3);
     m.input(PanelInput::Page(1));
     assert_eq!(m.page(), 0);
     m.input(PanelInput::Page(1));
     assert_eq!(m.page(), 1);
     assert!(tiles(&m).0.len() == 10);
     // Trang 3 = Thông báo: vào trang thì xin đọc thông báo; lăn tiếp thì về trang đầu.
-    assert_eq!(m.input(PanelInput::Page(1)), vec![Action::LoadNotifications]);
+    assert_eq!(m.input(PanelInput::Page(1)), vec![Action::ReadFill]);
     assert_eq!(m.page(), 2);
+    assert_eq!(m.input(PanelInput::Page(1)), vec![Action::LoadNotifications]);
+    assert_eq!(m.page(), 3);
     m.input(PanelInput::Page(1));
     assert_eq!(m.page(), 0);
     m.input(PanelInput::Page(-1));
-    assert_eq!(m.page(), 2);
+    assert_eq!(m.page(), 3);
     // Chấm bấm nhảy: chênh lệch.
-    m.input(PanelInput::Page(-2));
+    m.input(PanelInput::Page(-3));
     assert_eq!(m.page(), 0);
     // Không lật khi đang ở màn kết quả.
     ty(&mut m, "a");
@@ -160,8 +162,7 @@ fn notif(id: u32, aumid: &str) -> Notif {
 
 fn notif_model() -> DashboardModel {
     let mut m = model();
-    m.input(PanelInput::Page(1));
-    m.input(PanelInput::Page(1));
+    m.input(PanelInput::Page(-1));
     post(&mut m, TAG_NOTIFS, Some(vec![notif(7, "Zalo!App"), notif(8, ""), notif(9, "X!App")]));
     m
 }
@@ -892,7 +893,7 @@ fn timer_tile_starts_default_then_cancels() {
     let mut m = model();
     m.input(PanelInput::Page(1));
     assert_eq!(m.input(PanelInput::Click(tile_id(6))), vec![Action::SetTimer(Some(25))]);
-    assert_eq!(tiles(&m).0[6].subtitle, "Đã đặt 25 phút");
+    assert_eq!(tiles(&m).0[6].subtitle, "Còn 25:00");
     assert_eq!(m.input(PanelInput::Click(tile_id(6))), vec![Action::SetTimer(None)]);
     assert_eq!(tiles(&m).0[6].subtitle, "Chạm để đặt 25 phút");
 }
@@ -903,4 +904,93 @@ fn timer_command_from_search_closes() {
     ty(&mut m, "hen gio 10");
     assert_eq!(selected_title(&m), "Hẹn giờ 10 phút");
     assert_eq!(m.input(PanelInput::Key(EditKey::Enter)), vec![Action::SetTimer(Some(10)), Action::Close]);
+}
+
+// ---- 1d: trang Nhạc, thứ tự trang, phím mũi tên, đếm ngược ----
+
+fn press(m: &mut DashboardModel, k: EditKey) -> Vec<Action> {
+    m.input(PanelInput::Key(k))
+}
+
+#[test]
+fn music_page_has_track_and_transport_buttons() {
+    let mut m = DashboardModel::new(media_snapshot(true), ModuleLayout::default_core(), three_apps(), true, true, false);
+    m.input(PanelInput::Page(2));
+    assert_eq!(m.page_kind(), PageKind::Music);
+    let rows = m.rows();
+    assert!(rows.iter().any(|r| matches!(r, Row::Item { id, .. } if *id == MUSIC_TRACK)));
+    let Some(Row::Actions(b)) = rows.iter().find(|r| matches!(r, Row::Actions(_))) else { panic!("no transport row") };
+    assert_eq!(b.iter().map(|x| x.id).collect::<Vec<_>>(), vec![MUSIC_PREV, MUSIC_PLAY, MUSIC_NEXT]);
+    assert_eq!(b[1].label, "Dừng", "đang phát → nút Dừng");
+    assert_eq!(m.input(PanelInput::Click(MUSIC_NEXT)), vec![Action::Media(MediaCmd::Next)]);
+    assert_eq!(m.input(PanelInput::Click(MUSIC_PREV)), vec![Action::Media(MediaCmd::Prev)]);
+    assert_eq!(m.input(PanelInput::Click(MUSIC_PLAY)), vec![Action::Media(MediaCmd::PlayPause)]);
+}
+
+#[test]
+fn music_page_without_player_says_so_and_ignores_buttons() {
+    let mut m = DashboardModel::new(SysSnapshot::default(), ModuleLayout::default_core(), vec![], true, true, false);
+    m.input(PanelInput::Page(2));
+    assert!(m.rows().iter().any(|r| matches!(r, Row::Status { text, .. } if text.contains("Không có nhạc"))));
+    assert!(m.input(PanelInput::Click(MUSIC_PLAY)).is_empty());
+}
+
+#[test]
+fn page_order_is_normalised_and_used() {
+    use windypill_core::panel::dashboard::{normalize_page_order, parse_page_order, serialize_page_order};
+    assert_eq!(normalize_page_order(&[PageKind::Notifs, PageKind::Apps, PageKind::Notifs]), vec![
+        PageKind::Apps,
+        PageKind::Notifs,
+        PageKind::Tiles,
+        PageKind::Music
+    ]);
+    assert_eq!(parse_page_order("music,x,tiles"), vec![PageKind::Apps, PageKind::Music, PageKind::Tiles, PageKind::Notifs]);
+    assert_eq!(parse_page_order(""), PageKind::DEFAULT_ORDER.to_vec());
+    assert_eq!(serialize_page_order(&parse_page_order("notifs,music")), "notifs,music,tiles");
+    let mut m = model().with_page_order(&parse_page_order("notifs,tiles,music"));
+    assert_eq!(m.input(PanelInput::Page(1)), vec![Action::LoadNotifications]);
+    assert_eq!(m.page_kind(), PageKind::Notifs);
+    assert_eq!(m.page_of(PageKind::Music), 3);
+}
+
+#[test]
+fn arrow_keys_flip_pages_when_search_is_empty() {
+    let mut m = model();
+    press(&mut m, EditKey::Right);
+    assert_eq!(m.page(), 1);
+    press(&mut m, EditKey::Down);
+    assert_eq!(m.page(), 2);
+    press(&mut m, EditKey::Up);
+    press(&mut m, EditKey::Left);
+    assert_eq!(m.page(), 0);
+    press(&mut m, EditKey::Left);
+    assert_eq!(m.page(), 3, "vòng tròn");
+    // Trang Thông báo: lên/xuống không lật (danh sách tự cuộn bằng con lăn).
+    press(&mut m, EditKey::Down);
+    assert_eq!(m.page(), 3);
+}
+
+#[test]
+fn arrow_keys_edit_the_search_when_it_has_text() {
+    let mut m = model();
+    ty(&mut m, "ab");
+    press(&mut m, EditKey::Left);
+    assert_eq!(m.page(), 0, "có chữ: ← di con trỏ, không lật trang");
+    ty(&mut m, "x");
+    assert_eq!(m.query(), "axb");
+}
+
+#[test]
+fn timer_countdown_reaches_the_tile() {
+    use windypill_core::module::countdown_text;
+    assert_eq!(countdown_text(59), "00:59");
+    assert_eq!(countdown_text(25 * 60), "25:00");
+    assert_eq!(countdown_text(3725), "1:02:05");
+    let mut m = model();
+    m.input(PanelInput::Page(1));
+    m.input(PanelInput::Click(tile_id(6)));
+    post(&mut m, TAG_TIMER, Some(90u32));
+    assert_eq!(tiles(&m).0[6].subtitle, "Còn 01:30");
+    post(&mut m, TAG_TIMER, None::<u32>);
+    assert_eq!(tiles(&m).0[6].subtitle, "Chạm để đặt 25 phút");
 }

@@ -389,3 +389,30 @@ fn row_badges_sit_between_clock_and_system_icons() {
     let div = badge_divider_x_row(3, 5, 1.0, w);
     assert!(div as f32 > clock_mid + 30.0 && div < a.left);
 }
+
+#[test]
+fn app_cluster_sits_left_of_clock_and_scrolls() {
+    use windypill_core::geometry::{
+        app_pitch, app_slot, apps_max_scroll, apps_region, clock_rect_for, countdown_rect, pill_rect, shape_expanded, shape_idle,
+        shape_panel, TIMER_EXT_DIP,
+    };
+    let (idle, exp) = (shape_idle(), shape_expanded());
+    let region = apps_region(idle, exp, 1.0);
+    let pill = pill_rect(exp, 1.0, true).0;
+    let clock = clock_rect_for(idle, exp, 1.0);
+    assert!(region.left >= pill.left as i32 && region.right <= ((clock.left + clock.right) / 2.0) as i32, "{region:?}");
+    assert!(region.width() > 0);
+    // Vừa thì không cuộn; nhiều icon thì cuộn tối đa = tổng − vùng.
+    assert_eq!(apps_max_scroll(2, region, 1.0), 0);
+    let n = 30;
+    let max = apps_max_scroll(n, region, 1.0);
+    assert!(max > 0);
+    let last = app_slot(n - 1, region, max, 1.0);
+    assert_eq!(last.right, region.left + region.width(), "cuộn hết: icon cuối sát mép phải vùng");
+    assert_eq!(app_slot(1, region, 0, 1.0).left - app_slot(0, region, 0, 1.0).left, app_pitch(1.0));
+    // Dashboard rộng hơn: vùng cụm rộng hơn.
+    assert!(apps_region(idle, shape_panel(100.0), 1.0).width() >= region.width());
+    // Đếm ngược nằm ngay phải chữ giờ, không đè lên cụm app.
+    let cd = countdown_rect(idle, exp, 1.0);
+    assert!(cd.left >= region.right as f32 && cd.right - cd.left <= TIMER_EXT_DIP);
+}

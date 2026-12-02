@@ -37,3 +37,22 @@ Muốn thử nhạc mà không mở app nhạc: đặt `WINDYPILL_FAKE_MEDIA=1` 
 18. Cửa sổ chạy quyền admin: bấm ghim không có tác dụng (spike.log dòng `pin_failed`; ô chưa báo "Không ghim được", sẽ làm nếu Bill muốn). Không có cửa sổ app nào (chỉ desktop): ô ghi "Không có cửa sổ".
 19. Chép chữ có định dạng (bôi đậm/link từ web hoặc Word), mở dashboard: ô "Chữ thuần" ghi "Chạm để bỏ định dạng"; bấm: ghi "Đã chuyển"; dán vào Word: chỉ còn chữ thường. Gõ `dan chu` -> "Dán chữ thuần" -> Enter cũng chạy và đóng dashboard.
 20. Chép một ảnh rồi mở dashboard: ô "Chữ thuần" ghi "Không có chữ", bấm không làm gì, ảnh vẫn dán được. Trang 2 giờ 11 ô (3 hàng), không tràn khung nhìn.
+
+## 1d — bản `target-1d\release\windypill.exe` (thử tay)
+
+Thoát bản đang chạy bằng event `Local\WindyPill.Quit` rồi chạy bản mới. Ghi chú từng điểm: ổn / lỗi + mô tả.
+
+1. **Icon app ở trái hàng 1:** rê pill cho giãn ra (và mở dashboard Alt+Space) → bên trái đồng hồ là icon mọi app đang mở, không còn chữ thứ/ngày.
+2. **Chấm đỏ:** app có thông báo có chấm đỏ kèm số (`9+` nếu hơn 9). Bấm icon app → chuyển tới cửa sổ; thông báo của app biến mất; bấm lại khi app đang đứng đầu một cửa sổ → thu nhỏ.
+3. **Cuộn ngang:** mở nhiều app (hơn 5–6) → lăn con lăn trên cụm icon thì icon cuộn ngang, không lật trang dashboard (kể cả khi đã cuộn hết); icon bị che một phần thì mờ.
+4. **Con lăn chỗ khác:** lăn ngoài cụm icon (thân dashboard) vẫn lật trang như cũ.
+5. **Đếm ngược trên pill nghỉ:** trang Tiện ích bấm ô Hẹn giờ (25 phút) → pill nghỉ rộng thêm, hiện biểu tượng + `24:59`… đếm mỗi giây; ô Hẹn giờ hiện `Còn mm:ss` và cũng đếm.
+6. **Huỷ / hết giờ:** bấm ô lần nữa (huỷ) hoặc đợi hết giờ (hoặc đặt 5 phút bằng lệnh tìm "hẹn giờ 5 phút") → đếm ngược biến mất, pill co lại; hết giờ thì có bíp + toast.
+7. **Giờ kèm ngày:** footer ⚙ Cài đặt → bật "Hiện ngày cạnh giờ" → pill hiện `T5 03/12 · 14:05`, không bị cắt chữ, cụm icon và đếm ngược không đè lên chữ; tắt lại về `14:05`. Khởi động lại app vẫn giữ.
+8. **Trang Nhạc:** mở nhạc (Spotify/YouTube…) → lật tới trang Nhạc (thứ tự mặc định Tìm → Tiện ích → Nhạc → Thông báo): thấy tên bài, nghệ sĩ, nút Trước / Dừng(Phát) / Sau; bấm Sau → sau chừng nửa giây tên bài đổi. Không có nhạc: "Không có nhạc đang phát".
+9. **Đổi thứ tự trang:** Cài đặt → cuộn xuống "Thứ tự trang" → bấm "Lên" ở Nhạc → mở lại dashboard: thứ tự Tìm → Nhạc → Tiện ích → Thông báo. Khởi động lại vẫn giữ.
+10. **Phím mũi tên:** Alt+Space (ô tìm trống): ← → lật trang; ↑ ↓ cũng lật trang ở Tiện ích/Nhạc (↓ = sau). Trang Thông báo: ↑ ↓ không làm gì (lăn chuột để cuộn).
+11. **Ô tìm có chữ:** gõ vài chữ → ← → di con trỏ trong ô, không lật trang; ↑ ↓ chọn kết quả như cũ.
+12. **Cài đặt cuộn được:** bảng Cài đặt giờ dài hơn khung → lăn chuột để cuộn tới Hoàn tác / Áp dụng; bấm Áp dụng vẫn lưu màu/cỡ như trước.
+13. **Icon Micro / Giữ máy thức (sửa SVG):** ô Micro và Giữ máy thức hiện icon.
+14. **Nút "Xoá tất cả" trang Thông báo:** rê / bấm cột chấm bên phải không chạm hàng thông báo hay nút Xoá tất cả.

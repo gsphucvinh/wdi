@@ -307,7 +307,7 @@ pub fn layout_panel_with(rows: &[Row], width_px: i32, scale: f32, tray_count: us
     layout_inner(rows, width_px, scale, tray_count, max_viewport_px, false)
 }
 
-/// Như `layout_panel_with` cho dashboard: hàng `Item` (danh sách thông báo) chừa cột chấm trang ở mép phải,
+/// Như `layout_panel_with` cho dashboard: hàng `Item` và `HeaderAction` (danh sách thông báo) chừa cột chấm trang ở mép phải,
 /// để con lăn trên cột chấm vẫn đổi trang.
 pub fn layout_dashboard(rows: &[Row], width_px: i32, scale: f32, tray_count: usize, max_viewport_px: i32) -> PanelLayout {
     layout_inner(rows, width_px, scale, tray_count, max_viewport_px, true)
@@ -329,7 +329,7 @@ fn layout_inner(
     let mut footer: Option<(i32, i32)> = None;
     let mut top = 0;
     for row in rows {
-        let right = if dots_gutter && matches!(row, Row::Item { .. }) { page_width(width_px, scale) } else { width_px };
+        let right = if dots_gutter && matches!(row, Row::Item { .. } | Row::HeaderAction { .. } | Row::Actions(_)) { page_width(width_px, scale) } else { width_px };
         let r = Rect { left: 0, top, right, bottom: top + row_px(row, width_px, scale, tray_count) };
         row_hots(row, r, scale, &mut hots);
         row_wheel(row, &mut wheel);

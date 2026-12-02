@@ -37,16 +37,97 @@ pub const TAG_FILES: u32 = 0x0F04;
 /// `TAG_NOTIFS`: `Option<Vec<Notif>>` (kết quả `Action::LoadNotifications`; `None` = Windows không cho đọc).
 pub const TAG_NOTIFS: u32 = 0x0F05;
 
-/// Số trang cố định: 0 App, 1 Điều khiển nhanh, 2 Thông báo.
-pub const PAGES: i8 = 3;
-/// Trang Thông báo.
-pub const NOTIF_PAGE: i8 = 2;
+/// Số trang: App, Điều khiển nhanh, Nhạc, Thông báo.
+pub const PAGES: i8 = 4;
+
+/// Loại trang của dashboard. Thứ tự hiện do người dùng chọn (`DashboardModel::with_page_order`); App luôn đứng đầu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageKind {
+    Apps,
+    Tiles,
+    Music,
+    Notifs,
+}
+
+impl PageKind {
+    /// Thứ tự mặc định.
+    pub const DEFAULT_ORDER: [PageKind; 4] = [PageKind::Apps, PageKind::Tiles, PageKind::Music, PageKind::Notifs];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            PageKind::Apps => "App",
+            PageKind::Tiles => "Tiện ích",
+            PageKind::Music => "Nhạc",
+            PageKind::Notifs => "Thông báo",
+        }
+    }
+
+    /// Khoá lưu (registry).
+    pub fn key(self) -> &'static str {
+        match self {
+            PageKind::Apps => "apps",
+            PageKind::Tiles => "tiles",
+            PageKind::Music => "music",
+            PageKind::Notifs => "notifs",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Option<PageKind> {
+        Self::DEFAULT_ORDER.into_iter().find(|k| k.key() == s.trim())
+    }
+}
+
+/// Thứ tự trang hợp lệ: App đứng đầu, mỗi trang đúng một lần; trang thiếu thêm cuối theo thứ tự mặc định, trang
+/// trùng / lạ bỏ.
+pub fn normalize_page_order(order: &[PageKind]) -> Vec<PageKind> {
+    let mut out = vec![PageKind::Apps];
+    for k in order.iter().copied().chain(PageKind::DEFAULT_ORDER) {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+/// Tuỳ chọn giao diện lưu riêng (ngoài `Appearance`): hiện ngày cạnh giờ và thứ tự trang dashboard.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UiPrefs {
+    /// Đồng hồ hiện cả ngày (`T5 03/12 · 14:05`) thay vì chỉ giờ.
+    pub clock_date: bool,
+    /// Thứ tự trang (đã chuẩn hoá: App đứng đầu).
+    pub page_order: Vec<PageKind>,
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self { clock_date: false, page_order: PageKind::DEFAULT_ORDER.to_vec() }
+    }
+}
+
+/// Chuỗi lưu `tiles,music,notifs` → thứ tự đầy đủ (kể cả khi chuỗi rỗng / hỏng).
+pub fn parse_page_order(s: &str) -> Vec<PageKind> {
+    let parsed: Vec<PageKind> = s.split(',').filter_map(PageKind::from_key).collect();
+    normalize_page_order(&parsed)
+}
+
+/// Ngược lại của `parse_page_order` (không gồm App).
+pub fn serialize_page_order(order: &[PageKind]) -> String {
+    normalize_page_order(order).iter().skip(1).map(|k| k.key()).collect::<Vec<_>>().join(",")
+}
 /// Hàng thông báo thứ `i` (bấm → mở app của thông báo và xoá thông báo đó khỏi Windows).
 pub const NOTIF_BASE: u32 = 0x7_0000;
 /// Nút `Xoá` cuối hàng thông báo thứ `i` (chỉ xoá).
 pub const NOTIF_DEL_BASE: u32 = 0x8_0000;
 /// Nút `Xoá tất cả` của trang Thông báo.
 pub const NOTIF_CLEAR: WidgetId = WidgetId(0x20);
+/// Nút Trước / Phát-Dừng / Sau của trang Nhạc.
+pub const MUSIC_PREV: WidgetId = WidgetId(0x21);
+pub const MUSIC_PLAY: WidgetId = WidgetId(0x22);
+pub const MUSIC_NEXT: WidgetId = WidgetId(0x23);
+/// Hàng tên bài của trang Nhạc (bấm: phát/dừng).
+pub const MUSIC_TRACK: WidgetId = WidgetId(0x24);
+/// `TAG_TIMER`: `Option<u32>` = số giây còn lại của hẹn giờ (`None` = không chạy), app gửi mỗi giây khi đang chạy.
+pub const TAG_TIMER: u32 = 0x0F06;
 /// Số thông báo hiện tối đa.
 pub const NOTIF_MAX: usize = 30;
 
@@ -218,6 +299,8 @@ pub struct DashboardModel {
     quick_notice: Option<Notice<()>>,
     hotkey_notice: Option<Notice<()>>,
     notifs: NotifState,
+    /// Thứ tự trang (phần tử 0 luôn là App).
+    order: Vec<PageKind>,
     /// Lượt mở app qua ô tìm: cùng hạng khớp thì app hay mở xếp trước.
     usage: Usage,
 }
@@ -255,8 +338,25 @@ impl DashboardModel {
             quick_notice: None,
             hotkey_notice: hotkey_failed.then(|| Notice::new((), "Alt+Space đang bị app khác dùng")),
             notifs: NotifState::Loading,
+            order: PageKind::DEFAULT_ORDER.to_vec(),
             usage: Usage::new(),
         }
+    }
+
+    /// Thứ tự trang người dùng chọn (đã lưu).
+    pub fn with_page_order(mut self, order: &[PageKind]) -> Self {
+        self.order = normalize_page_order(order);
+        self
+    }
+
+    /// Loại của trang hiện tại.
+    pub fn page_kind(&self) -> PageKind {
+        self.order.get(usize::try_from(self.page).unwrap_or(0)).copied().unwrap_or(PageKind::Apps)
+    }
+
+    /// Chỉ số trang của `kind`.
+    pub fn page_of(&self, kind: PageKind) -> i8 {
+        self.order.iter().position(|k| *k == kind).map_or(0, |i| i as i8)
     }
 
     /// Gắn bảng đếm lượt mở đã lưu (đọc ở lớp app).
@@ -645,7 +745,7 @@ impl DashboardModel {
 
     /// Đặt (`Some(phút)`) hoặc huỷ hẹn giờ; ô đổi ngay, giờ xong thật do lớp app báo lại khi mở lần sau.
     fn timer_cmd(&mut self, minutes: Option<u32>) -> Vec<Action> {
-        self.snapshot.timer = minutes.map(|m| TimerInfo { minutes: m, ends_at: None });
+        self.snapshot.timer = minutes.map(|m| TimerInfo { minutes: m, ends_at: None, remaining_secs: Some(m * 60) });
         vec![Action::SetTimer(minutes)]
     }
 
@@ -714,7 +814,7 @@ impl DashboardModel {
             return out;
         }
         let shown = match index_in(id, APP_BASE) {
-            Some(i) if self.screen == Screen::Page && self.page == 0 && i < self.shown_apps() => self.apps.get(i),
+            Some(i) if self.screen == Screen::Page && self.page_kind() == PageKind::Apps && i < self.shown_apps() => self.apps.get(i),
             _ => None,
         };
         match shown {
@@ -813,16 +913,19 @@ impl DashboardModel {
             return Vec::new();
         }
         // Vòng tròn: lăn quá trang cuối về trang đầu và ngược lại.
-        let next = (i16::from(self.page) + i16::from(delta)).rem_euclid(i16::from(PAGES)) as i8;
+        let next = (i16::from(self.page) + i16::from(delta)).rem_euclid(self.order.len() as i16) as i8;
         if next == self.page {
             return Vec::new();
         }
         let mut out = Vec::new();
         self.hide_thumbs(&mut out);
         self.page = next;
-        if next == NOTIF_PAGE {
+        match self.page_kind() {
             // Đọc lại mỗi lần vào trang (danh sách cũ vẫn hiện trong lúc chờ).
-            out.push(Action::LoadNotifications);
+            PageKind::Notifs => out.push(Action::LoadNotifications),
+            // Bài đang phát có thể đã đổi từ lúc mở dashboard.
+            PageKind::Music => out.push(Action::ReadFill),
+            _ => {}
         }
         out
     }
@@ -845,10 +948,10 @@ impl DashboardModel {
         let mut out = Vec::new();
         match id {
             SEARCH if self.search_visible() => self.focused = true,
-            MORE if self.screen == Screen::Page && self.page == 0 && self.apps.len() > self.shown_apps() => {
+            MORE if self.screen == Screen::Page && self.page_kind() == PageKind::Apps && self.apps.len() > self.shown_apps() => {
                 self.set_screen(Screen::MoreApps, &mut out);
             }
-            PLUS if self.screen == Screen::Page && self.page == 1 && !self.addable().is_empty() => {
+            PLUS if self.screen == Screen::Page && self.page_kind() == PageKind::Tiles && !self.addable().is_empty() => {
                 self.set_screen(Screen::AddTiles, &mut out);
             }
             PAGE_BACK if self.screen != Screen::Page => self.goto_page(&mut out),
@@ -859,7 +962,15 @@ impl DashboardModel {
             FOOT_POWER if self.footer => out.push(Action::PowerMenu),
             FOOT_START if self.footer => out.push(Action::OpenStart),
             FOOT_LANG if self.footer => out.push(Action::SwitchLanguage),
-            NOTIF_CLEAR if self.screen == Screen::Page && self.page == NOTIF_PAGE => {
+            MUSIC_PREV | MUSIC_PLAY | MUSIC_NEXT | MUSIC_TRACK if self.screen == Screen::Page && self.page_kind() == PageKind::Music => {
+                let cmd = match id {
+                    MUSIC_PREV => MediaCmd::Prev,
+                    MUSIC_NEXT => MediaCmd::Next,
+                    _ => MediaCmd::PlayPause,
+                };
+                out.extend(self.media_cmd(cmd));
+            }
+            NOTIF_CLEAR if self.screen == Screen::Page && self.page_kind() == PageKind::Notifs => {
                 if let NotifState::Ready(list) = &mut self.notifs {
                     out.extend(list.drain(..).map(|n| Action::DismissNotification(n.id)));
                 }
@@ -872,13 +983,13 @@ impl DashboardModel {
     fn click_indexed(&mut self, id: WidgetId) -> Vec<Action> {
         if let Some(i) = index_in(id, APP_BASE) {
             return match self.screen {
-                Screen::Page if self.page == 0 && i < self.shown_apps() => self.app_click(i),
+                Screen::Page if self.page_kind() == PageKind::Apps && i < self.shown_apps() => self.app_click(i),
                 Screen::MoreApps if i >= self.shown_apps() => self.app_click(i),
                 _ => Vec::new(),
             };
         }
         if let Some(i) = index_in(id, TILE_BASE) {
-            if self.screen == Screen::Page && self.page == 1 {
+            if self.screen == Screen::Page && self.page_kind() == PageKind::Tiles {
                 return match self.tiles().get(i) {
                     Some(spec) => self.open_module(spec.module),
                     None => Vec::new(),
@@ -903,7 +1014,7 @@ impl DashboardModel {
         let notif_index = index_in(id, NOTIF_BASE).map(|i| (i, true)).or_else(|| index_in(id, NOTIF_DEL_BASE).map(|i| (i, false)));
         if let Some((i, open)) = notif_index {
             // Bấm hàng: mở app của thông báo rồi xoá nó; bấm nút `Xoá`: chỉ xoá (khỏi Windows và khỏi danh sách).
-            if self.screen == Screen::Page && self.page == NOTIF_PAGE {
+            if self.screen == Screen::Page && self.page_kind() == PageKind::Notifs {
                 if let NotifState::Ready(list) = &mut self.notifs {
                     if i < list.len() {
                         let n = list.remove(i);
@@ -945,14 +1056,14 @@ impl DashboardModel {
             return vec![Action::OpenSettings("ms-settings:regionlanguage")];
         }
         if let Some(i) = index_in(id, TILE_BASE) {
-            if self.screen == Screen::Page && self.page == 1 {
+            if self.screen == Screen::Page && self.page_kind() == PageKind::Tiles {
                 return self.tile_menu(i);
             }
             return Vec::new();
         }
         if let Some(i) = index_in(id, APP_BASE) {
             let in_view = match self.screen {
-                Screen::Page => self.page == 0 && i < self.shown_apps(),
+                Screen::Page => self.page_kind() == PageKind::Apps && i < self.shown_apps(),
                 Screen::MoreApps => i >= self.shown_apps(),
                 _ => false,
             };
@@ -990,12 +1101,16 @@ impl DashboardModel {
                     None => Vec::new(),
                 }
             }
-            EditKey::Up | EditKey::Down => {
-                if self.screen == Screen::Results {
+            EditKey::Up | EditKey::Down => match self.screen {
+                Screen::Results => {
                     self.step_selection(k == EditKey::Down);
+                    Vec::new()
                 }
-                Vec::new()
-            }
+                // Trang không có hàng để chọn: lên = trang trước, xuống = trang sau. Danh sách thông báo không lật
+                // (hàng dài cuộn bằng con lăn).
+                Screen::Page if self.page_kind() != PageKind::Notifs => self.page_to(if k == EditKey::Down { 1 } else { -1 }),
+                _ => Vec::new(),
+            },
             EditKey::Tab => {
                 if self.screen == Screen::Results {
                     self.engine = match self.engine {
@@ -1004,6 +1119,10 @@ impl DashboardModel {
                     };
                 }
                 Vec::new()
+            }
+            // Ô tìm đang có chữ: di con trỏ. Ô trống: ←/→ lật trang.
+            EditKey::Left | EditKey::Right if self.screen == Screen::Page && self.field.display(true).is_empty() => {
+                self.page_to(if k == EditKey::Right { 1 } else { -1 })
             }
             EditKey::Left | EditKey::Right | EditKey::Home | EditKey::End | EditKey::Backspace | EditKey::Delete => {
                 self.edit(&PanelInput::Key(k))
@@ -1014,11 +1133,13 @@ impl DashboardModel {
     // ---- hàng ----
 
     fn page_rows(&self) -> Vec<Row> {
-        if self.page == 0 {
+        if self.page_kind() == PageKind::Apps {
             let shown = self.shown_apps();
             let more = (self.apps.len() > shown).then(|| (MORE, self.apps.len() - shown));
             vec![self.search_row(), Row::AppStrip { apps: (0..shown).map(|i| self.app_cell(i)).collect(), more }]
-        } else if self.page == NOTIF_PAGE {
+        } else if self.page_kind() == PageKind::Music {
+            self.music_rows()
+        } else if self.page_kind() == PageKind::Notifs {
             let mut rows = vec![self.search_row(), Row::Header { title: "Thông báo".to_owned(), toggle: None }];
             match &self.notifs {
                 NotifState::Loading => rows.push(Row::Status { text: "Đang đọc thông báo…".to_owned(), tone: Tone::Busy }),
@@ -1064,6 +1185,32 @@ impl DashboardModel {
             // Thanh tìm có ở mọi trang (không lật theo trang).
             vec![self.search_row(), Row::TileGrid { tiles, plus: (!self.addable().is_empty()).then_some(PLUS) }]
         }
+    }
+
+    /// Trang Nhạc: tên bài + nút Trước / Phát-Dừng / Sau (SMTC). Không có app nhạc: một dòng báo.
+    fn music_rows(&self) -> Vec<Row> {
+        let mut rows = vec![self.search_row(), Row::Header { title: "Nhạc".to_owned(), toggle: None }];
+        match &self.snapshot.media {
+            None => rows.push(Row::Status { text: "Không có nhạc đang phát.".to_owned(), tone: Tone::Normal }),
+            Some(m) => {
+                let icon = tile(MEDIA, &self.snapshot).map(|t| t.icon).unwrap_or_default();
+                rows.push(Row::Item {
+                    id: MUSIC_TRACK,
+                    icon,
+                    title: if m.title.is_empty() { "Không rõ tên bài".to_owned() } else { m.title.clone() },
+                    subtitle: (!m.artist.is_empty()).then(|| m.artist.clone()),
+                    trailing: None,
+                    selected: false,
+                    enabled: true,
+                });
+                rows.push(Row::Actions(vec![
+                    Button { id: MUSIC_PREV, label: "Trước".to_owned(), enabled: true },
+                    Button { id: MUSIC_PLAY, label: if m.playing { "Dừng" } else { "Phát" }.to_owned(), enabled: true },
+                    Button { id: MUSIC_NEXT, label: "Sau".to_owned(), enabled: true },
+                ]));
+            }
+        }
+        rows
     }
 
     fn result_rows(&self) -> Vec<Row> {
@@ -1174,7 +1321,7 @@ impl PanelModel for DashboardModel {
     }
 
     fn page_dots(&self) -> Option<(usize, usize)> {
-        Some((usize::try_from(self.page).unwrap_or(0), usize::try_from(PAGES).unwrap_or(0)))
+        Some((usize::try_from(self.page).unwrap_or(0), self.order.len()))
     }
 
     fn holds_open(&self) -> bool {
@@ -1237,6 +1384,18 @@ impl PanelModel for DashboardModel {
                         }
                         None => NotifState::Unavailable,
                     };
+                    Vec::new()
+                }
+                Err(_) => Vec::new(),
+            },
+            TAG_TIMER => match payload.downcast::<Option<u32>>() {
+                Ok(r) => {
+                    if let Some(t) = self.snapshot.timer.as_mut() {
+                        t.remaining_secs = *r;
+                    }
+                    if r.is_none() {
+                        self.snapshot.timer = None;
+                    }
                     Vec::new()
                 }
                 Err(_) => Vec::new(),

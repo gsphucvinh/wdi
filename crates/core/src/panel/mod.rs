@@ -234,6 +234,10 @@ pub enum Action {
     SetPin(bool),
     /// Ghi lại clipboard chỉ còn chữ.
     PlainClipboard,
+    /// Đọc lại phần trạng thái hệ thống ở luồng phụ (kết quả dashboard::TAG_FILL).
+    ReadFill,
+    /// Lưu tuỳ chọn hiện ngày và thứ tự trang (HKCU\Software\WindyPill).
+    SavePrefs(dashboard::UiPrefs),
 }
 
 /// `Some("<redacted>")` thay cho mật khẩu thật.
@@ -308,6 +312,8 @@ impl fmt::Debug for Action {
             Self::SetAwake(a) => f.debug_tuple("SetAwake").field(a).finish(),
             Self::SetPin(a) => f.debug_tuple("SetPin").field(a).finish(),
             Self::PlainClipboard => f.write_str("PlainClipboard"),
+            Self::ReadFill => f.write_str("ReadFill"),
+            Self::SavePrefs(p) => f.debug_tuple("SavePrefs").field(p).finish(),
         }
     }
 }

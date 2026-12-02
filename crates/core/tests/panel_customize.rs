@@ -159,8 +159,8 @@ fn layout_fits_panel_max() {
     use windypill_core::panel::layout::{layout_panel, PANEL_MAX_DIP};
     let rows = CustomizeModel::new(saved()).rows();
     let l = layout_panel(&rows, 360, 1.0);
-    assert!(l.content_height as f32 <= PANEL_MAX_DIP, "{} DIP", l.content_height);
-    assert_eq!(l.content_height, l.viewport_height, "no scrolling");
+    // 1d thêm hiện ngày + thứ tự trang: nội dung dài hơn khung thì cuộn bằng con lăn; khung không vượt trần.
+    assert!(l.viewport_height as f32 <= PANEL_MAX_DIP, "{} DIP", l.viewport_height);
 }
 
 // --- Con lăn trên hàng thanh trượt (Task 8 fix 2) ---
@@ -218,4 +218,19 @@ fn footer_toggle_saves() {
     assert!(!m.dirty());
     assert!(m.on_close().is_empty());
     assert_eq!(toggle(&CustomizeModel::new(saved()).with_footer(false)).map(|t| t.2), Some(false));
+}
+
+#[test]
+fn clock_date_toggle_and_page_order_save_prefs() {
+    use windypill_core::panel::customize::{CLOCK_DATE_TOGGLE, PAGE_UP_BASE};
+    use windypill_core::panel::dashboard::{PageKind, UiPrefs};
+    let mut m = CustomizeModel::new(saved());
+    let a = m.input(PanelInput::Click(CLOCK_DATE_TOGGLE));
+    let Some(Action::SavePrefs(p)) = a.first() else { panic!("{a:?}") };
+    assert!(p.clock_date);
+    // Mặc định Tiện ích, Nhạc, Thông báo: nút Lên của hàng đầu không làm gì, hàng 2 (Nhạc) lên trước Tiện ích.
+    assert!(m.input(PanelInput::Click(WidgetId(PAGE_UP_BASE))).is_empty());
+    let a = m.input(PanelInput::Click(WidgetId(PAGE_UP_BASE + 1)));
+    let Some(Action::SavePrefs(UiPrefs { page_order, .. })) = a.first() else { panic!("{a:?}") };
+    assert_eq!(page_order, &vec![PageKind::Apps, PageKind::Music, PageKind::Tiles, PageKind::Notifs]);
 }

@@ -11,6 +11,7 @@ use windows::Win32::System::Registry::{
 };
 use windypill_core::appearance::Appearance;
 use windypill_core::module::{ModuleLayout, CORE};
+use windypill_core::panel::dashboard::{parse_page_order, serialize_page_order, PageKind, UiPrefs};
 use windypill_core::log;
 
 use crate::state_store::{read_dword, write_dwords};
@@ -202,6 +203,37 @@ pub fn save_footer_to(subkey: &str, on: bool) -> Result<(), String> {
     let result = write_values_at(subkey, &[(FOOTER, RegValue::Dword(on as u32))]);
     if let Err(e) = &result {
         log::line(&format!("save_footer_failed {e}"));
+    }
+    result
+}
+
+const CLOCK_DATE: &str = "ClockDate";
+const PAGE_ORDER: &str = "PageOrder";
+
+/// Tuỳ chọn hiện ngày cạnh giờ và thứ tự trang. Thiếu giá trị → mặc định. Không ghi gì.
+pub fn load_prefs() -> UiPrefs {
+    load_prefs_from(ROOT_KEY)
+}
+
+/// Như `load_prefs`, đọc ở khoá con `subkey` dưới HKCU.
+pub fn load_prefs_from(subkey: &str) -> UiPrefs {
+    let order = read_string_at(subkey, PAGE_ORDER).map(|s| parse_page_order(&s)).unwrap_or_else(|| PageKind::DEFAULT_ORDER.to_vec());
+    UiPrefs { clock_date: read_dword_at(subkey, CLOCK_DATE).is_some_and(|v| v != 0), page_order: order }
+}
+
+/// Ghi `ClockDate` (0/1) và `PageOrder` rồi flush. Lỗi được log và trả về.
+pub fn save_prefs(p: &UiPrefs) -> Result<(), String> {
+    save_prefs_to(ROOT_KEY, p)
+}
+
+/// Như `save_prefs`, ghi vào khoá con `subkey` dưới HKCU.
+pub fn save_prefs_to(subkey: &str, p: &UiPrefs) -> Result<(), String> {
+    let result = write_values_at(
+        subkey,
+        &[(CLOCK_DATE, RegValue::Dword(p.clock_date as u32)), (PAGE_ORDER, RegValue::Str(serialize_page_order(&p.page_order)))],
+    );
+    if let Err(e) = &result {
+        log::line(&format!("save_prefs_failed {e}"));
     }
     result
 }

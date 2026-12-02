@@ -34,7 +34,7 @@ pub use appbar::{decode_appbar_notify, AppBar, AppBarNotify};
 pub use context_menu::{open_task_manager, owner_pid, show_island_menu, watch_tray_menu, TrayMenuWatch};
 pub use crash::{install_crash_restore, restore_taskbar_for_session_end, restore_taskbar_now};
 pub use settings::{load_appearance, save_appearance};
-pub use settings::{load_footer, load_modules, save_footer, save_modules};
+pub use settings::{load_footer, load_modules, load_prefs, save_footer, save_modules, save_prefs};
 pub use context_menu::{show_app_menu, show_power_menu, show_tile_menu, AppMenuCmd};
 pub use hotkey::{register_dashboard_hotkey, unregister_dashboard_hotkey, DASHBOARD_HOTKEY_ID, WAKE_HOTKEY_ID};
 pub use session::{open_start, run_power, switch_language, PowerCmd};

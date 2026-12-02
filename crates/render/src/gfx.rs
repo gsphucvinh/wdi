@@ -52,7 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windows_numerics::{Matrix3x2, Vector2};
 use windypill_core::island_anim::{clock_alpha, pill_alpha};
 use windypill_core::geometry::{
-    badge_divider_x, badge_divider_x_row, badge_slot, badge_slot_row, row_has_badges, BADGE_MAX_APPS, clock_rect_for, date_rect_w, dip_to_px, panel_content_rect, pill_rect, row_width_dip, shape_expanded, shape_for_panel,
+    apps_region, app_slot, badge_divider_x, badge_slot, countdown_rect, BADGE_MAX_APPS, clock_rect_for, dip_to_px, panel_content_rect, pill_rect, row_width_dip, shape_expanded, shape_for_panel,
     sys_icon_slot_w,
     Hit, Rect, RectF, Shape, PILL_EXPANDED_DIP, SHADOW_BLUR_DIP, SHADOW_OFFSET_DIP,
 };
@@ -91,6 +91,12 @@ pub struct Frame<'a> {
     pub badges: &'a [(u64, usize)],
     /// Icon huy hiệu đang rê chuột: phóng nhẹ.
     pub badge_hover: Option<usize>,
+    /// Mọi app đang mở ở cụm trái hàng 1: (khoá icon, số thông báo), độ cuộn ngang (px), icon đang rê.
+    pub apps: &'a [(u64, usize)],
+    pub apps_scroll: i32,
+    pub apps_hover: Option<usize>,
+    /// Đếm ngược Hẹn giờ cạnh đồng hồ ("" = không có).
+    pub countdown: &'a str,
 }
 
 const CLOCK_FONT_DIP: f32 = 13.5;
@@ -648,6 +654,7 @@ impl Gfx {
         // Mọi thứ có thể lỗi được tạo trước BeginDraw; giữa BeginDraw và EndDraw không có `?`.
         self.brushes()?;
         let sys_docs: Vec<Option<ID2D1SvgDocument>> = f.sys.iter().map(|s| self.svg(s)).collect();
+        let timer_doc: Option<ID2D1SvgDocument> = if f.countdown.is_empty() { None } else { self.svg(windypill_core::module::TIMER_SVG) };
         // Icon SVG của các hàng bảng (cả bảng đang mờ đi), nạp/lấy từ bộ đệm trước BeginDraw.
         let mut panel_docs: HashMap<&str, ID2D1SvgDocument> = HashMap::new();
         for p in f.fading.iter().chain(f.flip_old.iter()).chain(f.panel.iter()) {
@@ -723,21 +730,33 @@ impl Gfx {
                     dc.PopLayer();
                 }
 
+                // Đếm ngược Hẹn giờ: biểu tượng + `mm:ss` ngay phải chữ giờ (idle, giãn, bảng).
+                if !f.countdown.is_empty() && clock_a >= 1.0 {
+                    let rect = countdown_rect(f.idle, f.shape, f.scale);
+                    let size = 12.0 * f.scale;
+                    let mid = (rect.top + rect.bottom) / 2.0;
+                    if let Some(doc) = &timer_doc {
+                        let k = size / 24.0;
+                        dc.SetTransform(&(matrix(k, k, rect.left, mid - size / 2.0) * base));
+                        dc.DrawSvgDocument(doc);
+                        dc.SetTransform(&base);
+                    }
+                    let text = RectF { left: rect.left + size + 4.0 * f.scale, ..rect };
+                    self.draw_text(f.countdown, &fonts.date, text, &brushes.white);
+                }
+
                 // Huy hiệu thông báo: vạch ngăn + icon app + số. Ở idle nằm vùng phải viên thuốc (mờ dần khi giãn);
                 // ở hàng 1 (mở rộng / bảng) nằm ngay trái cụm icon hệ thống, mờ theo `row1_alpha`.
                 let badge_a = 1.0 - ((f.shape.w - f.idle.w) / 40.0).max(0.0).min(1.0);
-                let row_w = row_width_dip(f.shape.w);
-                let in_row = f.row1_alpha > 0.003 && row_has_badges(f.shape.w);
-                let in_idle = badge_a > 0.003 && f.panel.is_none() && !in_row;
-                if !f.badges.is_empty() && (in_idle || in_row) {
-                    push_layer(dc, rf(pill), if in_row { f.row1_alpha.min(1.0) } else { badge_a });
+                let in_idle = badge_a > 0.003 && f.panel.is_none() && f.row1_alpha <= 0.003;
+                if !f.badges.is_empty() && in_idle {
+                    push_layer(dc, rf(pill), badge_a);
                     let n = f.badges.len().min(BADGE_MAX_APPS);
-                    let sc = f.sys.len();
-                    let dx = if in_row { badge_divider_x_row(n, sc, f.scale, row_w) } else { badge_divider_x(n, f.idle, f.scale) } as f32;
+                    let dx = badge_divider_x(n, f.idle, f.scale) as f32;
                     let (top, bottom) = (pill.top + pill.height() * 0.28, pill.bottom - pill.height() * 0.28);
                     dc.FillRectangle(&D2D_RECT_F { left: dx, top, right: dx + f.scale.round().max(1.0), bottom }, &brushes.sep);
                     for (i, (key, count)) in f.badges.iter().take(n).enumerate() {
-                        let slot = if in_row { badge_slot_row(i, n, sc, f.scale, row_w) } else { badge_slot(i, n, f.idle, f.scale) };
+                        let slot = badge_slot(i, n, f.idle, f.scale);
                         // Rê chuột: phóng icon ~18% quanh tâm.
                         let grow = if f.badge_hover == Some(i) { slot.width() as f32 * 0.09 } else { 0.0 };
                         let dest = D2D_RECT_F {
@@ -798,7 +817,61 @@ impl Gfx {
                     push_layer(dc, rf(pill), f.row1_alpha.min(1.0));
                     // Hàng 1 bám hai mép viên thuốc đang vẽ (dashboard rộng hơn: ngày/icon dãn sát hai mép).
                     let row_w = row_width_dip(f.shape.w);
-                    self.draw_text(f.date, &fonts.date, date_rect_w(f.scale, row_w), &brushes.dim);
+                    // Cụm trái: mọi app đang mở (cuộn ngang), icon cắt theo vùng cụm, mờ dần khi bị che một phần;
+                    // app có thông báo gắn chấm đỏ kèm số.
+                    let region = apps_region(f.idle, f.shape, f.scale);
+                    if !f.apps.is_empty() && region.width() > dip_to_px(8.0, f.scale) {
+                        let clip = D2D_RECT_F {
+                            left: region.left as f32,
+                            top: pill.top,
+                            right: region.right as f32,
+                            bottom: pill.bottom,
+                        };
+                        push_layer(dc, clip, 1.0);
+                        for (i, (key, count)) in f.apps.iter().enumerate() {
+                            let slot = app_slot(i, region, f.apps_scroll, f.scale);
+                            if slot.right <= region.left || slot.left >= region.right {
+                                continue;
+                            }
+                            let seen = (slot.right.min(region.right) - slot.left.max(region.left)) as f32 / slot.width().max(1) as f32;
+                            let grow = if f.apps_hover == Some(i) { slot.width() as f32 * 0.09 } else { 0.0 };
+                            let dest = D2D_RECT_F {
+                                left: slot.left as f32 - grow,
+                                top: slot.top as f32 - grow,
+                                right: slot.right as f32 + grow,
+                                bottom: slot.bottom as f32 + grow,
+                            };
+                            if let Some(bmp) = self.icons.get(key) {
+                                dc.DrawBitmap(
+                                    bmp,
+                                    Some(&dest),
+                                    seen.max(0.0).min(1.0),
+                                    windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                                    None,
+                                    None,
+                                );
+                            } else {
+                                let r = D2D1_ROUNDED_RECT { rect: dest, radiusX: 4.0 * f.scale, radiusY: 4.0 * f.scale };
+                                dc.FillRoundedRectangle(&r, &brushes.tile);
+                            }
+                            if *count > 0 && seen > 0.6 {
+                                let label = if *count > 9 { "9+".to_owned() } else { count.to_string() };
+                                let h = 10.0 * f.scale;
+                                let w = if *count > 9 { 14.0 * f.scale } else { h };
+                                let (right, bot) = (dest.right + 4.0 * f.scale, dest.bottom + 2.0 * f.scale);
+                                let area = D2D_RECT_F { left: right - w, top: bot - h, right, bottom: bot };
+                                let pillr = D2D1_ROUNDED_RECT { rect: area, radiusX: h / 2.0, radiusY: h / 2.0 };
+                                dc.FillRoundedRectangle(&pillr, &brushes.red);
+                                self.draw_text(
+                                    &label,
+                                    &fonts.badge,
+                                    RectF { left: area.left, top: area.top, right: area.right, bottom: area.bottom },
+                                    &brushes.white,
+                                );
+                            }
+                        }
+                        dc.PopLayer();
+                    }
                     for (i, doc) in sys_docs.iter().enumerate() {
                         let slot = sys_icon_slot_w(i, f.sys.len(), f.scale, row_w);
                         if f.hover == Some(Hit::System(i)) || f.active_sys == Some(i) {
