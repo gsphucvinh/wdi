@@ -267,6 +267,8 @@ struct Inner {
     wheel_acc: i32,
     /// Huy hiệu thông báo ở idle: (khoá icon app, số), tối đa `BADGE_MAX_APPS`.
     badges: Vec<(u64, usize)>,
+    /// Icon huy hiệu đang rê chuột (chỉ số trong `badges`).
+    badge_hover: Option<usize>,
     /// Widget bảng đã báo cho `on_hover` lần trước.
     hover_sent: Option<WidgetId>,
     /// Vùng nhận chuột đã đặt (toạ độ khung; tránh đặt lại cùng một vùng). Cửa sổ nhận chuột
@@ -751,6 +753,7 @@ impl Inner {
             strip: strip_frame.as_ref(),
             active_sys,
             badges: &self.badges,
+            badge_hover: self.badge_hover,
         };
         gfx.draw(&frame)
     }
@@ -1330,7 +1333,37 @@ impl Inner {
         self.panel.as_ref().is_some_and(|p| p.rows.iter().any(|r| matches!(r, Row::Slider { id: s, .. } if *s == id)))
     }
 
+    /// Icon huy hiệu tại toạ độ khung `x, y`. Idle: icon trên vùng phải viên thuốc; mở rộng / bảng: icon ở hàng 1,
+    /// ngay trái cụm icon hệ thống.
+    fn badge_index(&self, x: i32, y: i32) -> Option<usize> {
+        if self.badges.is_empty() {
+            return None;
+        }
+        let n = self.badges.len();
+        let idle = self.idle_shape();
+        let pad = dip_to_px(BADGE_GAP_DIP / 2.0, self.scale);
+        let row = match self.state {
+            PillState::Idle => None,
+            PillState::Expanded | PillState::Panel(_) if row_has_badges(self.shape.w) => Some(row_width_dip(self.shape.w)),
+            _ => return None,
+        };
+        let sc = self.sys.len();
+        (0..n).find(|&i| {
+            let r = match row {
+                Some(w) => badge_slot_row(i, n, sc, self.scale, w),
+                None => badge_slot(i, n, idle, self.scale),
+            };
+            x >= r.left - pad && x < r.right + pad && y >= r.top - pad && y < r.bottom + pad
+        })
+    }
+
     fn set_hover(&mut self, hit: Hit) {
+        // Rê icon huy hiệu: phóng nhẹ icon đó (vẽ lại khi đổi).
+        let bh = self.cursor.and_then(|(x, y)| self.badge_index(x, y)).filter(|_| hit != Hit::Transparent);
+        if bh != self.badge_hover {
+            self.badge_hover = bh;
+            self.redraw();
+        }
         let hover = matches!(hit, Hit::TrayIcon(_) | Hit::System(_) | Hit::Panel(_)).then_some(hit);
         let hover = if matches!(self.state, PillState::Idle | PillState::Line) { None } else { hover };
         if hover != self.hover {
@@ -1972,6 +2005,7 @@ impl Island {
                     flip: None,
                     wheel_acc: 0,
                     badges: Vec::new(),
+                    badge_hover: None,
                     hover_sent: None,
                     region: None,
                     visual_h: 0,
@@ -2031,27 +2065,8 @@ impl Island {
     /// Icon huy hiệu (chỉ số trong danh sách của `set_badges`) tại toạ độ màn hình `sx, sy`; chỉ ở idle.
     pub fn badge_at(&self, sx: i32, sy: i32) -> Option<usize> {
         self.read(|st| {
-            if st.badges.is_empty() {
-                return None;
-            }
             let (x, y) = st.to_frame(sx, sy);
-            let n = st.badges.len();
-            let idle = st.idle_shape();
-            let pad = dip_to_px(BADGE_GAP_DIP / 2.0, st.scale);
-            // Idle: icon trên vùng phải viên thuốc; mở rộng / bảng: icon ở hàng 1, ngay trái cụm icon hệ thống.
-            let row = match st.state {
-                PillState::Idle => None,
-                PillState::Expanded | PillState::Panel(_) if row_has_badges(st.shape.w) => Some(row_width_dip(st.shape.w)),
-                _ => return None,
-            };
-            let sc = st.sys.len();
-            (0..n).find(|&i| {
-                let r = match row {
-                    Some(w) => badge_slot_row(i, n, sc, st.scale, w),
-                    None => badge_slot(i, n, idle, st.scale),
-                };
-                x >= r.left - pad && x < r.right + pad && y >= r.top - pad && y < r.bottom + pad
-            })
+            st.badge_index(x, y)
         })
     }
 
@@ -2121,6 +2136,7 @@ impl Island {
             }
             set_badge_ext_dip(badge_ext_for(b.len()));
             st.badges = b;
+            st.badge_hover = None;
             if st.state == PillState::Idle {
                 st.transition(PillState::Idle, st.idle_shape());
             } else {

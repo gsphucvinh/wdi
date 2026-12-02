@@ -66,12 +66,17 @@ fn read_inner() -> windows::core::Result<Option<Vec<Notif>>> {
 
 const FAKE_BASE: u32 = 0xF000_0000;
 
+/// Id thông báo giả đã bị xoá (để lần đọc sau không sinh lại).
+static FAKE_GONE: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+
 /// Danh sách thông báo (mới nhất trước); `None` = Windows không cho đọc / lỗi.
 pub fn read() -> Option<Vec<Notif>> {
     // Thử tay: `WINDYPILL_FAKE_NOTIFS=N` trả N thông báo giả (id >= FAKE_BASE, xoá không gọi Windows).
     if let Some(n) = std::env::var("WINDYPILL_FAKE_NOTIFS").ok().and_then(|v| v.parse::<u32>().ok()) {
+        let gone = FAKE_GONE.lock().map(|g| g.clone()).unwrap_or_default();
         return Some(
             (0..n)
+                .filter(|i| !gone.contains(&(FAKE_BASE + i)))
                 .map(|i| Notif {
                     id: FAKE_BASE + i,
                     app: ["Zalo", "Outlook", "Teams", "Windows"][(i % 4) as usize].to_owned(),
@@ -95,6 +100,9 @@ pub fn read() -> Option<Vec<Notif>> {
 /// Xoá thông báo `id` khỏi trung tâm thông báo (lỗi chỉ log).
 pub fn dismiss(id: u32) {
     if id >= FAKE_BASE {
+        if let Ok(mut g) = FAKE_GONE.lock() {
+            g.push(id);
+        }
         return;
     }
     let r = UserNotificationListener::Current().and_then(|l| l.RemoveNotification(id));

@@ -61,6 +61,12 @@ pub fn badge_count(notifs: &[Notif], app_key: &str, app_name: &str) -> usize {
     notifs.iter().filter(|n| notif_matches(n, app_key, &name)).count()
 }
 
+/// Id mọi thông báo chưa xoá của app (cùng cách khớp như `badge_count`).
+pub fn app_notif_ids(notifs: &[Notif], app_key: &str, app_name: &str) -> Vec<u32> {
+    let name = fold(app_name);
+    notifs.iter().filter(|n| notif_matches(n, app_key, &name)).map(|n| n.id).collect()
+}
+
 /// App đang mở có thông báo, thứ tự theo thông báo mới nhất (`notifs` mới nhất trước): (chỉ số trong `apps`, số).
 pub fn badge_apps(notifs: &[Notif], apps: &[(String, String)]) -> Vec<(usize, usize)> {
     let mut out: Vec<(usize, usize, usize)> = apps

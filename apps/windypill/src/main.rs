@@ -1227,13 +1227,17 @@ impl App {
             // Icon huy hiệu trên pill: chuyển tới cửa sổ của app (như bấm nút taskbar).
             Ev::Hit(Hit::Pill | Hit::PanelHead, MouseButton::Left, x, y) if self.island.badge_at(i32::from(x), i32::from(y)).is_some() => {
                 let i = self.island.badge_at(i32::from(x), i32::from(y)).unwrap_or(0);
-                let wid = self
-                    .badge_keys
-                    .get(i)
-                    .and_then(|k| self.list.apps().into_iter().find(|a| &a.app_key == k))
-                    .and_then(|a| a.windows.first().map(|w| w.wid));
-                if let Some(w) = wid {
-                    self.switch_window(SwitchCmd::Activate(w));
+                let app = self.badge_keys.get(i).and_then(|k| self.list.apps().into_iter().find(|a| &a.app_key == k));
+                if let Some(app) = app {
+                    // Đọc xong = xoá mọi thông báo của app: icon rời pill ngay (như bấm hàng thông báo ở dashboard).
+                    for id in dash::app_notif_ids(&self.notifs, &app.app_key, &app.app_name) {
+                        windypill_platform::notifications::dismiss(id);
+                        self.notifs.retain(|n| n.id != id);
+                    }
+                    self.recompute_badges();
+                    if let Some(w) = app.windows.first().map(|w| w.wid) {
+                        self.switch_window(SwitchCmd::Activate(w));
+                    }
                 }
             }
             Ev::Hit(Hit::Pill | Hit::PanelHead, MouseButton::Left, _, _) => self.toggle_dashboard(false),

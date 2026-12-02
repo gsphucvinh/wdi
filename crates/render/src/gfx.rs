@@ -89,6 +89,8 @@ pub struct Frame<'a> {
     pub active_sys: Option<usize>,
     /// Huy hiệu thông báo ở idle: (khoá icon app, số thông báo), trái sang phải; tối đa `BADGE_MAX_APPS`.
     pub badges: &'a [(u64, usize)],
+    /// Icon huy hiệu đang rê chuột: phóng nhẹ.
+    pub badge_hover: Option<usize>,
 }
 
 const CLOCK_FONT_DIP: f32 = 13.5;
@@ -736,11 +738,13 @@ impl Gfx {
                     dc.FillRectangle(&D2D_RECT_F { left: dx, top, right: dx + f.scale.round().max(1.0), bottom }, &brushes.sep);
                     for (i, (key, count)) in f.badges.iter().take(n).enumerate() {
                         let slot = if in_row { badge_slot_row(i, n, sc, f.scale, row_w) } else { badge_slot(i, n, f.idle, f.scale) };
+                        // Rê chuột: phóng icon ~18% quanh tâm.
+                        let grow = if f.badge_hover == Some(i) { slot.width() as f32 * 0.09 } else { 0.0 };
                         let dest = D2D_RECT_F {
-                            left: slot.left as f32,
-                            top: slot.top as f32,
-                            right: slot.right as f32,
-                            bottom: slot.bottom as f32,
+                            left: slot.left as f32 - grow,
+                            top: slot.top as f32 - grow,
+                            right: slot.right as f32 + grow,
+                            bottom: slot.bottom as f32 + grow,
                         };
                         if let Some(bmp) = self.icons.get(key) {
                             dc.DrawBitmap(
