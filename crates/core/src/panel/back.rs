@@ -4,7 +4,7 @@
 use std::any::Any;
 
 use super::widgets::Row;
-use super::{Action, PanelInput, PanelKind, PanelModel, WidgetId};
+use super::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
 use crate::glyphs::back_svg;
 
 /// Hàng `← Dashboard`.
@@ -33,7 +33,7 @@ impl PanelModel for WithBack {
 
     fn input(&mut self, i: PanelInput) -> Vec<Action> {
         match i {
-            PanelInput::Click(BACK_ID) => vec![Action::OpenDashboard],
+            PanelInput::Click(BACK_ID) | PanelInput::Key(EditKey::Escape) => vec![Action::OpenDashboard],
             other => self.inner.input(other),
         }
     }

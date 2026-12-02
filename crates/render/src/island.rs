@@ -292,6 +292,8 @@ struct Inner {
     /// Sau khi mở app/cửa sổ từ bảng, chuột còn nằm trên viên thuốc không được tự dãn dài lại: chỉ hết chặn khi
     /// chuột ra khỏi viên thuốc (hoặc rời cửa sổ).
     hover_block: bool,
+    /// Chuột đã vào viên thuốc trong lần mở bảng này (bảng mở bằng phím lúc chuột ở xa thì chưa).
+    panel_entered: bool,
     leave_armed: bool,
     grace_armed: bool,
     hold_open: bool,
@@ -955,6 +957,9 @@ impl Inner {
             self.page = dots;
             self.hide_thumbs();
         }
+        if !matches!(self.state, PillState::Panel(_)) {
+            self.panel_entered = self.tracking;
+        }
         let layout = self.layout_rows(kind, &rows);
         let target = shape_for_panel(kind, layout.viewport_height as f32 / self.scale);
         // Bảng cũ (nếu đang mở) mờ đi; bảng đang mờ dở từ lần trước bị bỏ.
@@ -1079,6 +1084,11 @@ impl Inner {
     }
 
     fn arm_leave_if_free(&mut self) {
+        // Bảng mở bằng phím (chuột chưa từng vào) mà island đang nhận phím: không thu theo "chuột rời"; chỉ thu khi
+        // bấm ra ngoài (mất kích hoạt), ESC, hoặc chuột đã vào trong rồi rời ra.
+        if self.focus && !self.panel_entered {
+            return;
+        }
         if matches!(self.state, PillState::Panel(_)) && !self.hold_open && !self.menu_open {
             self.arm_leave();
         }
@@ -1381,6 +1391,7 @@ impl Inner {
                 if hit == Hit::Transparent {
                     self.arm_leave_if_free();
                 } else {
+                    self.panel_entered = true;
                     self.disarm_leave();
                 }
             }
@@ -1436,7 +1447,7 @@ impl Inner {
             }
             LEAVE_TIMER => {
                 self.leave_armed = false;
-                if self.hold_open || self.menu_open {
+                if self.hold_open || self.menu_open || (self.focus && !self.panel_entered) {
                     return;
                 }
                 // Phòng thủ: WM_MOUSELEAVE có thể tới khi chuột thật ra vẫn trên bảng (vd. bảng giãn dưới con trỏ
@@ -1937,6 +1948,7 @@ impl Island {
                     tracking: false,
                     hover_pending: false,
                     hover_block: false,
+                    panel_entered: false,
                     leave_armed: false,
                     grace_armed: false,
                     hold_open: false,
@@ -2241,6 +2253,14 @@ impl Island {
     pub fn set_appearance(&mut self, a: &Appearance) {
         let a = a.clamped();
         self.run(|inner| inner.set_look(a));
+    }
+
+    /// Phím đánh thức (Ctrl+Alt+Space): đang ở vạch do tự ẩn thì hiện lại idle.
+    pub fn wake(&mut self) {
+        self.run(|inner| {
+            let cmds = inner.auto.wake();
+            inner.apply(cmds);
+        });
     }
 
     /// Tự ẩn: bật thì idle 2 s không tương tác thu về vạch; tắt khi đang ở vạch (và không toàn màn hình) thì

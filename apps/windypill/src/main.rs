@@ -40,7 +40,7 @@ use windypill_platform::search_sources::{icon_for, installed_apps, launch_app, o
 use windypill_platform::windows_watch::{self, WindowWatch};
 use windypill_platform::{
     load_footer, load_modules, open_start, register_dashboard_hotkey, run_power, save_footer, save_modules,
-    show_app_menu, show_power_menu, show_tile_menu, unregister_dashboard_hotkey, AppMenuCmd, DASHBOARD_HOTKEY_ID,
+    show_app_menu, show_power_menu, show_tile_menu, unregister_dashboard_hotkey, AppMenuCmd, DASHBOARD_HOTKEY_ID, WAKE_HOTKEY_ID,
 };
 use windypill_core::geometry::{tray_icon_px, Hit, Rect};
 use windypill_core::glyphs::{battery_svg, bluetooth_svg, network_svg, volume_svg, BtGlyph, Net};
@@ -119,6 +119,8 @@ enum Ev {
     Wheel(Hit, i16),
     /// Alt+Space (`WM_HOTKEY`): mở dashboard với ô tìm có focus, hoặc đóng.
     DashboardKey,
+    /// Ctrl+Alt+Space (`WM_HOTKEY`): hiện lại pill đang tự ẩn.
+    WakeKey,
     /// Sự kiện danh sách cửa sổ (shell hook đã giải mã).
     WindowEvent(WinEvent),
     /// Widget bảng dưới con trỏ đổi (thô, chưa qua timer 400 ms).
@@ -865,13 +867,18 @@ impl App {
     /// Mở bảng Tuỳ chỉnh nhanh (đang mở thì để nguyên, không đóng như bấm lại icon). Mở từ idle: island giãn thẳng
     /// ra bảng.
     fn open_customize(&mut self) {
+        let from_dashboard = self.panels.open_kind() == Some(PanelKind::Dashboard);
         if self.panels.open_kind() != Some(PanelKind::Customize) {
             let (saved, footer) = (self.look, self.footer);
-            self.panels.toggle_with(
-                PanelKind::Customize,
-                move || Box::new(CustomizeModel::new(saved).with_footer(footer)),
-                &mut self.island,
-            );
+            let make = move || -> Box<dyn windypill_core::panel::PanelModel> {
+                Box::new(CustomizeModel::new(saved).with_footer(footer))
+            };
+            if from_dashboard {
+                // Settings mở từ dashboard: có `← Dashboard`, Esc quay về.
+                self.panels.open_with_back(make, &mut self.island);
+            } else {
+                self.panels.toggle_with(PanelKind::Customize, make, &mut self.island);
+            }
         }
     }
 
@@ -1163,6 +1170,7 @@ impl App {
             Ev::Hit(Hit::Pill | Hit::PanelHead, MouseButton::Left, _, _) => self.toggle_dashboard(false),
             Ev::Hit(..) => {}
             Ev::DashboardKey => self.toggle_dashboard(true),
+            Ev::WakeKey => self.island.wake(),
             Ev::WindowEvent(e) => self.window_event(e),
             Ev::ThumbHover(w) => self.hover_raw(w),
             Ev::ThumbsGone => self.thumbs_gone(),
@@ -1543,6 +1551,10 @@ fn run(
             }
             WM_HOTKEY if wparam.0 as i32 == DASHBOARD_HOTKEY_ID => {
                 push(Ev::DashboardKey);
+                handled
+            }
+            WM_HOTKEY if wparam.0 as i32 == WAKE_HOTKEY_ID => {
+                push(Ev::WakeKey);
                 handled
             }
             WM_TIMER if wparam.0 == HOVER_TIMER => {

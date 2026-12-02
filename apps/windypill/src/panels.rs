@@ -420,6 +420,13 @@ impl Panels {
         self.show(opened, Some(panel), true, view);
     }
 
+    /// Mở bảng `make()` từ dashboard (vd. Settings = Tuỳ chỉnh nhanh): có hàng `← Dashboard`, Esc quay về dashboard.
+    pub fn open_with_back(&mut self, make: impl FnOnce() -> Box<dyn PanelModel>, view: &mut impl PanelView) {
+        self.drop_model();
+        self.next_gen();
+        self.show(Opened::model(make()), None, true, view);
+    }
+
     /// Như `toggle`, model mới dựng bằng `make` (bảng cần dữ liệu của app, vd. Tuỳ chỉnh nhanh cần giao diện đã lưu).
     pub fn toggle_with(
         &mut self,
@@ -484,7 +491,8 @@ impl Panels {
     pub fn input(&mut self, i: PanelInput, view: &mut impl PanelView) {
         let Some(model) = self.model.as_mut() else { return };
         // Dashboard tự quyết Esc (xoá chữ → về từ màn phụ → đóng); các bảng khác đóng ngay.
-        if i == PanelInput::Key(EditKey::Escape) && model.kind() != PanelKind::Dashboard {
+        // Bảng mở từ dashboard (`back`): `WithBack` đổi Esc thành quay về dashboard.
+        if i == PanelInput::Key(EditKey::Escape) && model.kind() != PanelKind::Dashboard && !self.back {
             // Phím chỉ tới khi island đang nhận phím (Ruling R10): Esc đóng bảng như Alt+F4.
             log_line("panel_escape_close");
             self.close(view, PillState::Idle);
@@ -930,7 +938,9 @@ impl Panels {
         let now = (self.clock)();
         let Some(model) = self.model.as_mut() else { return };
         model.arm(now);
-        view.set_keyboard_focus(model.focused_input().is_some());
+        // Dashboard và bảng mở từ dashboard (có `← Dashboard`) luôn nhận phím để ESC thu / quay lại được.
+        let wants_keys = self.back || model.kind() == PanelKind::Dashboard;
+        view.set_keyboard_focus(wants_keys || model.focused_input().is_some());
         view.set_hold_open(hold(model.as_ref(), view));
     }
 }
@@ -2026,9 +2036,14 @@ mod tests {
         open_dash(&mut p, &mut v, Vec::new(), false);
         v.take();
         p.open_sys_with_back(SysPanel::Volume, &mut v);
-        assert_eq!(v.take(), vec![Call::Open(PanelKind::Volume, 4), Call::Focus(false), Call::Hold(false)]);
+        // Bảng mở từ dashboard nhận phím (Esc quay về dashboard).
+        assert_eq!(v.take(), vec![Call::Open(PanelKind::Volume, 4), Call::Focus(true), Call::Hold(false)]);
         let rows = p.model.as_ref().unwrap().rows();
         assert!(matches!(&rows[0], Row::Link { id, .. } if *id == BACK_ID), "back row first");
+        // Esc không đóng mà xin mở lại dashboard.
+        p.input(PanelInput::Key(EditKey::Escape), &mut v);
+        assert!(p.take_actions().contains(&Action::OpenDashboard));
+        assert_eq!(p.open_kind(), Some(PanelKind::Volume), "Esc does not close; the app reopens the dashboard");
         assert_eq!(p.open_kind(), Some(PanelKind::Volume));
         // Một bảng mở không từ dashboard thì không có hàng quay lại.
         p.toggle(SysPanel::Battery, &mut v);

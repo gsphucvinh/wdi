@@ -145,6 +145,17 @@ impl AutoHide {
         out
     }
 
+    /// Phím đánh thức (Ctrl+Alt+Space): đang ở vạch do tự ẩn (không phải toàn màn hình) thì hiện lại idle; sau đó
+    /// timer 2 s thu lại như thường nếu không tương tác.
+    pub fn wake(&mut self) -> Vec<Cmd> {
+        let mut out = Vec::new();
+        if self.visible && self.line && !self.fullscreen {
+            self.leave(&mut out);
+        }
+        self.settle(&mut out);
+        out
+    }
+
     /// Timer 2 s hết giờ.
     pub fn collapse_elapsed(&mut self) -> Vec<Cmd> {
         let mut out = Vec::new();
