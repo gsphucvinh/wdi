@@ -1,5 +1,5 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-02 09:05
+Updated: 2026-12-02 09:25
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
@@ -7,7 +7,7 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 
 ## Status
 Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b: task 1–9 và soát toàn nhánh xong trên `feat/dashboard-modules` (b09985d), test xanh, build release ở `target-1b/release/windypill.exe`.
-Chưa chạy thật lần nào (vẽ, thumbnail DWM, focus, Alt+Space); chờ Bill thử tay theo `.superpowers/sdd/2026-12-01-dashboard-modules/manual-test-final.md` (15 điểm).
+Bản demo đã mở cho Bill (pid 14776 lúc 09:20); Bill đang thử, chưa báo kết quả (vẽ, thumbnail DWM, focus, Alt+Space chưa ai thấy chạy). Danh sách thử: `.superpowers/sdd/2026-12-01-dashboard-modules/manual-test-final.md` (15 điểm).
 
 ## Decisions
 **Sản phẩm**
