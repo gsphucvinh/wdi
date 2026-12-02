@@ -1,12 +1,12 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-03 03:27
+Updated: 2026-12-03 03:56
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-1a đã merge `main`. 1b ở `feat/dashboard-modules` (chưa merge). 1c + 1d ở `feat/1c-modules` (HEAD aab2d88, **chưa commit** các sửa 1d): icon app cuộn ngang ở trái hàng 1, đếm ngược Hẹn giờ trên pill/ô, giờ kèm ngày, trang Nhạc, đổi thứ tự trang, phím mũi tên. Test workspace xanh; đã build `target-1d/release/windypill.exe`, chưa chạy thử; 14 điểm thử tay ở `docs/spike/manual-test-1c.md` mục "1d".
+1a đã merge `main`. 1b ở `feat/dashboard-modules` (chưa merge). 1c + 1d ở `feat/1c-modules`: icon app cuộn ngang ở trái hàng 1, đếm ngược Hẹn giờ trên pill/ô, giờ kèm ngày, trang Nhạc, đổi thứ tự trang, phím mũi tên. Đã commit 85fe072; Bill đã mở `target-1d/release/windypill.exe` thử, góp ý 3 điểm (xem Next session), chưa báo 14 điểm thử tay ở `docs/spike/manual-test-1c.md` mục "1d".
 ## Decisions
 **Sản phẩm**
 - Làm và kiểm chứng trên Windows 10 trước; Windows 11 sau khi có máy/VM
@@ -38,6 +38,10 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 - Trước khi build tính năng có UI viết đoạn hành vi cho Bill duyệt; spec không trả lời mà đổi thứ được build thì hỏi Bill
 - Build release một lần, Bill thử tay ≤ 16 điểm; Claude chỉ commit khi Bill bảo
 
+- UI luôn theo hướng clean nhất: ít chữ chú thích, ưu tiên icon, illustration, hiệu ứng; mọi tính năng phải tự giải thích, không làm user bối rối
+- Cụm app trên pill: hiện tối đa 5 icon; lăn chuột hoặc rê con trỏ sát mép trái/phải cụm thì tự cuộn ngang tới icon ẩn (not hiện hết / not gom `+n`)
+- Nút trang Nhạc (Trước / Phát-Dừng / Sau) là icon, không chữ
+
 ## Roadmap
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn thử tay 7–15 của Task 11, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn; giai đoạn 1a · Bảng hệ thống
@@ -48,10 +52,11 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 7. [ ] Giai đoạn 3 · Tiện ích Windows; 4 · Online; 5 · Dashboard và công cụ dev; 6 · Nâng cao và phát hành
 
 ## Next session
-1. Bill chạy `target-1d\release\windypill.exe` và báo 14 điểm "1d" trong `docs/spike/manual-test-1c.md`; sửa lỗi theo báo cáo (chưa ai nhìn thấy phần vẽ cụm icon / đếm ngược trên màn hình thật)
-2. Khi Bill bảo: commit 1d (icon SVG, đệm cột chấm, các tính năng 1d) trên `feat/1c-modules`
-3. Chưa làm ở 1d: ảnh bìa trang Nhạc (`MediaInfo` chưa có ảnh; cần SMTC thumbnail), ↑/↓ cuộn danh sách Thông báo
-4. Spec lưới 2×1/2×2 + kéo-thả, rồi thời tiết (khi Open có câu trả lời); đo `tools/perf/measure.ps1` rồi merge 1b, 1c
+1. Sửa theo góp ý Bill: trang Nhạc dùng nút icon (`music_rows` trong `crates/core/src/panel/dashboard.rs` + vẽ nút icon ở `panel_draw.rs`); cụm app trên pill cố định 5 icon, cuộn tự động khi rê sát mép (`apps_region`/`app_slot` trong `crates/core/src/geometry.rs`, `on_wheel`/`set_hover` trong `crates/render/src/island.rs`)
+2. Làm lại Ghim cửa sổ và Chữ thuần cho dễ hiểu (Bill chưa hiểu công dụng nên chưa thử): đề xuất UX trực quan bằng icon/trạng thái rồi để Bill duyệt trước khi build; xem `crates/platform/src/{pinwin,plain_text}.rs`, ô trong `core_modules.rs`
+3. Build `--target-dir target-1d`, Bill thử lại 14 điểm "1d" + các điểm mới
+4. Chưa làm ở 1d: ảnh bìa trang Nhạc (cần SMTC thumbnail), ↑/↓ cuộn danh sách Thông báo
+5. Sau đó: spec lưới 2×1/2×2 + kéo-thả, thời tiết; đo `tools/perf/measure.ps1` rồi merge 1b, 1c
 ## Open
 - Thời tiết cần mạng, trái "offline, 0 request mạng": nguồn nào (Open-Meteo không cần khoá?), cập nhật bao lâu một lần (30–60 phút?), vị trí lấy từ đâu (nhập tay thành phố hay Windows Location)? Pill nhỏ 128 DIP có phải rộng thêm không? Chặn mục thời tiết.
 - Pill đang có app + đếm ngược + thời tiết cùng lúc: thứ tự ưu tiên khi chật? Chặn spec mục 5.
