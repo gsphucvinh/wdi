@@ -17,6 +17,8 @@ windows = { workspace = true, features = [
   "Win32_Storage_Packaging_Appx",
   # Tìm kiếm đa năng (Task 7b): OLE DB + ISearchManager của Windows Search; PIDL cho SHOpenFolderAndSelectItems.
   "Win32_System_Search", "Win32_UI_Shell_Common",
+  # Trang Thông báo của dashboard: UserNotificationListener, tên app, giờ cục bộ.
+  "UI_Notifications", "UI_Notifications_Management", "ApplicationModel", "Win32_System_Time",
 ] }
 windows-core.workspace = true
 

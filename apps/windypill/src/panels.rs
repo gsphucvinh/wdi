@@ -853,6 +853,8 @@ impl Panels {
                 | Action::PowerMenu
                 | Action::OpenStart
                 | Action::SwitchLanguage
+                | Action::LoadNotifications
+                | Action::DismissNotification(_)
                 | Action::OpenCustomize
                 | Action::SaveFooter(_)) => self.actions.push(a),
             }
@@ -2158,12 +2160,12 @@ mod tests {
         let (mut p, mut v) = (panels(), FakeView::new());
         open_dash(&mut p, &mut v, Vec::new(), false);
         let calls = v.take();
-        let page = calls.iter().position(|c| *c == Call::Page(0, 2)).expect("page set on open");
+        let page = calls.iter().position(|c| *c == Call::Page(0, 3)).expect("page set on open");
         let open = calls.iter().position(|c| matches!(c, Call::Open(PanelKind::Dashboard, _))).unwrap();
         assert!(page < open, "{calls:?}");
         p.input(PanelInput::Page(1), &mut v);
         let calls = v.take();
-        let page = calls.iter().position(|c| *c == Call::Page(1, 2)).expect("page set on flip");
+        let page = calls.iter().position(|c| *c == Call::Page(1, 3)).expect("page set on flip");
         let rows = calls.iter().position(|c| matches!(c, Call::Rows(_))).unwrap();
         assert!(page < rows, "{calls:?}");
     }

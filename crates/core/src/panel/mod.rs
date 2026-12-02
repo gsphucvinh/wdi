@@ -212,6 +212,10 @@ pub enum Action {
     OpenStart,
     /// Chuyển ngôn ngữ bàn phím (gửi Win+Space).
     SwitchLanguage,
+    /// Đọc thông báo Windows (việc nền; kết quả `dashboard::TAG_NOTIFS`).
+    LoadNotifications,
+    /// Xoá một thông báo Windows theo id.
+    DismissNotification(u32),
     /// Mở bảng Tuỳ chỉnh nhanh.
     OpenCustomize,
     /// Lưu bật/tắt footer (`HKCU\Software\WindyPill\Footer`).
@@ -279,6 +283,8 @@ impl fmt::Debug for Action {
             Self::PowerMenu => f.write_str("PowerMenu"),
             Self::OpenStart => f.write_str("OpenStart"),
             Self::SwitchLanguage => f.write_str("SwitchLanguage"),
+            Self::LoadNotifications => f.write_str("LoadNotifications"),
+            Self::DismissNotification(id) => f.debug_tuple("DismissNotification").field(id).finish(),
             Self::OpenCustomize => f.write_str("OpenCustomize"),
             Self::SaveFooter(on) => f.debug_tuple("SaveFooter").field(on).finish(),
         }

@@ -4,6 +4,7 @@ pub mod appbar;
 pub mod bluetooth;
 pub mod context_menu;
 mod custom_menu;
+pub mod notifications;
 pub mod crash;
 pub mod hotkey;
 pub mod keyhook;

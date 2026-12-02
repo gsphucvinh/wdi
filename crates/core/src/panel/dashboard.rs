@@ -33,8 +33,38 @@ pub const TAG_APPS: u32 = 0x0F03;
 /// `PanelInput::Files`).
 pub const TAG_FILES: u32 = 0x0F04;
 
-/// Số trang cố định của 1b.
-pub const PAGES: i8 = 2;
+/// `TAG_NOTIFS`: `Option<Vec<Notif>>` (kết quả `Action::LoadNotifications`; `None` = Windows không cho đọc).
+pub const TAG_NOTIFS: u32 = 0x0F05;
+
+/// Số trang cố định: 0 App, 1 Điều khiển nhanh, 2 Thông báo.
+pub const PAGES: i8 = 3;
+/// Trang Thông báo.
+pub const NOTIF_PAGE: i8 = 2;
+/// Hàng thông báo thứ `i` (bấm → xoá thông báo đó khỏi Windows).
+pub const NOTIF_BASE: u32 = 0x7_0000;
+/// Số thông báo hiện tối đa.
+pub const NOTIF_MAX: usize = 30;
+
+/// Một thông báo Windows (toast) đang nằm trong trung tâm thông báo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Notif {
+    /// Id của Windows (`UserNotification::Id`), để xoá.
+    pub id: u32,
+    pub app: String,
+    pub title: String,
+    pub body: String,
+    /// Giờ:phút (cục bộ) hoặc ngày/tháng nếu không phải hôm nay; đã định dạng sẵn.
+    pub time: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum NotifState {
+    /// Đang đọc, chưa có gì để hiện.
+    Loading,
+    Ready(Vec<Notif>),
+    /// Windows không cho đọc (chưa cấp quyền hoặc lỗi).
+    Unavailable,
+}
 
 pub const SEARCH: WidgetId = WidgetId(1);
 /// Ô `⋯ +N` cuối dải app.
@@ -147,6 +177,7 @@ pub struct DashboardModel {
     quick_running: bool,
     quick_notice: Option<Notice<()>>,
     hotkey_notice: Option<Notice<()>>,
+    notifs: NotifState,
 }
 
 impl DashboardModel {
@@ -181,6 +212,7 @@ impl DashboardModel {
             quick_running: false,
             quick_notice: None,
             hotkey_notice: hotkey_failed.then(|| Notice::new((), "Alt+Space đang bị app khác dùng")),
+            notifs: NotifState::Loading,
         }
     }
 
@@ -219,7 +251,7 @@ impl DashboardModel {
 
     fn search_visible(&self) -> bool {
         match self.screen {
-            Screen::Page => self.page == 0,
+            Screen::Page => true,
             Screen::Results => true,
             _ => false,
         }
@@ -614,6 +646,10 @@ impl DashboardModel {
         let mut out = Vec::new();
         self.hide_thumbs(&mut out);
         self.page = next;
+        if next == NOTIF_PAGE {
+            // Đọc lại mỗi lần vào trang (danh sách cũ vẫn hiện trong lúc chờ).
+            out.push(Action::LoadNotifications);
+        }
         out
     }
 
@@ -684,6 +720,18 @@ impl DashboardModel {
                 }
                 None => Vec::new(),
             };
+        }
+        if let Some(i) = index_in(id, NOTIF_BASE) {
+            // Bấm một thông báo: xoá nó khỏi Windows (và khỏi danh sách).
+            if self.screen == Screen::Page && self.page == NOTIF_PAGE {
+                if let NotifState::Ready(list) = &mut self.notifs {
+                    if i < list.len() {
+                        let n = list.remove(i);
+                        return vec![Action::DismissNotification(n.id)];
+                    }
+                }
+            }
+            return Vec::new();
         }
         if let Some(i) = index_in(id, ADD_BASE) {
             if self.screen != Screen::AddTiles {
@@ -785,6 +833,35 @@ impl DashboardModel {
             let shown = self.shown_apps();
             let more = (self.apps.len() > shown).then(|| (MORE, self.apps.len() - shown));
             vec![self.search_row(), Row::AppStrip { apps: (0..shown).map(|i| self.app_cell(i)).collect(), more }]
+        } else if self.page == NOTIF_PAGE {
+            let mut rows = vec![self.search_row(), Row::Header { title: "Thông báo".to_owned(), toggle: None }];
+            match &self.notifs {
+                NotifState::Loading => rows.push(Row::Status { text: "Đang đọc thông báo…".to_owned(), tone: Tone::Busy }),
+                NotifState::Unavailable => rows.push(Row::Status {
+                    text: "Windows không cho đọc thông báo. Bật ở Settings › Quyền riêng tư › Thông báo.".to_owned(),
+                    tone: Tone::Error,
+                }),
+                NotifState::Ready(list) if list.is_empty() => {
+                    rows.push(Row::Status { text: "Không có thông báo.".to_owned(), tone: Tone::Normal })
+                }
+                NotifState::Ready(list) => {
+                    for (i, n) in list.iter().enumerate() {
+                        let text = match (n.title.is_empty(), n.body.is_empty()) {
+                            (false, false) => format!("{} — {}", n.title, n.body),
+                            (false, true) => n.title.clone(),
+                            _ => n.body.clone(),
+                        };
+                        rows.push(Row::Result {
+                            id: WidgetId(NOTIF_BASE + i as u32),
+                            icon: None,
+                            title: text,
+                            secondary: format!("{} · {}", n.app, n.time),
+                            selected: false,
+                        });
+                    }
+                }
+            }
+            rows
         } else {
             let tiles: Vec<Tile> = self
                 .tiles()
@@ -959,6 +1036,19 @@ impl PanelModel for DashboardModel {
                 Ok(apps) => self.apps_loaded(*apps),
                 Err(_) => Vec::new(),
             },
+            TAG_NOTIFS => match payload.downcast::<Option<Vec<Notif>>>() {
+                Ok(r) => {
+                    self.notifs = match *r {
+                        Some(mut list) => {
+                            list.truncate(NOTIF_MAX);
+                            NotifState::Ready(list)
+                        }
+                        None => NotifState::Unavailable,
+                    };
+                    Vec::new()
+                }
+                Err(_) => Vec::new(),
+            },
             TAG_FILES => match payload.downcast::<(u32, Option<Vec<FileHit>>)>() {
                 Ok(p) => self.files_loaded(p.0, p.1),
                 Err(_) => Vec::new(),
@@ -972,6 +1062,10 @@ impl PanelModel for DashboardModel {
     fn worker_failed(&mut self, tag: u32) -> Vec<Action> {
         match tag {
             TAG_QUICK => self.quick_done(false),
+            TAG_NOTIFS => {
+                self.notifs = NotifState::Unavailable;
+                Vec::new()
+            }
             TAG_FILES if self.screen == Screen::Results && matches!(self.files, FileState::Pending) => {
                 let prev = self.selected_target();
                 self.files = FileState::Failed;

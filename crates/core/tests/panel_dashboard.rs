@@ -134,10 +134,13 @@ fn page_wheel_bounds() {
     m.input(PanelInput::Page(1));
     assert_eq!(m.page(), 1);
     assert!(tiles(&m).0.len() == 5);
-    m.input(PanelInput::Page(1));
-    assert_eq!(m.page(), 1);
+    // Trang 3 = Thông báo: vào trang thì xin đọc thông báo; hết trang thì đứng yên.
+    assert_eq!(m.input(PanelInput::Page(1)), vec![Action::LoadNotifications]);
+    assert_eq!(m.page(), 2);
+    assert!(m.input(PanelInput::Page(1)).is_empty());
+    assert_eq!(m.page(), 2);
     // Chấm bấm nhảy: chênh lệch.
-    m.input(PanelInput::Page(-1));
+    m.input(PanelInput::Page(-2));
     assert_eq!(m.page(), 0);
     // Không lật khi đang ở màn kết quả.
     ty(&mut m, "a");

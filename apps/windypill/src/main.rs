@@ -766,6 +766,10 @@ impl App {
                         log_line(&format!("close_window_failed wid={wid:#x}"));
                     }
                 }
+                Action::LoadNotifications => {
+                    run_in_background(hwnd, self.panels.tag(dash::TAG_NOTIFS), windypill_platform::notifications::read);
+                }
+                Action::DismissNotification(id) => windypill_platform::notifications::dismiss(id),
                 Action::LoadApps => {
                     run_in_background(hwnd, self.panels.tag(dash::TAG_APPS), installed_apps);
                 }
