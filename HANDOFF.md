@@ -1,13 +1,13 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-02 09:25
+Updated: 2026-12-02 21:00
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b: task 1–9 và soát toàn nhánh xong trên `feat/dashboard-modules` (b09985d), test xanh, build release ở `target-1b/release/windypill.exe`.
-Bản demo đã mở cho Bill (pid 14776 lúc 09:20); Bill đang thử, chưa báo kết quả (vẽ, thumbnail DWM, focus, Alt+Space chưa ai thấy chạy). Danh sách thử: `.superpowers/sdd/2026-12-01-dashboard-modules/manual-test-final.md` (15 điểm).
+Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-modules`: sửa xong nhóm a–d của feedback (commit e23740e, 26b20e9, 42d8ce8, d21dbd5), test xanh, đã build release `target-1b/release/windypill.exe` (app không đang chạy), CHƯA thử tay.
+Còn nhóm e (4 tính năng mới) chờ Bill duyệt hành vi; chưa merge. Danh sách thử gốc: `.superpowers/sdd/2026-12-01-dashboard-modules/manual-test-final.md` (15 điểm).
 
 ## Decisions
 **Sản phẩm**
@@ -15,10 +15,17 @@ Bản demo đã mở cho Bill (pid 14776 lúc 09:20); Bill đang thử, chưa b�
 - Rust + crate `windows` 0.62 + DirectComposition/Direct2D (not C#/Tauri/Electron: vượt ngân sách RAM)
 - Ngân sách: lúc nghỉ không nặng hơn `explorer.exe` (`measure.ps1 -BaselineProcess explorer`); CPU nghỉ < 0,1%, 0 request mạng; timer một lần chỉ khi có việc, lúc nghỉ 0 timer
 - Island là overlay (AppBar cao 0 chỉ để nhận `ABN_FULLSCREENAPP`); app toàn màn hình: thu thành vạch, rê 300 ms hiện, rời 2 s thu
-- Viên thuốc: idle 128×26; rê 300 ms chỉ kéo dài một hàng (đồng hồ + icon hệ thống, không khay); bấm hoặc Alt+Space mới mở dashboard 540 DIP (not rê để mở)
+- Viên thuốc: idle 128×26; rê 300 ms chỉ kéo dài một hàng (đồng hồ + icon hệ thống, không khay); bấm hoặc Alt+Space mới mở dashboard 540 DIP (not rê để mở); chiều cao pill lúc nhỏ và lúc kéo dài phải bằng nhau
+- Dashboard mở bằng Alt+Space không tự thu theo "chuột rời" khi chuột chưa vào: chỉ thu khi click ra ngoài, hoặc đã vào trong rồi rời ra, hoặc ESC
+- ESC thu dashboard/pill ở mọi chế độ; Settings có nút back + ESC về dashboard chính; mở app từ ô tìm thì pill tự thu lại (không dãn dài)
+- Khi dashboard xổ, cụm trái (thứ/ngày) và phải (icon hệ thống) dãn sát hai mép dashboard
+- Phím đánh thức pill khi tự ẩn: Ctrl+Alt+Space (not Shift+Space: nuốt dấu cách khi gõ; not phím Win: còn cần Start menu đến giai đoạn 2)
+- Menu chuột phải trên pill và menu nguồn ⏻ vẽ custom đồng bộ với pill (not menu native)
+- Footer thêm icon ngôn ngữ bàn phím: bấm chuyển nhanh hoặc mở Settings ngôn ngữ; thêm trang Thông báo (Windows + trình duyệt được cấp phép); thanh tìm cố định ở mọi trang
+- Ô tìm gõ được tiếng Việt có dấu; app/file/folder/extension không có icon thì dùng icon SVG mặc định theo loại
 - Tự ẩn: tick trong menu chuột phải (`HKCU\Software\WindyPill\AutoHide`); menu/bảng/ô nhập/kéo thanh trượt chặn thu
 - Bảng hệ thống: rời chuột đóng sau 800 ms (trừ khi đang gõ mật khẩu / nối Wi-Fi); icon hệ thống bấm trái mở bảng, chuột phải mở Settings Windows
-- Bluetooth không ghép đôi trong island (mở Settings); ô nhập lấy phím qua hook bàn phím khi có focus (vượt EVKey Telex)
+- Bluetooth không ghép đôi trong island (mở Settings; không bao giờ gọi `BluetoothSetServiceState`: từng làm AW-V80 mất âm thanh); ô nhập lấy phím qua hook bàn phím khi có focus (vượt EVKey Telex)
 - Taskbar: giữ Explorer, chỉ ẩn taskbar, trạng thái gốc ở `HKCU\Software\WindyPill`, khôi phục khi thoát/crash/đăng xuất, `--restore` để cứu
 - Dashboard nhiều trang lật bằng con lăn + cột chấm; trang 1 = ô tìm đa năng + dải app đang mở (thứ tự cố định, rê 400 ms hiện thumbnail DWM sống); trang 2 = ô Điều khiển nhanh; footer icon ⚙ ⌃ ⏻ ⊞, tắt được
 - Chuyển app: `SetForegroundWindow` + thử lại một lần với tiêm Alt; thu nhỏ thì `ShowWindowAsync(SW_RESTORE)`; không `ShowWindow` đồng bộ chéo tiến trình
@@ -29,50 +36,42 @@ Bản demo đã mở cho Bill (pid 14776 lúc 09:20); Bill đang thử, chưa b�
 - Mỗi phiên một mốc: sau đợt thử tay của Bill thì Save handoff rồi mở phiên mới
 - Trước khi build tính năng có UI: viết một đoạn hành vi cho Bill duyệt (thiếu bước này từng tốn 3 vòng sửa)
 - Agent Sonnet mặc định; Opus chỉ cho soát toàn nhánh và việc khó (hook, race, DWM); không resume agent có context > 250k
-- Brief ghi sẵn file:line và mẫu; review package `git diff -U3`; Minor không mở vòng sửa riêng, gom vào soát cuối
-- Song song bằng worktree (`isolation: worktree`) khi không chung file; build release một lần, Bill thử tay ≤ 15 điểm
+- Brief ghi sẵn file:line và mẫu; review package `git diff -U3`; Minor gom vào soát cuối; worktree song song khi không chung file; build release một lần, Bill thử tay ≤ 15 điểm
 - Khi spec không trả lời mà câu trả lời đổi thứ được build: dừng và hỏi Bill
 
 ## Roadmap
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn thử tay 7–15 của Task 11, Shift+`, báo cáo `phase0-results.md`
-2. [x] Overlay + tự ẩn (O1–O6)
-3. [x] Giai đoạn 1a · Bảng hệ thống
-4. [~] Giai đoạn 1b · Dashboard + chuyển app + tìm đa năng — code xong, chờ Bill thử tay, sửa lỗi thấy được, đo RAM, merge
-5. [ ] Giai đoạn 1c · Phần còn lại của MVP lõi (nhạc đang phát, timer, lịch…)
-6. [ ] Giai đoạn 2 · Thay taskbar
-7. [ ] Giai đoạn 3 · Tiện ích Windows (thông báo, chụp/quay, ghi âm, OCR…)
-8. [ ] Giai đoạn 4 · Online
-9. [ ] Giai đoạn 5 · Dashboard và công cụ dev
-10. [ ] Giai đoạn 6 · Nâng cao và phát hành
+2. [x] Overlay + tự ẩn (O1–O6); giai đoạn 1a · Bảng hệ thống
+3. [~] Giai đoạn 1b · Dashboard + chuyển app + tìm đa năng — sửa feedback + tính năng mới, thử tay lại, đo RAM, merge
+4. [ ] Giai đoạn 1c · Phần còn lại của MVP lõi (nhạc đang phát, timer, lịch…)
+5. [ ] Giai đoạn 2 · Thay taskbar
+6. [ ] Giai đoạn 3 · Tiện ích Windows (chụp/quay, ghi âm, OCR…)
+7. [ ] Giai đoạn 4 · Online; 5 · Dashboard và công cụ dev; 6 · Nâng cao và phát hành
 
 ## Next session
-1. Bill thử `target-1b/release/windypill.exe` theo `manual-test-final.md` (thoát bản cũ bằng event `Local\WindyPill.Quit`, mở bản mới bằng `& explorer.exe <exe>`); ghi kết quả vào `docs/spike/dashboard-modules-results.md`
-2. Sửa lỗi Bill thấy, build lại release (bản cũ pid 10908 từng khoá `target/release`: build vào `--target-dir target-1b` hoặc thoát nó trước)
-3. Chạy `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (mặt DComp mới lớn thường trực +2,4 MB, chưa đo); vượt thì cấp phát mặt lớn lúc mở dashboard
-4. Merge `feat/dashboard-modules` vào `main`, rồi lên kế hoạch 1c
+1. Bill thử tay bản vừa build (chạy `target-1b\release\windypill.exe`), báo lỗi còn lại: (a) PillHeight 32 → pill rê dài cao bằng pill nhỏ, mở app từ ô tìm xong pill không dãn lại; (b) Alt+Space mở dashboard rồi để yên không tự thu, ESC thu, Settings từ dashboard có hàng ← Dashboard và ESC quay về, Ctrl+Alt+Space hiện lại pill tự ẩn; (c) dashboard xổ: ngày sát trái, icon hệ thống sát phải; (d) ô tìm gõ Telex ra chữ có dấu, kết quả file/thư mục/app thiếu icon hiện SVG mặc định
+2. Viết đoạn hành vi nhóm e (menu custom, icon ngôn ngữ footer, thanh tìm cố định, trang Thông báo) cho Bill duyệt, khảo sát `UserNotificationListener` trước (xem Open), rồi build từng tính năng, mỗi tính năng một commit
+3. Sau khi Bill duyệt: build release `--target-dir target-1b`, thử tay phần chưa thử của `manual-test-final.md`; ghi kết quả vào `docs/spike/dashboard-modules-results.md`
+4. Chạy `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (mặt DComp lớn thường trực +2,4 MB chưa đo; vượt thì cấp phát lúc mở dashboard), rồi merge vào `main` và lên kế hoạch 1c
 
 ## Open
+- Trang Thông báo: thông báo Windows cần `UserNotificationListener` (thường đòi app có package identity + cấp quyền), thông báo trình duyệt không đọc được nếu thiếu extension — cần khảo sát và Bill chọn phạm vi trước khi build.
 - Bill quyết: Customize bỏ hai dòng chú thích `Viên thuốc`/`Vạch thu nhỏ` (để chứa công tắc footer) — giữ hay trả lại + cho bảng cuộn?
-- Bill quyết: > 6 cửa sổ thì 3 thumbnail + danh sách tiêu đề (đang làm) hay 6 thumbnail + danh sách?
-- Bill quyết: bấm hàng 1 của bảng đang mở có chuyển sang dashboard không; có cần UI `Không tìm thấy` khi mở/launch lỗi (hiện chỉ log).
+- Bill quyết: > 6 cửa sổ thì 3 thumbnail + danh sách tiêu đề (đang làm) hay 6 thumbnail + danh sách? Và: bấm hàng 1 của bảng đang mở có chuyển sang dashboard không; có cần UI `Không tìm thấy` khi mở/launch lỗi (hiện chỉ log).
 - Khay thiếu app không đăng ký lại khi nhận TaskbarCreated (NVDisplay.Container, PowerToys.Awake…): đề xuất đọc toolbar khay Explorer lúc khởi động — chờ duyệt. Icon exe làm mất trạng thái icon khay (OneDrive) — cần xác nhận chấp nhận. Chặn giai đoạn 2.
 
 ## Watch out
 - Git Bash lỗi fork: mọi lệnh dùng PowerShell; sửa file bằng Edit tool; commit message ghi file không BOM rồi `git commit -F`
 - Không thoát WindyPill bằng `Stop-Process`: dùng event `Local\WindyPill.Quit`; kẹt taskbar thì `windypill.exe --restore`; WindyPill đang chạy khoá exe release — không `cargo clean`, kiểm cảnh báo bằng `cargo check --release --all-targets`
-- `Local\WindyPill.DebugToggle` chỉ có ở bản debug; log khi Bill tự chạy ở LOCALAPPDATA thật, Claude không đọc được (nhờ Bill chép vào repo)
+- `Local\WindyPill.DebugToggle` chỉ có ở bản debug; log khi Bill tự chạy ở LOCALAPPDATA thật, Claude không đọc được (nhờ Bill chép vào repo); tool không gửi chuột tới island được: việc cần rê chuột nhờ Bill
 - Không dùng `f32::clamp` với cận tính ra (panic trong wndproc → abort, taskbar hiện lại): dùng `max().min()`; callback hệ thống bọc `worker::guard_callback`
-- Tool không gửi chuột tới island được: việc cần rê chuột phải nhờ Bill
-- windows-rs 0.62: `CreateBitmap`/`DrawText` trùng tên — ép về `&ID2D1DeviceContext` / `&ID2D1RenderTarget`
+- Chiều cao hàng 1 / pill kéo dài / bảng = `PillHeight` cấu hình qua `geometry::set_row_height_dip` (biến toàn cục, island đặt khi idle/Line hoặc bảng đóng về idle, không đổi giữa chừng khi bảng mở)
+- ESC chỉ tới island khi nó có focus bàn phím: dashboard và bảng mở từ dashboard (`back`) luôn xin focus; bảng hệ thống mở bằng icon (Âm lượng, Wi-Fi…) và pill rê dài chưa có ESC; hook chặn phím (`text_capture`) chỉ bật cho ô mật khẩu Wi-Fi (`PanelKind::Network`)
+- windows-rs 0.62: `CreateBitmap`/`DrawText` trùng tên — ép về `&ID2D1DeviceContext` / `&ID2D1RenderTarget`; chỉ mục Windows Search ~47 s mới thấy file mới: test dùng file có sẵn
 - Agent trong worktree không ghi được vào checkout chính (`.superpowers` git-ignored): report nằm trong worktree, controller chép sang; hai task cùng sửa `crates/platform/Cargo.toml` thì gộp feature tay
-- Chỉ mục Windows Search mất ~47 s mới thấy file mới tạo: test file dùng file đã có sẵn
-- Khi nhờ Bill thử một danh sách app: dặn mở app trước rồi mới bấm Làm mới
-- Không bao giờ gọi `BluetoothSetServiceState` (từng làm AW-V80 mất dịch vụ âm thanh)
-- Giới hạn dùng 5 giờ cắt agent giữa chừng: việc đã làm còn trong worktree, resume bằng SendMessage
 
 ## Pointers
 - `.superpowers/sdd/2026-12-01-dashboard-modules/` (git-ignored): `progress.md` sổ (mọi `Ruling:`, Minor), `final-review.md` (soát toàn nhánh + bảng triage + 15 điểm thử tay), `manual-test-final.md`, `task-N-report/review.md`
-- `docs/spike/dashboard-modules-results.md` — kết quả 1b + danh sách Ruling; `docs/spike/system-panels-results.md` — 1a; `docs/spike/phase0-results.md` — Cổng A
-- `docs/superpowers/specs/2026-12-01-dashboard-modules-design.md` — spec 1b; `docs/superpowers/plans/2026-12-01-dashboard-modules.md` — plan 1b
+- `docs/spike/dashboard-modules-results.md` (1b + Ruling), `system-panels-results.md` (1a), `phase0-results.md` (Cổng A); spec/plan 1b ở `docs/superpowers/{specs,plans}/2026-12-01-dashboard-modules*.md`
 - `apps/windypill/src/dashboard.rs` + `main.rs` — nối dashboard; `crates/core/src/panel/dashboard.rs` — model; `crates/render/src/thumbs.rs` — thumbnail DWM; `crates/platform/src/windows_watch.rs` — theo dõi/chuyển cửa sổ
 - `WDI — Overall Plan.md` (gốc repo, chưa commit) — kế hoạch tổng; `tools/perf/measure.ps1` — đo RAM/CPU
