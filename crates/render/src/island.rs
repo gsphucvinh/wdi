@@ -1581,6 +1581,12 @@ impl Inner {
                 if self.page.is_none() || !content.contains(x, y) {
                     return false;
                 }
+                // Cột chấm trang (mép phải vùng trang): luôn lật trang, dù trang dài hay có danh sách cuộn.
+                if x >= content.right - dip_to_px(windypill_core::panel::layout::PAGE_DOTS_DIP, scale)
+                    && y - content.top < p.layout.page_viewport_height()
+                {
+                    return true;
+                }
                 // Footer ghim: con lăn luôn lật trang (chỉ khung nội dung mới cuộn danh sách).
                 if p.layout.footer_range().is_some() && y - content.top >= p.layout.page_viewport_height() {
                     return true;
