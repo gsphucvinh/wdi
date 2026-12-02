@@ -1,13 +1,13 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-03 02:30
+Updated: 2026-12-03 04:10
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-modules` (HEAD 08b8af7, chưa merge): dashboard, tìm thông minh, trang Thông báo (con lăn, nút xoá, thanh tìm ghim, lật trang vòng tròn), badge thông báo theo app trên pill và ô app; test xanh, build `target-1b/release/windypill.exe`.
-Bill thử badge: icon + số hiện trên pill, đóng Zalo thì pill co lại, dashboard có badge ổn. Còn 3 phản hồi về bố cục pill khi dãn (xem Next session).
+Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-modules` (HEAD c307879, chưa merge): dashboard, tìm thông minh, trang Thông báo, badge thông báo theo app (pill idle, pill dãn, dashboard); test xanh, build `target-1b/release/windypill.exe`.
+Bill thử tay bố cục badge mới, rê zoom và bấm-xoá: ổn (với thông báo giả). Xoá thông báo thật qua Windows chưa thử.
 
 ## Decisions
 **Sản phẩm**
@@ -33,7 +33,7 @@ Bill thử badge: icon + số hiện trên pill, đóng Zalo thì pill co lại,
 - Con lăn (Bill duyệt A): trên hàng thông báo chỉ cuộn; trên thanh tìm/tiêu đề/footer/cột chấm lật trang; hàng thông báo chừa cột chấm
 - Thông báo: bấm hàng = mở app + xoá; "Xoá" từng hàng chỉ hiện khi rê; "Xoá tất cả" nhỏ ở góc tiêu đề
 - Module kéo-thả như ảnh mẫu "Cloud Platform Dashboard"; chỉ sắp xếp trong một trang, sang trang khác dùng nút "Add"; phạm vi chưa duyệt (xem Open)
-- Badge thông báo (Bill duyệt): icon theo từng app kèm chấm đỏ có số (9+), chỉ app đang có cửa sổ mở, tối đa 3, mới nhất trước; pill idle: đồng hồ trái | vạch | icon phải; bấm icon = chuyển tới cửa sổ app; ô app dashboard cũng có badge; nguồn = `UserNotificationListener` (không đọc được badge overlay taskbar)
+- Badge thông báo (Bill duyệt): icon theo từng app kèm chấm đỏ có số (9+), chỉ app đang có cửa sổ mở, tối đa 3, mới nhất trước; pill idle: đồng hồ trái | vạch | icon phải; pill dãn/dashboard: [ngày] [đồng hồ] | [badge] [icon hệ thống], pill dãn rộng thêm đúng phần badge (`expanded_w_dip`), idle vùng đồng hồ ≤ 84 DIP; rê icon = phóng ~18% (tức thì, không timer); bấm icon = xoá mọi thông báo của app (icon rời pill) rồi chuyển tới cửa sổ app; ô app dashboard cũng có badge; nguồn = `UserNotificationListener` (không đọc được badge overlay taskbar)
 
 **Cách làm**
 - Mỗi phiên một mốc: sau đợt thử tay của Bill thì Save handoff rồi mở phiên mới; trước khi build tính năng có UI viết đoạn hành vi cho Bill duyệt; khi spec không trả lời mà đổi thứ được build: hỏi Bill
@@ -42,21 +42,20 @@ Bill thử badge: icon + số hiện trên pill, đóng Zalo thì pill co lại,
 ## Roadmap
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn thử tay 7–15 của Task 11, Shift+`, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn; giai đoạn 1a · Bảng hệ thống
-3. [~] Giai đoạn 1b · Dashboard + chuyển app + tìm đa năng + badge — còn sửa bố cục pill (Next 1), trigger làm mới badge, thử tay lại, đo RAM, merge
+3. [~] Giai đoạn 1b · Dashboard + chuyển app + tìm đa năng + badge — còn trigger làm mới badge, thử xoá thông báo thật, thử tay phần còn lại, đo RAM, merge
 3b. [ ] Dashboard dạng module kéo-thả (nền tảng cho 1c) — cần brainstorm + spec trước
 4. [ ] Giai đoạn 1c · Nhạc đang phát, timer, lịch…
 5. [ ] Giai đoạn 2 · Thay taskbar
 6. [ ] Giai đoạn 3 · Tiện ích Windows; 4 · Online; 5 · Dashboard và công cụ dev; 6 · Nâng cao và phát hành
 
 ## Next session
-1. Sửa bố cục pill có badge theo phản hồi Bill (`crates/core/src/geometry.rs`: `badge_*`, `clock_rect_for`, `date_rect_w`, `sys_icon_slot_w`; vẽ ở `crates/render/src/gfx.rs` khối "Huy hiệu"): (a) idle: vùng đồng hồ vừa chữ, hai bên đồng hồ/icon cân đều, không để lề trái đồng hồ quá rộng (hiện vùng trái cố định 128 DIP); (b) pill dãn (rê): vẫn giữ icon badge, bấm được (hiện mờ dần rồi mất nên không bấm được; hit-test `hit_test`/`badge_at` chỉ ở idle); trình Bill bản vẽ bố cục trước (xem Open)
+1. Nhờ Bill thử xoá thông báo thật: nhắn Zalo cho chính mình, bấm badge, kiểm tra thông báo mất khỏi trung tâm thông báo và icon rời pill
 2. Chọn trigger làm mới badge lúc nghỉ (hiện chỉ đọc khi khởi động, khi dãn, khi mở dashboard, khi xoá): thử bắt cửa sổ toast hiện (`windows_watch`/`taskbar.rs` có hook `EVENT_OBJECT_SHOW`) rồi đọc một lần; `NotificationChanged` không dùng được cho app không đóng gói
 3. Xếp hạng tìm theo app hay mở: chỉ làm khi Bill đồng ý lưu lịch sử cục bộ
 4. Brainstorm + viết kiến trúc module kéo-thả (grid ô, lưu bố cục, nút Add) cho Bill duyệt, chưa code
 5. Build release `--target-dir target-1b`, Bill thử tay phần còn lại của `manual-test-final.md`; `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer`; ghi `docs/spike/dashboard-modules-results.md`; merge `main`
 
 ## Open
-- Bố cục pill dãn khi có badge: đề xuất [ngày] [đồng hồ] [vạch] [icon badge] [icon hệ thống], hai cụm cân hai bên đồng hồ; lời Bill "icon thông báo bên trái đồng hồ và bên phải icon hệ thống" còn mơ hồ — hỏi lại trước khi code. Chặn Next 1.
 - Module kéo-thả: ra ngay trong 1b hay giai đoạn riêng (3b)? Module đầu tiên, kích thước ô? Chặn 3b và 1c.
 - Bill quyết: > 6 cửa sổ thì 3 thumbnail + danh sách hay 6 thumbnail + danh sách; bấm hàng 1 của bảng đang mở có chuyển sang dashboard không; có cần UI `Không tìm thấy` khi mở app lỗi.
 - Khay thiếu app không đăng ký lại khi nhận TaskbarCreated: đề xuất đọc toolbar khay Explorer lúc khởi động; icon exe làm mất trạng thái icon khay (OneDrive) — chờ Bill duyệt. Chặn giai đoạn 2.
@@ -65,7 +64,7 @@ Bill thử badge: icon + số hiện trên pill, đóng Zalo thì pill co lại,
 - Git Bash lỗi fork: mọi lệnh dùng PowerShell; sửa file bằng Edit tool; commit message ghi file không BOM rồi `git commit -F`
 - Không thoát WindyPill bằng `Stop-Process`: dùng event `Local\WindyPill.Quit`; kẹt taskbar thì `windypill.exe --restore`; app đang chạy khoá exe release nên thoát trước khi build; không `cargo clean`
 - Thông báo giả để thử: đặt `WINDYPILL_FAKE_NOTIFS=30` rồi chạy exe (`crates/platform/src/notifications.rs`, id ≥ 0xF0000000, xoá không gọi Windows); tên giả Zalo/Outlook/Teams/Windows khớp app theo tên
-- Pill idle rộng thêm bằng biến toàn cục `badge_ext_dip` (như `set_row_height_dip`, đặt qua `Island::set_badges`); `shape_idle_for` đã cộng sẵn, `clock_rect_for` dịch đồng hồ sang trái
+- Pill rộng thêm bằng biến toàn cục `badge_ext_dip` (đặt qua `Island::set_badges`); `shape_idle_for`, `shape_expanded`, `shape_panel` đã cộng sẵn, `clock_rect_for` dịch đồng hồ sang trái; thông báo giả đã xoá nhớ trong `FAKE_GONE` (`notifications.rs`)
 - Log khi Bill tự chạy ở LOCALAPPDATA thật, Claude không đọc được; tool không gửi chuột tới island được: việc cần rê chuột nhờ Bill; khi app chạy, taskbar ẩn nên UIA/MSAA không thấy `Shell_TrayWnd`
 - Không dùng `f32::clamp` với cận tính ra (panic trong wndproc): dùng `max().min()`; callback hệ thống bọc `worker::guard_callback`
 - Chiều cao hàng 1 / pill kéo dài / bảng = `PillHeight` qua `geometry::set_row_height_dip`; ESC chỉ tới island khi có focus bàn phím (bảng mở bằng icon và pill rê dài chưa có ESC)
