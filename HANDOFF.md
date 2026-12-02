@@ -1,5 +1,5 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-03 05:00
+Updated: 2026-12-03 05:20
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
@@ -32,7 +32,7 @@ Bill thử tay: bố cục badge, rê zoom, bấm-xoá và trigger làm mới ba
 - Khung nhìn cố định 320 DIP (`DASH_VIEWPORT_DIP`); thanh tìm ghim đỉnh, khoảng dưới thanh tìm 8 DIP; ô tìm gõ được tiếng Việt, tìm thông minh offline (bí danh, chữ cái đầu, sai thứ tự, gõ nhầm)
 - Con lăn (Bill duyệt A): trên hàng thông báo chỉ cuộn; trên thanh tìm/tiêu đề/footer/cột chấm lật trang; hàng thông báo chừa cột chấm
 - Thông báo: bấm hàng = mở app + xoá; "Xoá" từng hàng chỉ hiện khi rê; "Xoá tất cả" nhỏ ở góc tiêu đề
-- Module kéo-thả như ảnh mẫu "Cloud Platform Dashboard"; chỉ sắp xếp trong một trang, sang trang khác dùng nút "Add"; phạm vi chưa duyệt (xem Open)
+- Module kéo-thả như ảnh mẫu "Cloud Platform Dashboard" (chỉ sắp xếp trong một trang, sang trang khác dùng nút "Add") bị hoãn: Bill chọn "từ từ làm", đi tiếp theo plan lớn; hiện trang 2 chỉ có menu chuột phải Bỏ ghim/Dời trái/Dời phải
 - Badge thông báo (Bill duyệt): icon theo từng app kèm chấm đỏ có số (9+), chỉ app đang có cửa sổ mở, tối đa 3, mới nhất trước; pill idle: đồng hồ trái | vạch | icon phải; pill dãn/dashboard: [ngày] [đồng hồ] | [badge] [icon hệ thống], pill dãn rộng thêm đúng phần badge (`expanded_w_dip`), idle vùng đồng hồ ≤ 84 DIP; rê icon = phóng ~18% (tức thì, không timer); bấm icon = xoá mọi thông báo của app (icon rời pill) rồi chuyển tới cửa sổ app; ô app dashboard cũng có badge; nguồn = `UserNotificationListener` (không đọc được badge overlay taskbar)
 
 **Cách làm**
@@ -43,8 +43,8 @@ Bill thử tay: bố cục badge, rê zoom, bấm-xoá và trigger làm mới ba
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn thử tay 7–15 của Task 11, Shift+`, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn; giai đoạn 1a · Bảng hệ thống
 3. [~] Giai đoạn 1b · Dashboard + chuyển app + tìm đa năng + badge — còn thử tay phần còn lại của `manual-test-final.md`, đo RAM, merge
-3b. [ ] Dashboard dạng module kéo-thả (nền tảng cho 1c) — cần brainstorm + spec trước
-4. [ ] Giai đoạn 1c · Nhạc đang phát, timer, lịch…
+4. [ ] Giai đoạn 1c · Nhạc đang phát, timer, lịch… (Overall Plan, mục Danh mục module + Lộ trình)
+4b. [ ] Module kéo-thả (hoãn, làm sau khi có vài module 1c) — brainstorm đã mở, xem Open
 5. [ ] Giai đoạn 2 · Thay taskbar
 6. [ ] Giai đoạn 3 · Tiện ích Windows; 4 · Online; 5 · Dashboard và công cụ dev; 6 · Nâng cao và phát hành
 
@@ -52,10 +52,10 @@ Bill thử tay: bố cục badge, rê zoom, bấm-xoá và trigger làm mới ba
 1. Build release `--target-dir target-1b`, Bill thử tay phần còn lại của `manual-test-final.md`; sửa lỗi nếu có
 2. Đo `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (kiểm 0 timer lúc nghỉ sau khi thêm trigger toast); ghi `docs/spike/dashboard-modules-results.md`; merge `main`
 3. Xếp hạng tìm theo app hay mở: chỉ làm khi Bill đồng ý lưu lịch sử cục bộ
-4. Brainstorm + viết kiến trúc module kéo-thả (grid ô, lưu bố cục, nút Add) cho Bill duyệt, chưa code
+4. Sau khi merge 1b: mở giai đoạn 1c — đọc "Danh mục module" trong `WDI — Overall Plan.md`, brainstorm module đầu tiên (đề xuất nhạc đang phát hoặc timer), viết đoạn hành vi cho Bill duyệt trước khi code
 
 ## Open
-- Module kéo-thả: ra ngay trong 1b hay giai đoạn riêng (3b)? Module đầu tiên, kích thước ô? Chặn 3b và 1c.
+- Module kéo-thả (hoãn): Bill chưa trả lời vì sao cần kéo-thả và đang vướng gì với menu chuột phải; chưa dán lại ảnh mẫu. Tìm hiểu: chỉ đổi thứ tự (rẻ) hay ô nhiều cỡ 2×1/2×2 (đổi cách lưu và vẽ); kéo chuột phải đi cùng con lăn lật trang. Chặn 4b.
 - Bill quyết: > 6 cửa sổ thì 3 thumbnail + danh sách hay 6 thumbnail + danh sách; bấm hàng 1 của bảng đang mở có chuyển sang dashboard không; có cần UI `Không tìm thấy` khi mở app lỗi.
 - Khay thiếu app không đăng ký lại khi nhận TaskbarCreated: đề xuất đọc toolbar khay Explorer lúc khởi động; icon exe làm mất trạng thái icon khay (OneDrive) — chờ Bill duyệt. Chặn giai đoạn 2.
 
