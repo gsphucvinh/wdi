@@ -21,7 +21,7 @@ use crate::module::search::{
 };
 use crate::module::{
     commands, fold, tile, title, Cmd, CommandSpec, MediaCmd, ModuleId, ModuleLayout, SnapshotFill, SysSnapshot,
-    TileCmd, TileSpec, TimerInfo, BATTERY, BLUETOOTH, CLOCK, MEDIA, TIMER, TIMER_DEFAULT_MIN, VOLUME, WIFI,
+    TileCmd, TileSpec, TimerInfo, BATTERY, BLUETOOTH, CLOCK, MEDIA, MIC, TIMER, TIMER_DEFAULT_MIN, VOLUME, WIFI,
 };
 
 /// `TAG_FILL`: `SnapshotFill` đọc ở luồng phụ khi dashboard mở.
@@ -541,6 +541,11 @@ impl DashboardModel {
                 out.push(Action::Close);
                 out
             }
+            Cmd::MicMute(m) => {
+                let mut out = self.mic_cmd(m);
+                out.push(Action::Close);
+                out
+            }
             Cmd::Timer(n) => {
                 let mut out = self.timer_cmd(n);
                 out.push(Action::Close);
@@ -572,8 +577,18 @@ impl DashboardModel {
                 let next = if self.snapshot.timer.is_some() { None } else { Some(TIMER_DEFAULT_MIN) };
                 self.timer_cmd(next)
             }
+            MIC => match self.snapshot.mic_muted {
+                Some(m) => self.mic_cmd(!m),
+                None => Vec::new(),
+            },
             _ => Vec::new(),
         }
+    }
+
+    /// Tắt/bật micro; ô đổi ngay (lạc quan).
+    fn mic_cmd(&mut self, muted: bool) -> Vec<Action> {
+        self.snapshot.mic_muted = Some(muted);
+        vec![Action::SetMic(muted)]
     }
 
     /// Lệnh nhạc; phát/dừng cập nhật ô ngay (lạc quan). Không có app nhạc thì không làm gì.

@@ -13,7 +13,7 @@ use windows::Win32::Media::Audio::Endpoints::{
     IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl,
 };
 use windows::Win32::Media::Audio::{
-    eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator,
+    eCapture, eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator,
     IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, AUDIO_VOLUME_NOTIFICATION_DATA,
     DEVICE_STATE, DEVICE_STATE_ACTIVE,
 };
@@ -99,6 +99,22 @@ pub fn set_master(level: f32) -> Result<()> {
 
 pub fn set_mute(m: bool) -> Result<()> {
     write_mute(&endpoint_volume()?, m)
+}
+
+fn capture_volume() -> Result<IAudioEndpointVolume> {
+    unsafe {
+        let dev = enumerator()?.GetDefaultAudioEndpoint(eCapture, eCommunications)?;
+        dev.Activate(CLSCTX_ALL, None)
+    }
+}
+
+/// Micro mặc định đang tắt tiếng không; None khi không có micro.
+pub fn mic_muted() -> Option<bool> {
+    unsafe { Some(capture_volume().ok()?.GetMute().ok()?.as_bool()) }
+}
+
+pub fn set_mic_mute(m: bool) -> Result<()> {
+    write_mute(&capture_volume()?, m)
 }
 
 fn device_id(d: &IMMDevice) -> Option<String> {

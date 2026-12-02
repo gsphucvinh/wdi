@@ -1,4 +1,4 @@
-﻿# Thử tay giai đoạn 1c (nhánh `feat/1c-modules`)
+# Thử tay giai đoạn 1c (nhánh `feat/1c-modules`)
 
 Exe: `target-1c\release\windypill.exe` (thoát bản đang chạy bằng event `Local\WindyPill.Quit` trước khi chạy).
 Muốn thử nhạc mà không mở app nhạc: đặt `WINDYPILL_FAKE_MEDIA=1` trước khi chạy exe.
@@ -22,4 +22,8 @@ Muốn thử nhạc mà không mở app nhạc: đặt `WINDYPILL_FAKE_MEDIA=1` 
 12. CPU nghỉ khi không có hẹn giờ vẫn 0 timer (không thêm timer lúc nghỉ).
 
 ## Chung
-13. Trang 2 giờ có 7 ô (2 hàng): Wi-Fi, Bluetooth, Âm lượng, Pin, Đồng hồ, Nhạc, Hẹn giờ; chuột phải ô Nhạc/Hẹn giờ có Bỏ ghim/Dời; ô `+` đưa lại.
+13. Trang 2 giờ có 8 ô (2 hàng): Wi-Fi, Bluetooth, Âm lượng, Pin, Đồng hồ, Nhạc, Hẹn giờ, Micro; chuột phải ô Nhạc/Hẹn giờ có Bỏ ghim/Dời; ô `+` đưa lại.
+
+## Micro (ô "Micro")
+14. Bấm ô Micro: đổi "Đang bật" <-> "Đã tắt", dashboard giữ nguyên; mở Settings > Âm thanh > Đầu vào thấy micro mặc định tắt/bật theo. Gõ mic -> "Tắt micro"/"Bật micro" -> Enter. Máy không có micro: không có ô.
+15. Toast hết giờ: đặt hẹn giờ 5 phút, hết giờ phải có toast "Hẹn giờ - Đã hết giờ" (nếu không: spike.log dòng toast_failed).

@@ -760,6 +760,9 @@ impl App {
                     run_in_background(hwnd, TAG_DONE, move || ("media_cmd", windypill_platform::media::send(cmd)));
                 }
                 Action::SetTimer(minutes) => self.set_user_timer(minutes),
+                Action::SetMic(m) => {
+                    run_in_background(hwnd, TAG_DONE, move || ("mic_mute", audio::set_mic_mute(m)));
+                }
                 Action::SaveUsage(text) => {
                     if let Err(e) = windypill_platform::usage_file::save(&text) {
                         log_line(&format!("usage_save_failed {e}"));

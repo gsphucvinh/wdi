@@ -50,7 +50,7 @@ fn missing_key_gives_default() {
     assert_eq!(load_modules_from(&key.0), ModuleLayout::default_core());
     let order = load_modules_from(&key.0).pinned();
     assert_eq!(order.first(), Some(&WIFI));
-    assert_eq!(order.last(), Some(&TIMER));
+    assert_eq!(order.last(), Some(&windypill_core::module::MIC));
 }
 
 #[test]

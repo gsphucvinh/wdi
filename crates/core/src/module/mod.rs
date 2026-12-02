@@ -11,5 +11,5 @@ pub use core_modules::{
     TimerInfo, TIMER_DEFAULT_MIN,
 };
 pub use registry::{
-    ModuleId, ModuleLayout, ModuleLevel, TileCmd, BATTERY, BLUETOOTH, CLOCK, CORE, MEDIA, TIMER, VOLUME, WIFI,
+    ModuleId, ModuleLayout, ModuleLevel, TileCmd, BATTERY, BLUETOOTH, CLOCK, CORE, MEDIA, MIC, TIMER, VOLUME, WIFI,
 };

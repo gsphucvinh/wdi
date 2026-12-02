@@ -226,6 +226,8 @@ pub enum Action {
     Media(crate::module::MediaCmd),
     /// Đặt hẹn giờ `n` phút (`None` = huỷ); lớp app giữ timer một lần.
     SetTimer(Option<u32>),
+    /// Tắt (	rue) / bật (alse) tiếng micro mặc định.
+    SetMic(bool),
 }
 
 /// `Some("<redacted>")` thay cho mật khẩu thật.
@@ -296,6 +298,7 @@ impl fmt::Debug for Action {
             Self::SaveUsage(_) => f.write_str("SaveUsage(<redacted>)"),
             Self::Media(c) => f.debug_tuple("Media").field(c).finish(),
             Self::SetTimer(n) => f.debug_tuple("SetTimer").field(n).finish(),
+            Self::SetMic(m) => f.debug_tuple("SetMic").field(m).finish(),
         }
     }
 }

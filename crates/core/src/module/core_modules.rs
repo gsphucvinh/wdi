@@ -1,7 +1,7 @@
 //! Năm module lõi: ô trang Điều khiển nhanh (icon, tên, dòng phụ) và lệnh cho tìm kiếm, cùng phép so khớp
 //! không dấu dùng chung cho tìm kiếm đa năng.
 
-use super::registry::{ModuleId, BATTERY, BLUETOOTH, CLOCK, MEDIA, TIMER, VOLUME, WIFI};
+use super::registry::{ModuleId, BATTERY, BLUETOOTH, CLOCK, MEDIA, MIC, TIMER, VOLUME, WIFI};
 use crate::glyphs::{battery_svg, bluetooth_svg, volume_svg, wifi_svg, BtGlyph};
 use crate::panel::PowerMode;
 
@@ -30,6 +30,8 @@ pub struct SysSnapshot {
     pub media: Option<MediaInfo>,
     /// Hẹn giờ đang chạy; `None` = không có.
     pub timer: Option<TimerInfo>,
+    /// Micro mặc định: Some(true) = đang tắt; None = chưa đọc / không có micro.
+    pub mic_muted: Option<bool>,
 }
 
 /// Bài của phiên nhạc hiện tại (SMTC).
@@ -69,6 +71,7 @@ pub struct SnapshotFill {
     pub bt_device: Option<String>,
     pub volume: Option<(u8, bool)>,
     pub power_mode: Option<PowerMode>,
+    pub mic_muted: Option<bool>,
 }
 
 impl SysSnapshot {
@@ -80,6 +83,7 @@ impl SysSnapshot {
         self.volume = f.volume;
         self.power_mode = f.power_mode;
         self.media = f.media;
+        self.mic_muted = f.mic_muted;
     }
 }
 
@@ -104,6 +108,8 @@ pub enum Cmd {
     Media(MediaCmd),
     /// Đặt hẹn giờ `n` phút; `None` = huỷ.
     Timer(Option<u32>),
+    /// Tắt (	rue) / bật (alse) tiếng micro.
+    MicMute(bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -124,6 +130,7 @@ pub fn title(id: ModuleId) -> &'static str {
         CLOCK => "Đồng hồ",
         MEDIA => "Nhạc",
         TIMER => "Hẹn giờ",
+        MIC => "Micro",
         ModuleId(other) => other,
     }
 }
@@ -133,6 +140,10 @@ const CLOCK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 const NOTE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg>"##;
 
 const TIMER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12M6 21h12M7 3c0 5 5 6 5 9s-5 4-5 9M17 3c0 5-5 6-5 9s5 4 5 9"/></svg>"##;
+
+const MIC_SVG: &str = r##"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"#fff\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"9\" y=\"3\" width=\"6\" height=\"11\" rx=\"3\"/><path d=\"M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21\"/></svg>"##;
+
+const MIC_OFF_SVG: &str = r##"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"#fff\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"9\" y=\"3\" width=\"6\" height=\"11\" rx=\"3\"/><path d=\"M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M3 3l18 18\"/></svg>"##;
 
 const WEEKDAYS: [&str; 7] = ["Chủ nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy"];
 
@@ -194,6 +205,11 @@ pub fn tile(id: ModuleId, s: &SysSnapshot) -> Option<TileSpec> {
             };
             (TIMER_SVG.to_owned(), sub)
         }
+        MIC => match s.mic_muted {
+            None => return None,
+            Some(true) => (MIC_OFF_SVG.to_owned(), "Đã tắt".to_owned()),
+            Some(false) => (MIC_SVG.to_owned(), "Đang bật".to_owned()),
+        },
         _ => return None,
     };
     Some(TileSpec { module: id, icon, title: title(id).to_owned(), subtitle })
@@ -250,6 +266,11 @@ pub fn commands(id: ModuleId, s: &SysSnapshot) -> Vec<CommandSpec> {
                 out.push(spec(Cmd::Timer(Some(n)), t));
             }
         }
+        MIC => match s.mic_muted {
+            Some(false) => out.push(spec(Cmd::MicMute(true), "Tắt micro")),
+            Some(true) => out.push(spec(Cmd::MicMute(false), "Bật micro")),
+            None => {}
+        },
         _ => {}
     }
     out

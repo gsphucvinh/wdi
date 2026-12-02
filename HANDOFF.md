@@ -1,12 +1,12 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-03 08:10
+Updated: 2026-12-03 09:30
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-1a đã merge `main`. 1b ở `feat/dashboard-modules` (chưa merge, Bill đã thử tay badge OK). 1c ở `feat/1c-modules` (cắt từ 1b, HEAD a45c170 + doc): xếp hạng tìm theo lượt mở, ô Nhạc (SMTC), ô Hẹn giờ; test xanh, build `target-1c/release/windypill.exe`, chưa ai thử tay (xem `docs/spike/manual-test-1c.md`).
+1a đã merge `main`. 1b ở `feat/dashboard-modules` (chưa merge, Bill đã thử tay badge OK). 1c ở `feat/1c-modules` (cắt từ 1b, HEAD a45c170 + doc): xếp hạng tìm theo lượt mở, ô Nhạc (SMTC), ô Hẹn giờ, toast hết giờ, ô Micro; test xanh, build `target-1c/release/windypill.exe`, chưa ai thử tay (xem `docs/spike/manual-test-1c.md`).
 
 ## Decisions
 **Sản phẩm**
@@ -35,7 +35,8 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 - Badge thông báo (Bill duyệt): icon theo từng app kèm chấm đỏ có số (9+), chỉ app đang có cửa sổ mở, tối đa 3, mới nhất trước; pill idle: đồng hồ trái | vạch | icon phải; pill dãn/dashboard: [ngày] [đồng hồ] | [badge] [icon hệ thống], pill dãn rộng thêm đúng phần badge (`expanded_w_dip`), idle vùng đồng hồ ≤ 84 DIP; rê icon = phóng ~18% (tức thì, không timer); bấm icon = xoá mọi thông báo của app (icon rời pill) rồi chuyển tới cửa sổ app; ô app dashboard cũng có badge; nguồn = `UserNotificationListener` (không đọc được badge overlay taskbar)
 
 **Module 1c (Claude tự quyết lúc Bill ngủ, chờ Bill duyệt khi thử tay)**
-- Nhạc và Hẹn giờ là hai ô lõi cuối trang 2 (7 ô, 2 hàng); không panel riêng, không đụng pill. Chạm ô Nhạc = phát/dừng, dashboard giữ nguyên; Bài sau/Bài trước/Dừng/Phát nằm ở lệnh tìm ("Nhạc: Bài sau"). Chạm ô Hẹn giờ = 25 phút hoặc huỷ; lệnh tìm: 5/10/25/60 phút, Huỷ
+- Micro là ô lõi thứ 8 (Claude tự quyết): chạm = tắt/bật tiếng micro mặc định (kênh Communications), dashboard giữ nguyên; lệnh tìm "Tắt/Bật micro"; không có micro thì không có ô; chưa có theo dõi trực tiếp (đọc lúc mở dashboard)
+- Nhạc và Hẹn giờ là hai ô lõi cuối trang 2 (8 ô với Micro, 2 hàng); không panel riêng, không đụng pill. Chạm ô Nhạc = phát/dừng, dashboard giữ nguyên; Bài sau/Bài trước/Dừng/Phát nằm ở lệnh tìm ("Nhạc: Bài sau"). Chạm ô Hẹn giờ = 25 phút hoặc huỷ; lệnh tìm: 5/10/25/60 phút, Huỷ
 - Hẹn giờ: một `SetTimer` `USER_TIMER` (107), hết giờ = 3 tiếng bíp + toast Windows (Bill chọn; `crates/platform/src/toast.rs`, AUMID `WindyPill.App`, chưa thử tay); ô hiện giờ xong (không đếm ngược trực tiếp)
 - Xếp hạng tìm theo lượt mở (Bill đồng ý lưu cục bộ): `%LOCALAPPDATA%\WindyPill\usage.txt`, chỉ phá hoà trong cùng hạng khớp, nhóm Windows theo tên app, nhóm App theo parsing name; tối đa 400 khoá
 
@@ -53,7 +54,7 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 6. [ ] Giai đoạn 3 · Tiện ích Windows; 4 · Online; 5 · Dashboard và công cụ dev; 6 · Nâng cao và phát hành
 
 ## Next session
-1. Bill thử tay 1b (`manual-test-final.md`) rồi 1c (`docs/spike/manual-test-1c.md`, 13 điểm); sửa lỗi Bill báo, build lại `--target-dir target-1c`
+1. Bill thử tay 1b (`manual-test-final.md`) rồi 1c (`docs/spike/manual-test-1c.md`, 15 điểm); sửa lỗi Bill báo, build lại `--target-dir target-1c`
 2. Đo `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (0 timer lúc nghỉ, kể cả sau khi đặt/huỷ Hẹn giờ); ghi `docs/spike/dashboard-modules-results.md`; merge 1b rồi 1c vào `main`
 3. Thử toast hết giờ (đặt 5 phút, xem Action Center; nếu không hiện: kiểm tra spike.log dòng `toast_failed`); rồi module kế (Bill chưa thử tay nên build tiếp, thử gộp sau)
 

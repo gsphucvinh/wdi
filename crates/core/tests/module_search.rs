@@ -23,6 +23,7 @@ fn full() -> SysSnapshot {
         battery: Some((82, true)),
         power_mode: Some(PowerMode::Balanced),
         date: (2, 1, 12),
+        mic_muted: Some(false),
         ..SysSnapshot::default()
     }
 }
@@ -179,6 +180,7 @@ fn snapshot_apply_replaces_filled_fields() {
         volume: Some((30, false)),
         power_mode: Some(PowerMode::Saver),
         media: None,
+        mic_muted: Some(false),
     });
     assert_eq!(s.wifi_radio, Some(true));
     assert_eq!(s.ssid, None);

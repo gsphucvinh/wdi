@@ -859,6 +859,7 @@ impl Panels {
                 | Action::SaveUsage(_)
                 | Action::Media(_)
                 | Action::SetTimer(_)
+                | Action::SetMic(_)
                 | Action::SaveFooter(_)) => self.actions.push(a),
             }
         }

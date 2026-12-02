@@ -56,6 +56,7 @@ pub fn read_fill() -> SnapshotFill {
         bt_radio,
         bt_device,
         volume: audio::master().map(|(level, muted)| (percent(level), muted)),
+        mic_muted: audio::mic_muted(),
         power_mode: match power::power_mode() {
             ModeState::Mode(m) => Some(m),
             _ => None,
@@ -71,7 +72,7 @@ pub fn run_quick(cmd: Cmd) -> bool {
         Cmd::Mute(m) => audio::set_mute(m),
         Cmd::Power(mode) => power::set_power_mode(mode),
         // Nhạc và hẹn giờ chạy qua `Action::Media` / `Action::SetTimer`, không qua đường lệnh nhanh.
-        Cmd::Open(_) | Cmd::Media(_) | Cmd::Timer(_) => return false,
+        Cmd::Open(_) | Cmd::Media(_) | Cmd::Timer(_) | Cmd::MicMute(_) => return false,
     };
     match r {
         Ok(()) => true,
