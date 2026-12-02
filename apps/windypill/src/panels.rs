@@ -861,6 +861,8 @@ impl Panels {
                 | Action::SetTimer(_)
                 | Action::SetMic(_)
                 | Action::SetAwake(_)
+                | Action::SetPin(_)
+                | Action::PlainClipboard
                 | Action::SaveFooter(_)) => self.actions.push(a),
             }
         }

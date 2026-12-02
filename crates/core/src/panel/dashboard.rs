@@ -20,8 +20,8 @@ use crate::module::search::{
     build_results_with_usage, web_url, FileHit, FileState, Group, InstalledApp, SearchItem, Target, WebEngine,
 };
 use crate::module::{
-    commands, fold, tile, title, Cmd, CommandSpec, MediaCmd, ModuleId, ModuleLayout, SnapshotFill, SysSnapshot,
-    TileCmd, TileSpec, TimerInfo, BATTERY, BLUETOOTH, AWAKE, CLOCK, MEDIA, MIC, TIMER, TIMER_DEFAULT_MIN, VOLUME, WIFI,
+    commands, fold, tile, title, ClipState, Cmd, CommandSpec, MediaCmd, ModuleId, ModuleLayout, SnapshotFill, SysSnapshot,
+    TileCmd, TileSpec, TimerInfo, BATTERY, BLUETOOTH, AWAKE, CLOCK, MEDIA, MIC, PIN, PLAIN, TIMER, TIMER_DEFAULT_MIN, VOLUME, WIFI,
 };
 
 /// `TAG_FILL`: `SnapshotFill` đọc ở luồng phụ khi dashboard mở.
@@ -551,6 +551,16 @@ impl DashboardModel {
                 out.push(Action::Close);
                 out
             }
+            Cmd::Pin(on) => {
+                let mut out = self.pin_cmd(on);
+                out.push(Action::Close);
+                out
+            }
+            Cmd::PlainText => {
+                let mut out = self.plain_cmd();
+                out.push(Action::Close);
+                out
+            }
             Cmd::Timer(n) => {
                 let mut out = self.timer_cmd(n);
                 out.push(Action::Close);
@@ -587,8 +597,29 @@ impl DashboardModel {
                 None => Vec::new(),
             },
             AWAKE => self.awake_cmd(!self.snapshot.awake),
+            PIN => match self.snapshot.pin.as_ref().map(|p| p.on) {
+                Some(on) => self.pin_cmd(!on),
+                None => Vec::new(),
+            },
+            PLAIN => self.plain_cmd(),
             _ => Vec::new(),
         }
+    }
+
+    /// Ghim/bỏ ghim cửa sổ đích; ô đổi ngay. Không có cửa sổ đích thì không làm gì.
+    fn pin_cmd(&mut self, on: bool) -> Vec<Action> {
+        let Some(p) = self.snapshot.pin.as_mut() else { return Vec::new() };
+        p.on = on;
+        vec![Action::SetPin(on)]
+    }
+
+    /// Chuyển clipboard thành chữ thuần; clipboard không có chữ thì không làm gì.
+    fn plain_cmd(&mut self) -> Vec<Action> {
+        if self.snapshot.plain == ClipState::NoText {
+            return Vec::new();
+        }
+        self.snapshot.plain = ClipState::Done;
+        vec![Action::PlainClipboard]
     }
 
     /// Bật/tắt giữ máy thức; ô đổi ngay.

@@ -30,3 +30,10 @@ Muốn thử nhạc mà không mở app nhạc: đặt `WINDYPILL_FAKE_MEDIA=1` 
 
 ## Giữ máy thức
 16. Bấm ô "Giữ máy thức": ghi "Đang giữ thức", dashboard giữ nguyên. Chạy `powercfg /requests` (admin) thấy WindyPill giữ SYSTEM và DISPLAY; bấm lại là hết. Gõ `giu may` -> "Giữ máy thức"/"Tắt giữ máy thức". Thoát WindyPill thì tự hết giữ.
+
+
+## Ghim cửa sổ + Chữ thuần (build `target-1d`, spec `docs/superpowers/specs/2026-12-03-next-modules-spec.md`)
+17. Mở Notepad, bấm vào nó, rồi Alt+Space: ô "Ghim cửa sổ" ghi "Chạm để ghim: Notepad". Bấm ô: ghi "Đã ghim: Notepad"; đóng dashboard, mở cửa sổ khác chồng lên: Notepad vẫn nằm trên. Bấm lại để bỏ ghim. Gõ `ghim` -> "Ghim cửa sổ lên trên"/"Bỏ ghim cửa sổ" -> Enter cũng chạy.
+18. Cửa sổ chạy quyền admin: bấm ghim không có tác dụng (spike.log dòng `pin_failed`; ô chưa báo "Không ghim được", sẽ làm nếu Bill muốn). Không có cửa sổ app nào (chỉ desktop): ô ghi "Không có cửa sổ".
+19. Chép chữ có định dạng (bôi đậm/link từ web hoặc Word), mở dashboard: ô "Chữ thuần" ghi "Chạm để bỏ định dạng"; bấm: ghi "Đã chuyển"; dán vào Word: chỉ còn chữ thường. Gõ `dan chu` -> "Dán chữ thuần" -> Enter cũng chạy và đóng dashboard.
+20. Chép một ảnh rồi mở dashboard: ô "Chữ thuần" ghi "Không có chữ", bấm không làm gì, ảnh vẫn dán được. Trang 2 giờ 11 ô (3 hàng), không tràn khung nhìn.

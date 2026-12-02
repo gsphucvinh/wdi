@@ -1,5 +1,5 @@
 use windypill_core::module::{
-    ModuleId, ModuleLayout, ModuleLevel, TileCmd, BATTERY, BLUETOOTH, AWAKE, CLOCK, CORE, MEDIA, MIC, TIMER, VOLUME, WIFI,
+    ModuleId, ModuleLayout, ModuleLevel, TileCmd, BATTERY, BLUETOOTH, AWAKE, CLOCK, CORE, MEDIA, MIC, PIN, PLAIN, TIMER, VOLUME, WIFI,
 };
 
 fn store(pairs: &[(&str, u32)]) -> Vec<(String, u32)> {
@@ -9,7 +9,7 @@ fn store(pairs: &[(&str, u32)]) -> Vec<(String, u32)> {
 #[test]
 fn default_pins_core_in_order() {
     let l = ModuleLayout::default_core();
-    assert_eq!(l.pinned(), vec![WIFI, BLUETOOTH, VOLUME, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE]);
+    assert_eq!(l.pinned(), vec![WIFI, BLUETOOTH, VOLUME, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE, PIN, PLAIN]);
     assert_eq!(l.pinned(), CORE.to_vec());
     assert!(l.hidden().is_empty());
     assert_eq!(l.level(WIFI), ModuleLevel::Pinned);
@@ -19,11 +19,11 @@ fn default_pins_core_in_order() {
 fn unpin_then_pin_goes_last() {
     let mut l = ModuleLayout::default_core();
     l.unpin(VOLUME);
-    assert_eq!(l.pinned(), vec![WIFI, BLUETOOTH, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE]);
+    assert_eq!(l.pinned(), vec![WIFI, BLUETOOTH, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE, PIN, PLAIN]);
     assert_eq!(l.hidden(), vec![VOLUME]);
     assert_eq!(l.level(VOLUME), ModuleLevel::Hidden);
     l.pin(VOLUME);
-    assert_eq!(l.pinned(), vec![WIFI, BLUETOOTH, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE, VOLUME]);
+    assert_eq!(l.pinned(), vec![WIFI, BLUETOOTH, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE, PIN, PLAIN, VOLUME]);
     assert!(l.hidden().is_empty());
 }
 
@@ -31,28 +31,28 @@ fn unpin_then_pin_goes_last() {
 fn move_left_right_edges() {
     let mut l = ModuleLayout::default_core();
     assert_eq!(l.can_move(WIFI), (false, true));
-    assert_eq!(l.can_move(AWAKE), (true, false));
+    assert_eq!(l.can_move(PLAIN), (true, false));
     assert_eq!(l.can_move(VOLUME), (true, true));
     assert!(!l.move_left(WIFI));
-    assert!(!l.move_right(AWAKE));
+    assert!(!l.move_right(PLAIN));
     assert!(l.move_right(WIFI));
-    assert_eq!(l.pinned(), vec![BLUETOOTH, WIFI, VOLUME, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE]);
+    assert_eq!(l.pinned(), vec![BLUETOOTH, WIFI, VOLUME, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE, PIN, PLAIN]);
     assert!(l.move_left(CLOCK));
-    assert_eq!(l.pinned(), vec![BLUETOOTH, WIFI, VOLUME, CLOCK, BATTERY, MEDIA, TIMER, MIC, AWAKE]);
+    assert_eq!(l.pinned(), vec![BLUETOOTH, WIFI, VOLUME, CLOCK, BATTERY, MEDIA, TIMER, MIC, AWAKE, PIN, PLAIN]);
     // Hidden modules are skipped when moving and cannot move themselves.
     l.unpin(VOLUME);
     assert_eq!(l.can_move(VOLUME), (false, false));
     assert!(!l.move_left(VOLUME));
     assert!(l.move_left(CLOCK));
-    assert_eq!(l.pinned(), vec![BLUETOOTH, CLOCK, WIFI, BATTERY, MEDIA, TIMER, MIC, AWAKE]);
+    assert_eq!(l.pinned(), vec![BLUETOOTH, CLOCK, WIFI, BATTERY, MEDIA, TIMER, MIC, AWAKE, PIN, PLAIN]);
 }
 
 #[test]
 fn store_roundtrip() {
     let l = ModuleLayout::default_core();
     let (values, order) = l.to_store();
-    assert_eq!(order, "wifi,bluetooth,volume,battery,clock,media,timer,mic,awake");
-    assert_eq!(values.len(), 9);
+    assert_eq!(order, "wifi,bluetooth,volume,battery,clock,media,timer,mic,awake,pin,plain");
+    assert_eq!(values.len(), 11);
     assert!(values.iter().all(|(_, v)| *v == 2));
 
     let mut l = ModuleLayout::default_core();
@@ -67,7 +67,7 @@ fn store_roundtrip() {
 #[test]
 fn from_store_unknown_and_duplicate_ids() {
     let l = ModuleLayout::from_store(&[], Some("clock,zzz,clock,wifi"), &CORE);
-    assert_eq!(l.pinned(), vec![CLOCK, WIFI, BLUETOOTH, VOLUME, BATTERY, MEDIA, TIMER, MIC, AWAKE]);
+    assert_eq!(l.pinned(), vec![CLOCK, WIFI, BLUETOOTH, VOLUME, BATTERY, MEDIA, TIMER, MIC, AWAKE, PIN, PLAIN]);
     assert_eq!(l.level(ModuleId("zzz")), ModuleLevel::Off);
 }
 

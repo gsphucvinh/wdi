@@ -230,6 +230,10 @@ pub enum Action {
     SetMic(bool),
     /// Bật/tắt giữ máy thức.
     SetAwake(bool),
+    /// Ghim (`true`) / bỏ ghim cửa sổ đích (app nhớ cửa sổ dùng trước khi mở dashboard).
+    SetPin(bool),
+    /// Ghi lại clipboard chỉ còn chữ.
+    PlainClipboard,
 }
 
 /// `Some("<redacted>")` thay cho mật khẩu thật.
@@ -302,6 +306,8 @@ impl fmt::Debug for Action {
             Self::SetTimer(n) => f.debug_tuple("SetTimer").field(n).finish(),
             Self::SetMic(m) => f.debug_tuple("SetMic").field(m).finish(),
             Self::SetAwake(a) => f.debug_tuple("SetAwake").field(a).finish(),
+            Self::SetPin(a) => f.debug_tuple("SetPin").field(a).finish(),
+            Self::PlainClipboard => f.write_str("PlainClipboard"),
         }
     }
 }

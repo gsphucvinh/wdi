@@ -292,6 +292,8 @@ struct App {
     /// Hẹn giờ của người dùng (module Hẹn giờ): số phút đã đặt và giờ xong (giờ, phút cục bộ). Một `USER_TIMER`
     /// một lần; không đặt thì không timer.
     user_timer: Option<windypill_core::module::TimerInfo>,
+    /// Cửa sổ app dùng gần nhất (đích của ô Ghim cửa sổ); island nhận focus không xoá nó.
+    pin_target: Option<Wid>,
 }
 
 /// Tag của việc nền thuộc app (không gắn thế hệ bảng; bảng chỉ dùng 0x08xx–0x0Dxx).
@@ -765,6 +767,17 @@ impl App {
                         log_line("awake_failed");
                     }
                 }
+                Action::SetPin(on) => {
+                    let ok = self.pin_target.is_some_and(|w| windypill_platform::pinwin::set_pinned(w, on));
+                    if !ok {
+                        log_line("pin_failed");
+                    }
+                }
+                Action::PlainClipboard => {
+                    if !windypill_platform::plain_text::to_plain() {
+                        log_line("plain_text_failed");
+                    }
+                }
                 Action::SetMic(m) => {
                     run_in_background(hwnd, TAG_DONE, move || ("mic_mute", audio::set_mic_mute(m)));
                 }
@@ -968,7 +981,7 @@ impl App {
         // Cờ thu nhỏ có thể cũ (shell hook không báo thu nhỏ): đọc lại một lượt khi mở.
         self.refresh_minimized();
         let (snapshot, layout, apps, footer) =
-            (dashboard::initial_snapshot(self.bt_present, self.user_timer), self.modules.clone(), self.list.apps(), self.footer);
+            (dashboard::initial_snapshot(self.bt_present, self.user_timer, self.pin_info()), self.modules.clone(), self.list.apps(), self.footer);
         self.hover_pending = None;
         self.hover_sent = None;
         self.panels.toggle_with(
@@ -1041,7 +1054,11 @@ impl App {
             let iconic = unsafe { IsIconic(HWND(wid as *mut _)) }.as_bool();
             self.list.apply(WinEvent::Minimized(wid, iconic));
         }
-        self.list.apply(WinEvent::Activated(windows_watch::active_window()));
+        let active = windows_watch::active_window();
+        if active.is_some() {
+            self.pin_target = active;
+        }
+        self.list.apply(WinEvent::Activated(active));
         self.seeded_once = true;
         self.windows_dirty = true;
         log_line(&format!("windows_seeded n={}", self.list.windows().len()));
@@ -1053,6 +1070,7 @@ impl App {
         let mut active = None;
         if let WinEvent::Activated(Some(w)) = &e {
             active = Some(*w);
+            self.pin_target = Some(*w);
             // Cửa sổ lạ nhận focus (đổi desktop ảo, cửa sổ hiện muộn không bắt được): liệt kê lại.
             reseed = !self.list.windows().iter().any(|(x, _, _)| x == w);
         }
@@ -1184,6 +1202,17 @@ impl App {
     }
 
     /// Đặt (`Some(phút)`) hoặc huỷ hẹn giờ của người dùng.
+    /// Đích của ô Ghim cửa sổ: cửa sổ app dùng gần nhất còn sống (đã mất thì bỏ), đang ghim chưa, tên app.
+    fn pin_info(&mut self) -> Option<windypill_core::module::PinInfo> {
+        let w = self.pin_target?;
+        let Some(on) = windypill_platform::pinwin::is_pinned(w) else {
+            self.pin_target = None;
+            return None;
+        };
+        let name = self.list.windows().into_iter().find(|(x, _, _)| *x == w).map(|(_, _, app)| app)?;
+        Some(windypill_core::module::PinInfo { on, name })
+    }
+
     fn set_user_timer(&mut self, minutes: Option<u32>) {
         let hwnd = self.island.hwnd();
         match minutes.filter(|m| *m > 0) {
@@ -1866,7 +1895,7 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new(), toast_pending: false, user_timer: None };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new(), toast_pending: false, user_timer: None, pin_target: None };
     app.refresh_tray();
     app.refresh_system();
     // Icon Bluetooth hiện khi luồng phụ báo có adapter và đọc xong trạng thái (WinRT chặn, không làm chậm khởi động).

@@ -1,7 +1,7 @@
 //! Năm module lõi: ô trang Điều khiển nhanh (icon, tên, dòng phụ) và lệnh cho tìm kiếm, cùng phép so khớp
 //! không dấu dùng chung cho tìm kiếm đa năng.
 
-use super::registry::{ModuleId, AWAKE, BATTERY, BLUETOOTH, CLOCK, MEDIA, MIC, TIMER, VOLUME, WIFI};
+use super::registry::{ModuleId, AWAKE, BATTERY, BLUETOOTH, CLOCK, MEDIA, MIC, PIN, PLAIN, TIMER, VOLUME, WIFI};
 use crate::glyphs::{battery_svg, bluetooth_svg, volume_svg, wifi_svg, BtGlyph};
 use crate::panel::PowerMode;
 
@@ -34,6 +34,29 @@ pub struct SysSnapshot {
     pub mic_muted: Option<bool>,
     /// Đang giữ máy thức (trạng thái của chính WindyPill).
     pub awake: bool,
+    /// Cửa sổ dùng trước khi mở dashboard để ghim lên trên; `None` = không có cửa sổ phù hợp.
+    pub pin: Option<PinInfo>,
+    /// Clipboard có chữ để chuyển thành chữ thuần không.
+    pub plain: ClipState,
+}
+
+/// Cửa sổ đích của ô Ghim: đang ghim chưa, và tên app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinInfo {
+    pub on: bool,
+    pub name: String,
+}
+
+/// Trạng thái ô Chữ thuần.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ClipState {
+    /// Clipboard có chữ, chưa chuyển.
+    #[default]
+    Ready,
+    /// Vừa chuyển xong.
+    Done,
+    /// Clipboard không có chữ (ảnh, tệp, trống).
+    NoText,
 }
 
 /// Bài của phiên nhạc hiện tại (SMTC).
@@ -114,6 +137,10 @@ pub enum Cmd {
     MicMute(bool),
     /// Bật (	rue) / tắt giữ máy thức.
     Awake(bool),
+    /// Ghim (`true`) / bỏ ghim cửa sổ đích lên trên.
+    Pin(bool),
+    /// Ghi lại clipboard chỉ còn chữ.
+    PlainText,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -136,6 +163,8 @@ pub fn title(id: ModuleId) -> &'static str {
         TIMER => "Hẹn giờ",
         MIC => "Micro",
         AWAKE => "Giữ máy thức",
+        PIN => "Ghim cửa sổ",
+        PLAIN => "Chữ thuần",
         ModuleId(other) => other,
     }
 }
@@ -152,7 +181,11 @@ const MIC_OFF_SVG: &str = r##"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=
 
 const AWAKE_SVG: &str = r##"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" width=\"24\" height=\"24\" fill=\"none\" stroke=\"#fff\" stroke-width=\"1.8\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M7 17h10a4 4 0 0 0 .5-8 5.5 5.5 0 0 0-10.7 1A3.6 3.6 0 0 0 7 17z\"/></svg>"##;
 
-const WEEKDAYS: [&str; 7] = ["Chủ nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy"];
+const PIN_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l-1 6 3 3H7l3-3-1-6zM12 12v9"/></svg>"##;
+
+const PLAIN_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg>"##;
+
+const WEEKDAYS:[&str; 7] = ["Chủ nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy"];
 
 /// Ô của module; `None` khi máy không có phần cứng (Bluetooth không adapter, Pin không pin) hoặc id lạ.
 pub fn tile(id: ModuleId, s: &SysSnapshot) -> Option<TileSpec> {
@@ -221,6 +254,22 @@ pub fn tile(id: ModuleId, s: &SysSnapshot) -> Option<TileSpec> {
             let sub = if s.awake { "Đang giữ thức" } else { "Chạm để giữ thức" };
             (AWAKE_SVG.to_owned(), sub.to_owned())
         }
+        PIN => {
+            let sub = match &s.pin {
+                None => "Không có cửa sổ".to_owned(),
+                Some(p) if p.on => format!("Đã ghim: {}", p.name),
+                Some(p) => format!("Chạm để ghim: {}", p.name),
+            };
+            (PIN_SVG.to_owned(), sub)
+        }
+        PLAIN => {
+            let sub = match s.plain {
+                ClipState::Ready => "Chạm để bỏ định dạng",
+                ClipState::Done => "Đã chuyển",
+                ClipState::NoText => "Không có chữ",
+            };
+            (PLAIN_SVG.to_owned(), sub.to_owned())
+        }
         _ => return None,
     };
     Some(TileSpec { module: id, icon, title: title(id).to_owned(), subtitle })
@@ -283,6 +332,12 @@ pub fn commands(id: ModuleId, s: &SysSnapshot) -> Vec<CommandSpec> {
             None => {}
         },
         AWAKE => out.push(if s.awake { spec(Cmd::Awake(false), "Tắt giữ máy thức") } else { spec(Cmd::Awake(true), "Giữ máy thức") }),
+        PIN => match &s.pin {
+            Some(p) if p.on => out.push(spec(Cmd::Pin(false), "Bỏ ghim cửa sổ")),
+            Some(_) => out.push(spec(Cmd::Pin(true), "Ghim cửa sổ lên trên")),
+            None => {}
+        },
+        PLAIN => out.push(spec(Cmd::PlainText, "Dán chữ thuần")),
         _ => {}
     }
     out

@@ -7,9 +7,9 @@ mod registry;
 pub mod search;
 
 pub use core_modules::{
-    commands, fold, rank, tile, title, Cmd, CommandSpec, MediaCmd, MediaInfo, SnapshotFill, SysSnapshot, TileSpec,
+    commands, fold, rank, tile, title, ClipState, Cmd, CommandSpec, PinInfo, MediaCmd, MediaInfo, SnapshotFill, SysSnapshot, TileSpec,
     TimerInfo, TIMER_DEFAULT_MIN,
 };
 pub use registry::{
-    ModuleId, ModuleLayout, ModuleLevel, TileCmd, BATTERY, BLUETOOTH, AWAKE, CLOCK, CORE, MEDIA, MIC, TIMER, VOLUME, WIFI,
+    ModuleId, ModuleLayout, ModuleLevel, TileCmd, BATTERY, BLUETOOTH, AWAKE, CLOCK, CORE, MEDIA, MIC, PIN, PLAIN, TIMER, VOLUME, WIFI,
 };

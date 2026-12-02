@@ -11,6 +11,8 @@ pub mod hotkey;
 pub mod keyhook;
 pub mod media;
 pub mod net;
+pub mod pinwin;
+pub mod plain_text;
 pub mod power;
 pub mod radios;
 pub mod search_sources;
