@@ -52,8 +52,8 @@ use windypill_core::appearance::Appearance;
 use windypill_core::auto_hide::{Activity, AutoHide, Cmd, COLLAPSE_MS, REVEAL_MS};
 use windypill_core::geometry::{
     dashboard_content_max_px, dip_to_px, hit_test, hit_test_shown, idle_region, lerp_shape, panel_content_rect,
-    pill_rect, shape_expanded, shape_for_panel, shape_idle_for, shape_line, window_size_for_dashboard, Hit,
-    PillState, Rect, Shape,
+    pill_rect, set_row_height_dip, shape_expanded, shape_for_panel, shape_idle_for, shape_line,
+    window_size_for_dashboard, Hit, PillState, Rect, Shape,
 };
 use windypill_core::island_anim::{alphas, wheel_scroll, window_plan, Alphas, LIVE_ALPHA};
 use windypill_core::log;
@@ -289,6 +289,9 @@ struct Inner {
     cursor: Option<(i32, i32)>,
     tracking: bool,
     hover_pending: bool,
+    /// Sau khi mở app/cửa sổ từ bảng, chuột còn nằm trên viên thuốc không được tự dãn dài lại: chỉ hết chặn khi
+    /// chuột ra khỏi viên thuốc (hoặc rời cửa sổ).
+    hover_block: bool,
     leave_armed: bool,
     grace_armed: bool,
     hold_open: bool,
@@ -616,6 +619,11 @@ impl Inner {
     /// Giao diện mới (đã kẹp): nền, hình vạch (đang ở vạch thì chạy spring sang hình mới), tự ẩn.
     fn set_look(&mut self, a: Appearance) {
         let fill = (a.color.rgb(), a.opacity);
+        // Hàng 1 / viên thuốc kéo dài cao bằng idle; không đổi giữa chừng khi bảng hoặc viên thuốc kéo dài đang mở
+        // (đóng về idle sẽ đặt lại, xem `close_panel`).
+        if matches!(self.state, PillState::Idle | PillState::Line) {
+            set_row_height_dip(a.pill_height_dip);
+        }
         let old = std::mem::replace(&mut self.look, a);
         if self.fill != fill {
             self.fill = fill;
@@ -1017,6 +1025,9 @@ impl Inner {
         if !matches!(self.state, PillState::Panel(_)) {
             return;
         }
+        if to == PillState::Idle {
+            set_row_height_dip(self.look.pill_height_dip);
+        }
         // Liệt kê đủ: trạng thái mới (vd. `Line`) phải tự chọn hình đích ở đây.
         let (to, target) = match to {
             PillState::Idle => (PillState::Idle, self.idle_shape()),
@@ -1344,8 +1355,11 @@ impl Inner {
         let hit = self.hit(x, y);
         match self.state {
             PillState::Idle => {
+                if hit != Hit::Pill {
+                    self.hover_block = false;
+                }
                 if hit == Hit::Pill {
-                    if !self.hover_pending {
+                    if !self.hover_pending && !self.hover_block {
                         self.hover_pending = true;
                         self.set_timer(HOVER_TIMER, HOVER_MS);
                     }
@@ -1394,6 +1408,7 @@ impl Inner {
             return;
         }
         self.cursor = None;
+        self.hover_block = false;
         self.disarm_hover();
         self.pressed = None;
         match self.state {
@@ -1921,6 +1936,7 @@ impl Island {
                     cursor: None,
                     tracking: false,
                     hover_pending: false,
+                    hover_block: false,
                     leave_armed: false,
                     grace_armed: false,
                     hold_open: false,
@@ -1988,6 +2004,7 @@ impl Island {
     pub fn close_panel_keep_focus(&mut self, to: PillState) {
         self.run(|st| {
             st.prev_foreground = HWND::default();
+            st.hover_block = true;
             st.close_panel(to)
         });
     }

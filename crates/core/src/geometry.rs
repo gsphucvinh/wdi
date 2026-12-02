@@ -94,6 +94,29 @@ pub const OVERSHOOT_MAX: f32 = 1.06;
 pub const PANEL_TOP_GAP_DIP: f32 = 6.0;
 pub const PANEL_BOTTOM_PAD_DIP: f32 = 10.0;
 
+/// Chiều cao hàng 1 (DIP) = chiều cao viên thuốc idle đang cấu hình: viên thuốc kéo dài, bảng và dashboard
+/// phải cao đúng bằng idle (không nhảy cao khi rê). 0 bit = chưa đặt → `PILL_IDLE_DIP.1`. Island đặt khi giao
+/// diện đổi lúc idle/vạch, hoặc khi bảng đóng về idle (không đổi giữa chừng một bảng đang mở).
+static ROW_DIP_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn set_row_height_dip(h: f32) {
+    let h = h.max(PILL_HEIGHT_RANGE.0).min(PILL_HEIGHT_RANGE.1);
+    let h = if h.is_finite() { h } else { PILL_IDLE_DIP.1 };
+    ROW_DIP_BITS.store(h.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn row_height_dip() -> f32 {
+    match ROW_DIP_BITS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => PILL_IDLE_DIP.1,
+        b => f32::from_bits(b),
+    }
+}
+
+/// Chỗ dư (DIP) trong cửa sổ cho hàng 1 cao nhất cấu hình cho phép so với mặc định.
+fn row_slack_dip() -> f32 {
+    (PILL_HEIGHT_RANGE.1 - PILL_IDLE_DIP.1).max(0.0)
+}
+
 /// Hình viên thuốc (DIP): rộng, cao, bán kính góc, độ nâng.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
@@ -124,7 +147,8 @@ fn smallest_idle() -> Shape {
 
 /// Mở rộng một hàng: bo tròn hai đầu (bán kính nửa chiều cao).
 pub fn shape_expanded() -> Shape {
-    Shape { w: PILL_EXPANDED_DIP.0, h: PILL_EXPANDED_DIP.1, radius: PILL_EXPANDED_DIP.1 / 2.0, lift: 0.0 }
+    let h = row_height_dip();
+    Shape { w: PILL_EXPANDED_DIP.0, h, radius: h / 2.0, lift: 0.0 }
 }
 
 /// Vạch của trạng thái `Line`: cao `line_thickness_px` pixel vật lý, rộng `line_width_dip`, bán kính = nửa
@@ -138,7 +162,7 @@ pub fn shape_line(a: &Appearance, scale: f32) -> Shape {
 pub fn shape_panel(content_dip: f32) -> Shape {
     Shape {
         w: PILL_EXPANDED_DIP.0,
-        h: PILL_IDLE_DIP.1 + PANEL_TOP_GAP_DIP + content_dip + PANEL_BOTTOM_PAD_DIP,
+        h: row_height_dip() + PANEL_TOP_GAP_DIP + content_dip + PANEL_BOTTOM_PAD_DIP,
         radius: PILL_EXPANDED_RADIUS_DIP,
         lift: 0.0,
     }
@@ -167,7 +191,7 @@ pub fn dashboard_max_height_px(work_area_h: i32) -> i32 {
 /// Chiều cao tối đa (px) của vùng nội dung dashboard (khung nhìn của `PanelLayout`) để cả dashboard (hàng 1 +
 /// khoảng trên + nội dung + lề dưới) không quá 60% vùng làm việc cao `work_area_h` px. Không âm.
 pub fn dashboard_content_max_px(work_area_h: i32, scale: f32) -> i32 {
-    let chrome = dip_to_px(PILL_IDLE_DIP.1 + PANEL_TOP_GAP_DIP + PANEL_BOTTOM_PAD_DIP, scale);
+    let chrome = dip_to_px(row_height_dip() + PANEL_TOP_GAP_DIP + PANEL_BOTTOM_PAD_DIP, scale);
     (dashboard_max_height_px(work_area_h) - chrome).max(0)
 }
 
@@ -192,7 +216,7 @@ pub fn window_size(scale: f32) -> (i32, i32) {
     let idle = smallest_idle();
     let widest = PILL_EXPANDED_DIP.0.max(DASHBOARD_WIDTH_DIP);
     let w = lerp(idle.w, widest, OVERSHOOT_MAX) + 2.0 * SHADOW_MARGIN_DIP;
-    let h = PILL_TOP_DIP + lerp(idle.h, PILL_EXPANDED_DIP.1, OVERSHOOT_MAX) + SHADOW_MARGIN_DIP;
+    let h = PILL_TOP_DIP + lerp(idle.h, PILL_HEIGHT_RANGE.1.max(PILL_EXPANDED_DIP.1), OVERSHOOT_MAX) + SHADOW_MARGIN_DIP;
     // Rộng chẵn: tâm rơi đúng pixel, viên thuốc idle đối xứng và thẳng hàng pixel.
     let w = dip_to_px(w, scale);
     (w + (w & 1), dip_to_px(h, scale))
@@ -217,7 +241,7 @@ pub fn window_height_for(from: Shape, to: Shape, scale: f32) -> i32 {
 
 /// Cửa sổ lớn nhất cần tới (px): bề ngang như `window_size`, cao đủ cho idle → bảng cao `PANEL_MAX_DIP`.
 pub fn window_size_max(scale: f32) -> (i32, i32) {
-    (window_size(scale).0, window_height_for(smallest_idle(), shape_panel(PANEL_MAX_DIP), scale))
+    (window_size(scale).0, window_height_for(smallest_idle(), shape_panel(PANEL_MAX_DIP + row_slack_dip()), scale))
 }
 
 /// Cửa sổ lớn nhất khi có dashboard: như `window_size_max` nhưng đủ cho dashboard có vùng nội dung cao
@@ -225,7 +249,7 @@ pub fn window_size_max(scale: f32) -> (i32, i32) {
 /// dưới. Không bao giờ nhỏ hơn `window_size_max`.
 pub fn window_size_for_dashboard(scale: f32, max_content_px: i32, strip_px: i32) -> (i32, i32) {
     let (w, panel_h) = window_size_max(scale);
-    let dash = shape_dashboard(max_content_px.max(0) as f32 / scale);
+    let dash = shape_dashboard(max_content_px.max(0) as f32 / scale + row_slack_dip());
     let h = window_height_for(smallest_idle(), dash, scale) + strip_px.max(0);
     (w, h.max(panel_h))
 }
@@ -248,7 +272,9 @@ pub fn pill_rect(shape: Shape, scale: f32, snap: bool) -> (RectF, f32) {
 /// Viên thuốc tại `progress` (0 = Idle, 1 = Expanded, có thể vượt khi spring nảy) và bán kính góc.
 /// Ở đúng 0 hoặc 1, mép được làm tròn tới pixel nguyên cho nét.
 pub fn pill_at(progress: f32, scale: f32) -> (RectF, f32) {
-    pill_rect(lerp_shape(shape_idle(), shape_expanded(), progress), scale, progress == 0.0 || progress == 1.0)
+    let h = row_height_dip();
+    let from = Shape { h, radius: h / 2.0, ..shape_idle() };
+    pill_rect(lerp_shape(from, shape_expanded(), progress), scale, progress == 0.0 || progress == 1.0)
 }
 
 fn to_rect(r: RectF) -> Rect {
@@ -288,7 +314,7 @@ pub fn input_region(shape: Shape, scale: f32) -> (Rect, i32) {
 /// Hàng 1 (đồng hồ, ngày, icon hệ thống): trùng chiều cao viên thuốc idle.
 fn row1(scale: f32) -> (f32, f32) {
     let top = dip_to_px(PILL_TOP_DIP, scale) as f32;
-    (top, top + dip_to_px(PILL_IDLE_DIP.1, scale) as f32)
+    (top, top + dip_to_px(row_height_dip(), scale) as f32)
 }
 
 /// Vùng nội dung bảng (px) trong viên thuốc hình `shape`: dưới hàng 1 một khoảng `PANEL_TOP_GAP_DIP`,
@@ -300,7 +326,7 @@ pub fn panel_content_rect(shape: Shape, scale: f32) -> Rect {
     let pill = to_rect(pill_rect(shape, scale, true).0);
     let side = dip_to_px(PANEL_SIDE_PAD_DIP, scale);
     let top = row1(scale).1 as i32 + dip_to_px(PANEL_TOP_GAP_DIP, scale);
-    let content_dip = (shape.h - PILL_IDLE_DIP.1 - PANEL_TOP_GAP_DIP - PANEL_BOTTOM_PAD_DIP).max(0.0);
+    let content_dip = (shape.h - row_height_dip() - PANEL_TOP_GAP_DIP - PANEL_BOTTOM_PAD_DIP).max(0.0);
     let bottom = top + dip_to_px(content_dip, scale);
     Rect { left: pill.left + side, top, right: pill.right - side, bottom }
 }
