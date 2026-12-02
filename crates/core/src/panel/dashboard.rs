@@ -792,7 +792,8 @@ impl DashboardModel {
                 .enumerate()
                 .map(|(i, t)| Tile { id: tile_id(i), icon: t.icon, title: t.title, subtitle: t.subtitle })
                 .collect();
-            vec![Row::TileGrid { tiles, plus: (!self.addable().is_empty()).then_some(PLUS) }]
+            // Thanh tìm có ở mọi trang (không lật theo trang).
+            vec![self.search_row(), Row::TileGrid { tiles, plus: (!self.addable().is_empty()).then_some(PLUS) }]
         }
     }
 

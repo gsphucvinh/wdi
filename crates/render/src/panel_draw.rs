@@ -246,10 +246,21 @@ impl Painter<'_> {
                 self.rt().SetTransform(&t);
                 let visible = p.scroll..p.scroll + page_clip.height();
                 for (row, r) in p.rows.iter().zip(&p.layout.rows) {
-                    if matches!(row, Row::Footer { .. }) || r.bottom <= visible.start || r.top >= visible.end {
+                    // Footer ghim riêng; thanh tìm đứng yên khi lật trang (vẽ ở lượt sau).
+                    if matches!(row, Row::Footer { .. } | Row::Search { .. })
+                        || r.bottom <= visible.start
+                        || r.top >= visible.end
+                    {
                         continue;
                     }
                     self.row(row, *r, p, &t);
+                }
+                let fixed = matrix(1.0, 1.0, origin.0 as f32, origin.1 as f32 - p.scroll as f32) * *base;
+                self.rt().SetTransform(&fixed);
+                for (row, r) in p.rows.iter().zip(&p.layout.rows) {
+                    if matches!(row, Row::Search { .. }) && r.bottom > visible.start && r.top < visible.end {
+                        self.row(row, *r, p, &fixed);
+                    }
                 }
                 self.rt().SetTransform(base);
                 self.dc.PopLayer();
