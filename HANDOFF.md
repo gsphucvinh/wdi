@@ -1,12 +1,12 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-02 22:30
+Updated: 2026-12-02 23:30
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-modules`: xong nhóm a–d (e23740e…d21dbd5) và nhóm e (menu custom 6ad2768, icon ngôn ngữ 74842a0, thanh tìm mọi trang 91b43fb, trang Thông báo f85abc5); test xanh, đã build release `target-1b/release/windypill.exe` (đã mở cho Bill thử tay lúc 22:00, PID 10740), Bill đã thử nhóm e và phản hồi 2 điểm (xem Decisions: thông báo bấm được, khung cố định); chưa sửa. Chưa merge. Danh sách thử gốc: `.superpowers/sdd/2026-12-01-dashboard-modules/manual-test-final.md` (15 điểm).
+Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-modules`: xong nhóm a–d (e23740e…d21dbd5) và nhóm e (menu custom 6ad2768, icon ngôn ngữ 74842a0, thanh tìm mọi trang 91b43fb, trang Thông báo f85abc5); commit ecdc333 (thông báo bấm/xoá được, khung dashboard cố định 320 DIP); test xanh, build release `target-1b/release/windypill.exe`. Bill thử tay ecdc333: khung cố định đúng, nút xoá chạy; còn 3 phản hồi chưa sửa (xem Next session). Chưa merge. Danh sách thử gốc: `.superpowers/sdd/2026-12-01-dashboard-modules/manual-test-final.md` (15 điểm).
 
 ## Decisions
 **Sản phẩm**
@@ -29,8 +29,10 @@ Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-mo
 - Dashboard nhiều trang lật bằng con lăn + cột chấm; trang 1 = ô tìm đa năng + dải app đang mở (thứ tự cố định, rê 400 ms hiện thumbnail DWM sống); trang 2 = ô Điều khiển nhanh; footer icon ⚙ ⌃ ⏻ ⊞, tắt được
 - Chuyển app: `SetForegroundWindow` + thử lại một lần với tiêm Alt; thu nhỏ thì `ShowWindowAsync(SW_RESTORE)`; không `ShowWindow` đồng bộ chéo tiến trình
 - Trang Thông báo chỉ thông báo Windows (không trình duyệt); Customize giữ bỏ hai dòng chú thích; menu popup vẽ custom (`crates/platform/src/custom_menu.rs`, rơi về menu native nếu lỗi đồ hoạ), màu nền cố định không theo màu pill
-- Trang Thông báo: bấm một thông báo = mở app/nội dung của nó; phải có cách xoá từng cái và xoá tất cả (hiện chưa bấm/xoá được)
-- Mọi trang dashboard có khung nhìn cố định kích thước (không đổi cao theo nội dung, không nhảy con trỏ khi lật trang); nội dung dài thì cuộn bên trong khung hoặc phân trang
+- Trang Thông báo: bấm hàng = mở app (AUMID) + xoá; nút "Xoá" từng hàng chỉ hiện khi rê vào hàng; "Xoá tất cả" nhỏ, đặt ở góc để tránh xoá nhầm (Bill yêu cầu, chưa làm)
+- Mọi trang dashboard có khung nhìn cố định 320 DIP (`DASH_VIEWPORT_DIP`, Bill xác nhận đúng); nội dung dài thì cuộn trong khung
+- Khoảng cách dưới thanh tìm so với nội dung trang tăng gấp đôi (Bill yêu cầu, chưa làm)
+- Ô tìm phải thông minh theo ý định: "VS Code" ra Visual Studio Code (viết tắt, từ đồng nghĩa, mờ), không chỉ khớp đúng chữ; vẫn offline
 - Hướng UI dashboard: một trang gồm nhiều module (ô) như ảnh mẫu "Cloud Platform Dashboard" (ô thống kê, biểu đồ, lưới); người dùng kéo-thả sắp xếp module kiểu thư mục/widget Windows. Phạm vi và kiến trúc module chưa duyệt (xem Open)
 - Module chỉ kéo-thả sắp xếp trong một trang; muốn đưa sang trang khác thì dùng nút "Add" (không kéo giữa các trang)
 - App có thông báo mới (số badge như trên taskbar) phải hiện icon nhỏ trên pill cạnh đồng hồ để Bill biết kịp thời, vì taskbar đã ẩn; cách lấy badge (Explorer/taskbar, toast) chưa nghiên cứu
@@ -47,7 +49,7 @@ Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-mo
 ## Roadmap
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn thử tay 7–15 của Task 11, Shift+`, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn (O1–O6); giai đoạn 1a · Bảng hệ thống
-3. [~] Giai đoạn 1b · Dashboard + chuyển app + tìm đa năng — sửa 2 feedback (thông báo bấm/xoá, khung cố định), thử tay lại, đo RAM, merge
+3. [~] Giai đoạn 1b · Dashboard + chuyển app + tìm đa năng — còn 3 phản hồi (xung đột con lăn, nút xoá rê mới hiện, khoảng cách + tìm thông minh), thử tay lại, đo RAM, merge
 3b. [ ] Dashboard dạng module kéo-thả (nền tảng cho 1c: nhạc, timer, lịch thành module) — cần brainstorm + spec trước
 3c. [ ] Icon app có thông báo mới hiện nhỏ trên pill cạnh giờ — cần spike nguồn badge trước
 4. [ ] Giai đoạn 1c · Phần còn lại của MVP lõi (nhạc đang phát, timer, lịch…)
@@ -56,12 +58,15 @@ Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-mo
 7. [ ] Giai đoạn 4 · Online; 5 · Dashboard và công cụ dev; 6 · Nâng cao và phát hành
 
 ## Next session
-1. Đã code + build release (`target-1b`), chờ Bill thử tay: (a) trang 3: bấm hàng thông báo = mở app + xoá; nút "Xoá" cuối hàng chỉ xoá; "Xoá tất cả" ở đầu; nếu Windows không xoá thật (`RemoveNotification` lỗi chỉ log) thì báo lại để xử; (b) mọi trang/màn dashboard cao cố định 320 DIP (`DASH_VIEWPORT_DIP` ở `layout.rs`), footer ghim đáy, danh sách dài cuộn trong khung — nếu 320 thấp/cao thì chỉnh hằng này; thoát WindyPill bằng event `Local\WindyPill.Quit` trước khi build lại
-3. Viết đoạn hành vi + kiến trúc module kéo-thả (grid ô, lưu bố cục, kéo-thả trong trang, nút Add sang trang khác) cho Bill duyệt (brainstorm trước, chưa code); song song spike cách đọc badge/thông báo app để hiện icon trên pill cạnh giờ; làm sau khi 1–2 xong và Bill thử lại
-4. Build release `--target-dir target-1b`, Bill thử tay phần chưa thử của `manual-test-final.md` (nhóm a–d chưa có kết quả); ghi vào `docs/spike/dashboard-modules-results.md`
-5. Chạy `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (mặt DComp lớn thường trực +2,4 MB chưa đo; vượt thì cấp phát lúc mở dashboard), rồi merge vào `main` và lên kế hoạch 1c
+1. Sửa nhanh (không cần duyệt): nút "Xoá" từng thông báo chỉ hiện khi rê vào hàng, "Xoá tất cả" nhỏ hơn đặt ở góc (`Row::Item` trailing + `Row::Actions` trong `page_rows` của `crates/core/src/panel/dashboard.rs`, hover do `island.rs`/`panel_draw.rs`); tăng gấp đôi khoảng dưới `Row::Search` (`SEARCH_DIP`/vẽ trong `layout.rs`, `panel_draw.rs`); thoát WindyPill bằng event `Local\WindyPill.Quit` trước khi build lại
+2. Xung đột con lăn ở trang Thông báo (`island.rs` `on_wheel`: danh sách dài thì cuộn, ngắn thì lật trang): trình Bill duyệt đề xuất ở Open rồi mới code
+3. Nâng cấp tìm thông minh trong `crates/core/src/module/search.rs`: viết đoạn hành vi + ví dụ cho Bill duyệt (xem Open), rồi code kèm test ("vs code", "chrome", "word", viết tắt, sai chính tả nhẹ)
+4. Viết đoạn hành vi + kiến trúc module kéo-thả (grid ô, lưu bố cục, kéo-thả trong trang, nút Add sang trang khác) cho Bill duyệt (brainstorm trước, chưa code); song song spike cách đọc badge/thông báo app để hiện icon trên pill cạnh giờ; làm sau khi 1–2 xong và Bill thử lại
+5. Build release `--target-dir target-1b`, Bill thử tay phần chưa thử của `manual-test-final.md` (nhóm a–d chưa có kết quả); ghi vào `docs/spike/dashboard-modules-results.md`; rồi chạy `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (mặt DComp lớn thường trực +2,4 MB chưa đo; vượt thì cấp phát lúc mở dashboard), rồi merge vào `main` và lên kế hoạch 1c
 
 ## Open
+- Đề xuất của Claude, Bill chưa duyệt — con lăn ở trang Thông báo: (A, khuyên dùng) rê trên danh sách thì lăn = cuộn danh sách, không bao giờ lật trang; lật trang bằng cột chấm (bấm hoặc lăn trên cột chấm), hoặc lăn khi chuột ở thanh tìm/tiêu đề; danh sách có thanh cuộn mảnh hiện khi rê. (B) lăn cuộn danh sách, chạm đáy/đỉnh rồi lăn thêm một nấc sau ~400 ms mới lật. (C) Ctrl+lăn lật trang. Áp dụng chung cho mọi trang có danh sách cuộn.
+- Đề xuất của Claude, chưa duyệt — tìm thông minh: bảng bí danh nhỏ có sẵn (vs code→Visual Studio Code, ps→PowerShell/Photoshop, word, chrome…), khớp chữ cái đầu từ (vsc), khớp mờ/gõ thiếu, từ theo thứ tự bất kỳ, tên tiếng Việt không dấu; xếp hạng thêm theo app Bill hay mở (lưu cục bộ). Cần Bill xác nhận có muốn ghi nhớ lịch sử mở app không.
 - Module kéo-thả: ra ngay trong 1b hay sau khi merge 1b làm giai đoạn riêng (3b)? Module đầu tiên là gì, kích thước ô? Chặn 3b và 1c.
 - Badge thông báo trên pill: làm trong 1b hay 1c; có đọc được badge taskbar của app không (chưa rõ khả thi) — cần spike nhỏ trước khi hứa.
 - Bill quyết: > 6 cửa sổ thì 3 thumbnail + danh sách tiêu đề (đang làm) hay 6 thumbnail + danh sách? Và: bấm hàng 1 của bảng đang mở có chuyển sang dashboard không; có cần UI `Không tìm thấy` khi mở/launch lỗi (hiện chỉ log).
