@@ -87,7 +87,8 @@ unsafe extern "system" fn on_win_event(
     if id_object != OBJID_WINDOW.0 || hwnd.is_invalid() {
         return;
     }
-    if TASKBAR_CLASSES.contains(&class_name(hwnd).as_str()) {
+    let class = class_name(hwnd);
+    if TASKBAR_CLASSES.contains(&class.as_str()) {
         ON_TASKBAR_SHOWN.with(|f| {
             if let Ok(mut f) = f.try_borrow_mut() {
                 if let Some(f) = f.as_mut() {
@@ -95,7 +96,28 @@ unsafe extern "system" fn on_win_event(
                 }
             }
         });
+    } else if class == TOAST_CLASS {
+        ON_TOAST_SHOWN.with(|f| {
+            if let Ok(mut f) = f.try_borrow_mut() {
+                if let Some(f) = f.as_mut() {
+                    f();
+                }
+            }
+        });
     }
+}
+
+/// Lớp cửa sổ của toast thông báo (ShellExperienceHost); cũng là lớp của nhiều cửa sổ UWP khác, nên người gọi
+/// phải giới hạn tần suất việc làm khi nhận tin.
+const TOAST_CLASS: &str = "Windows.UI.Core.CoreWindow";
+
+thread_local! {
+    static ON_TOAST_SHOWN: std::cell::RefCell<Option<Box<dyn FnMut()>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Báo khi có cửa sổ toast hiện (dùng hook `watch_taskbar_shows`, nên chỉ có tác dụng khi hook đó còn sống).
+pub fn watch_toast_shows(on_shown: Box<dyn FnMut()>) {
+    ON_TOAST_SHOWN.with(|f| *f.borrow_mut() = Some(on_shown));
 }
 
 pub fn watch_taskbar_shows(on_shown: Box<dyn FnMut()>) -> Option<TaskbarShowWatch> {

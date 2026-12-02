@@ -85,6 +85,10 @@ const HOVER_MS: u32 = 400;
 /// Timer một lần: ngừng gõ 150 ms thì hỏi chỉ mục file; đặt lại mỗi lần gõ, chỉ khi dashboard mở.
 const FILES_TIMER: usize = 105;
 const FILES_MS: u32 = 150;
+/// Timer một lần: toast hiện thì chờ 1,2 s (Windows kịp ghi thông báo) rồi đọc lại huy hiệu; không có toast thì
+/// không timer.
+const TOAST_TIMER: usize = 106;
+const TOAST_MS: u32 = 1200;
 /// Hai lượt liệt kê lại cửa sổ cách nhau tối thiểu (cửa sổ không đọc được `win_info` không được kéo liệt kê mãi).
 const RESEED_MIN_MS: u128 = 2000;
 
@@ -95,6 +99,10 @@ enum Ev {
     Hit(Hit, MouseButton, i16, i16),
     TaskbarCreated,
     TaskbarShown,
+    /// Cửa sổ toast vừa hiện: hẹn đọc lại huy hiệu.
+    ToastShown,
+    /// Hết hạn chờ sau toast: đọc lại huy hiệu một lần.
+    ToastTick,
     Rebroadcast,
     AppBar(AppBarNotify),
     Hotkey,
@@ -275,6 +283,8 @@ struct App {
     notifs: Vec<windypill_core::panel::dashboard::Notif>,
     badge_read_at: Option<std::time::Instant>,
     badge_keys: Vec<String>,
+    /// Đang chờ `TOAST_TIMER` (đã hẹn đọc huy hiệu sau toast).
+    toast_pending: bool,
 }
 
 /// Tag của việc nền thuộc app (không gắn thế hệ bảng; bảng chỉ dùng 0x08xx–0x0Dxx).
@@ -1262,6 +1272,17 @@ impl App {
                 TrayHost::broadcast_taskbar_created();
                 SUPPRESS_TASKBAR_CREATED.with(|s| s.set(false));
             }
+            // Toast hiện (hoặc cửa sổ UWP cùng lớp): hẹn một lần đọc huy hiệu; đang hẹn hoặc vừa đọc < 2 s thì bỏ.
+            Ev::ToastShown => {
+                let recent = self.badge_read_at.is_some_and(|t| t.elapsed().as_secs() < 2);
+                if !recent && !std::mem::replace(&mut self.toast_pending, true) {
+                    unsafe { SetTimer(Some(self.island.hwnd()), TOAST_TIMER, TOAST_MS, None) };
+                }
+            }
+            Ev::ToastTick => {
+                self.toast_pending = false;
+                self.read_badges(true);
+            }
             Ev::TaskbarShown => {
                 self.reshown_count += 1;
                 guard.rehide();
@@ -1572,6 +1593,7 @@ fn main() -> Result<()> {
     let guard = TaskbarGuard::hide(Win32TaskbarOps, RegistryStateStore);
     install_crash_restore(guard.original_autohide(), guard.restored_flag());
     let watch = watch_taskbar_shows(Box::new(|| push(Ev::TaskbarShown)));
+    windypill_platform::watch_toast_shows(Box::new(|| push(Ev::ToastShown)));
     if watch.is_none() {
         log_line("taskbar_watch_failed");
     }
@@ -1648,6 +1670,13 @@ fn run(
                     let _ = KillTimer(Some(hwnd), HOVER_TIMER);
                 }
                 push(Ev::HoverTick);
+                handled
+            }
+            WM_TIMER if wparam.0 == TOAST_TIMER => {
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TOAST_TIMER);
+                }
+                push(Ev::ToastTick);
                 handled
             }
             WM_TIMER if wparam.0 == FILES_TIMER => {
@@ -1766,7 +1795,7 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new() };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new(), toast_pending: false };
     app.refresh_tray();
     app.refresh_system();
     // Icon Bluetooth hiện khi luồng phụ báo có adapter và đọc xong trạng thái (WinRT chặn, không làm chậm khởi động).

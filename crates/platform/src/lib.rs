@@ -34,6 +34,6 @@ pub use hotkey::{register_dashboard_hotkey, unregister_dashboard_hotkey, DASHBOA
 pub use session::{open_start, run_power, switch_language, PowerCmd};
 pub use state_store::RegistryStateStore;
 pub use keyhook::ChordHook;
-pub use taskbar::{watch_taskbar_shows, TaskbarShowWatch, Win32TaskbarOps, Win32TaskbarOpsAsync};
+pub use taskbar::{watch_taskbar_shows, watch_toast_shows, TaskbarShowWatch, Win32TaskbarOps, Win32TaskbarOpsAsync};
 pub use tray_host::{explorer_tray_hwnd, TrayEntry, TrayHost};
 pub use worker::{discard_posted, post_to, run_in_background, take_posted, WorkerPanicked, WM_WORKER};
