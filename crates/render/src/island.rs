@@ -1570,13 +1570,27 @@ impl Inner {
         if matches!(self.state, PillState::Panel(_)) && !matches!(hit, Hit::System(_) | Hit::Transparent) {
             let content = panel_content_rect(self.shape, self.scale);
             let scale = self.scale;
-            // Dashboard: con lăn trong vùng trang (trừ footer) lật trang, một nấc một trang. Trang dài hơn khung nhìn
-            // (danh sách kết quả) thì con lăn cuộn trong trang như cũ.
+            // Dashboard: con lăn trong vùng trang (trừ footer) lật trang, một nấc một trang. Rê trên hàng `Item`
+            // (danh sách thông báo) thì chỉ cuộn danh sách, không bao giờ lật; trang dài hơn khung nhìn thì chỉ lật
+            // khi chuột ở thanh tìm / tiêu đề (trừ trang kết quả tìm, vẫn cuộn như cũ).
             if self.panel.as_ref().is_some_and(|p| {
-                self.page.is_some()
-                    && p.layout.content_height <= p.layout.viewport_height
-                    && content.contains(x, y)
-                    && y - content.top < p.layout.page_viewport_height()
+                if self.page.is_none() || !content.contains(x, y) || y - content.top >= p.layout.page_viewport_height() {
+                    return false;
+                }
+                let yy = y - content.top + p.scroll;
+                let row = p.rows.iter().zip(&p.layout.rows).find(|(_, r)| yy >= r.top && yy < r.bottom).map(|(row, _)| row);
+                if matches!(row, Some(Row::Item { .. })) {
+                    return false;
+                }
+                if p.layout.content_height <= p.layout.viewport_height {
+                    return true;
+                }
+                // Thanh tìm ghim đứng yên: toạ độ của nó không cộng cuộn.
+                let on_fixed = matches!(row, Some(Row::Search { .. }))
+                    || (y - content.top < p.layout.rows.first().map_or(0, |r| r.bottom)
+                        && matches!(p.rows.first(), Some(Row::Search { .. })));
+                let on_title = matches!(row, Some(Row::Header { .. } | Row::HeaderAction { .. }));
+                (on_fixed || on_title) && !p.rows.iter().any(|r| matches!(r, Row::Result { .. }))
             }) {
                 self.wheel_acc = if self.wheel_acc.signum() == i32::from(delta).signum() { self.wheel_acc } else { 0 };
                 self.wheel_acc += i32::from(delta);
