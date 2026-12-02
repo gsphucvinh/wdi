@@ -129,15 +129,20 @@ fn opens_on_page_one() {
 #[test]
 fn page_wheel_bounds() {
     let mut m = model();
-    assert!(m.input(PanelInput::Page(-1)).is_empty());
+    // Vòng tròn: lăn ngược từ trang đầu về trang cuối (Thông báo, xin đọc thông báo).
+    assert_eq!(m.input(PanelInput::Page(-1)), vec![Action::LoadNotifications]);
+    assert_eq!(m.page(), 2);
+    m.input(PanelInput::Page(1));
     assert_eq!(m.page(), 0);
     m.input(PanelInput::Page(1));
     assert_eq!(m.page(), 1);
     assert!(tiles(&m).0.len() == 5);
-    // Trang 3 = Thông báo: vào trang thì xin đọc thông báo; hết trang thì đứng yên.
+    // Trang 3 = Thông báo: vào trang thì xin đọc thông báo; lăn tiếp thì về trang đầu.
     assert_eq!(m.input(PanelInput::Page(1)), vec![Action::LoadNotifications]);
     assert_eq!(m.page(), 2);
-    assert!(m.input(PanelInput::Page(1)).is_empty());
+    m.input(PanelInput::Page(1));
+    assert_eq!(m.page(), 0);
+    m.input(PanelInput::Page(-1));
     assert_eq!(m.page(), 2);
     // Chấm bấm nhảy: chênh lệch.
     m.input(PanelInput::Page(-2));

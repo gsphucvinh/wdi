@@ -59,7 +59,7 @@ use windypill_core::island_anim::{alphas, wheel_scroll, window_plan, Alphas, LIV
 use windypill_core::log;
 use windypill_core::panel::dashboard::{thumb_close_id, thumb_id};
 use windypill_core::panel::layout::{
-    layout_panel_with, slider_track, DASH_VIEWPORT_DIP, slider_value_at, PanelLayout, PANEL_MAX_DIP,
+    layout_dashboard, layout_panel_with, slider_track, DASH_VIEWPORT_DIP, slider_value_at, PanelLayout, PANEL_MAX_DIP,
 };
 use windypill_core::panel::widgets::Row;
 use windypill_core::panel::{EditKey, PanelInput, PanelKind, WidgetId};
@@ -416,8 +416,11 @@ impl Inner {
     fn layout_rows(&self, kind: PanelKind, rows: &[Row]) -> PanelLayout {
         let width = panel_content_rect(shape_for_panel(kind, 0.0), self.scale).width();
         let max = self.max_viewport_px(kind);
-        let l = layout_panel_with(rows, width, self.scale, self.tray.len(), max);
-        if kind == PanelKind::Dashboard { l.with_viewport(max) } else { l }
+        if kind == PanelKind::Dashboard {
+            layout_dashboard(rows, width, self.scale, self.tray.len(), max).with_viewport(max)
+        } else {
+            layout_panel_with(rows, width, self.scale, self.tray.len(), max)
+        }
     }
 
     /// Hình đứng yên của trạng thái hiện tại (đúng các hàm mà `Gfx` nhận ra để vẽ nét).
@@ -1263,10 +1266,11 @@ impl Inner {
             let dash = p.kind == PanelKind::Dashboard;
             let max = if dash { dash_max } else { dip_to_px(PANEL_MAX_DIP, scale) };
             let width = panel_content_rect(shape_for_panel(p.kind, 0.0), scale).width();
-            p.layout = layout_panel_with(&p.rows, width, scale, tray_count, max);
-            if dash {
-                p.layout = p.layout.clone().with_viewport(max);
-            }
+            p.layout = if dash {
+                layout_dashboard(&p.rows, width, scale, tray_count, max).with_viewport(max)
+            } else {
+                layout_panel_with(&p.rows, width, scale, tray_count, max)
+            };
             p.scroll = p.layout.clamp_scroll(p.scroll);
         }
         self.anim = None;
@@ -1574,7 +1578,14 @@ impl Inner {
             // (danh sách thông báo) thì chỉ cuộn danh sách, không bao giờ lật; trang dài hơn khung nhìn thì chỉ lật
             // khi chuột ở thanh tìm / tiêu đề (trừ trang kết quả tìm, vẫn cuộn như cũ).
             if self.panel.as_ref().is_some_and(|p| {
-                if self.page.is_none() || !content.contains(x, y) || y - content.top >= p.layout.page_viewport_height() {
+                if self.page.is_none() || !content.contains(x, y) {
+                    return false;
+                }
+                // Footer ghim: con lăn luôn lật trang (chỉ khung nội dung mới cuộn danh sách).
+                if p.layout.footer_range().is_some() && y - content.top >= p.layout.page_viewport_height() {
+                    return true;
+                }
+                if y - content.top >= p.layout.page_viewport_height() {
                     return false;
                 }
                 let yy = y - content.top + p.scroll;

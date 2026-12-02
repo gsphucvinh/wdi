@@ -64,8 +64,25 @@ fn read_inner() -> windows::core::Result<Option<Vec<Notif>>> {
     Ok(Some(out.into_iter().map(|(_, n)| n).take(NOTIF_MAX).collect()))
 }
 
+const FAKE_BASE: u32 = 0xF000_0000;
+
 /// Danh sách thông báo (mới nhất trước); `None` = Windows không cho đọc / lỗi.
 pub fn read() -> Option<Vec<Notif>> {
+    // Thử tay: `WINDYPILL_FAKE_NOTIFS=N` trả N thông báo giả (id >= FAKE_BASE, xoá không gọi Windows).
+    if let Some(n) = std::env::var("WINDYPILL_FAKE_NOTIFS").ok().and_then(|v| v.parse::<u32>().ok()) {
+        return Some(
+            (0..n)
+                .map(|i| Notif {
+                    id: FAKE_BASE + i,
+                    app: ["Zalo", "Outlook", "Teams", "Windows"][(i % 4) as usize].to_owned(),
+                    title: format!("Thông báo thử số {}", i + 1),
+                    body: "Nội dung thử để kiểm tra cuộn, xoá và lật trang".to_owned(),
+                    aumid: String::new(),
+                    time: format!("{:02}:{:02}", 9 + i / 60, i % 60),
+                })
+                .collect(),
+        );
+    }
     match read_inner() {
         Ok(r) => r,
         Err(e) => {
@@ -77,6 +94,9 @@ pub fn read() -> Option<Vec<Notif>> {
 
 /// Xoá thông báo `id` khỏi trung tâm thông báo (lỗi chỉ log).
 pub fn dismiss(id: u32) {
+    if id >= FAKE_BASE {
+        return;
+    }
     let r = UserNotificationListener::Current().and_then(|l| l.RemoveNotification(id));
     if let Err(e) = r {
         log::line(&format!("notification_dismiss_failed {e}"));

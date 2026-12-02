@@ -302,6 +302,23 @@ pub fn layout_panel(rows: &[Row], width_px: i32, scale: f32) -> PanelLayout {
 /// Như `layout_panel`, cho dashboard: `tray_count` = số icon khay của `Row::TrayGrid` (quyết định chiều cao
 /// lưới), `max_viewport_px` = trần khung nhìn (px) thay cho `PANEL_MAX_DIP`.
 pub fn layout_panel_with(rows: &[Row], width_px: i32, scale: f32, tray_count: usize, max_viewport_px: i32) -> PanelLayout {
+    layout_inner(rows, width_px, scale, tray_count, max_viewport_px, false)
+}
+
+/// Như `layout_panel_with` cho dashboard: hàng `Item` (danh sách thông báo) chừa cột chấm trang ở mép phải,
+/// để con lăn trên cột chấm vẫn đổi trang.
+pub fn layout_dashboard(rows: &[Row], width_px: i32, scale: f32, tray_count: usize, max_viewport_px: i32) -> PanelLayout {
+    layout_inner(rows, width_px, scale, tray_count, max_viewport_px, true)
+}
+
+fn layout_inner(
+    rows: &[Row],
+    width_px: i32,
+    scale: f32,
+    tray_count: usize,
+    max_viewport_px: i32,
+    dots_gutter: bool,
+) -> PanelLayout {
     let mut rects = Vec::with_capacity(rows.len());
     let mut hots = Vec::new();
     let mut wheel = Vec::new();
@@ -310,7 +327,8 @@ pub fn layout_panel_with(rows: &[Row], width_px: i32, scale: f32, tray_count: us
     let mut footer: Option<(i32, i32)> = None;
     let mut top = 0;
     for row in rows {
-        let r = Rect { left: 0, top, right: width_px, bottom: top + row_px(row, width_px, scale, tray_count) };
+        let right = if dots_gutter && matches!(row, Row::Item { .. }) { page_width(width_px, scale) } else { width_px };
+        let r = Rect { left: 0, top, right, bottom: top + row_px(row, width_px, scale, tray_count) };
         row_hots(row, r, scale, &mut hots);
         row_wheel(row, &mut wheel);
         if matches!(row, Row::TrayGrid) && tray.is_none() {

@@ -645,7 +645,8 @@ impl DashboardModel {
         if self.screen != Screen::Page {
             return Vec::new();
         }
-        let next = (i16::from(self.page) + i16::from(delta)).max(0).min(i16::from(PAGES) - 1) as i8;
+        // Vòng tròn: lăn quá trang cuối về trang đầu và ngược lại.
+        let next = (i16::from(self.page) + i16::from(delta)).rem_euclid(i16::from(PAGES)) as i8;
         if next == self.page {
             return Vec::new();
         }
