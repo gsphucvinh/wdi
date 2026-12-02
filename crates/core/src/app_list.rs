@@ -2,6 +2,7 @@
 //!
 //! Apps keep a fixed place ordered by their oldest live window (open sequence
 //! number); windows inside an app are ordered most recently used first.
+//! A re-seed of a non-empty list merges (never reorders known apps).
 //! Events naming an unknown window are ignored, except `Activated`, which
 //! then clears the active app (foreground left the listed windows).
 
@@ -18,7 +19,9 @@ pub struct WinInfo {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WinEvent {
-    /// Windows present at startup, in z-order, topmost first. Replaces the list.
+    /// Windows present now, in z-order, topmost first. On an empty list this
+    /// seeds it (bottom of z-order = oldest); on a non-empty list it merges:
+    /// known windows keep order and flags, missing ones are dropped, new ones appended.
     Seed(Vec<WinInfo>),
     Created(WinInfo),
     Destroyed(Wid),
@@ -91,9 +94,40 @@ impl AppList {
             .map(|w| w.info.app_key.as_str())
     }
 
+    /// Re-seed on a non-empty list: keep every known window as it is (open
+    /// order, MRU, minimized, flashing, active), drop windows missing from the
+    /// seed, append unknown ones after the existing ones (bottom of z-order first).
+    fn merge_seed(&mut self, list: Vec<WinInfo>) {
+        self.wins
+            .retain(|w| list.iter().any(|i| i.wid == w.info.wid));
+        if let Some(a) = self.active {
+            if !self.wins.iter().any(|w| w.info.wid == a) {
+                self.active = None;
+            }
+        }
+        for info in list.into_iter().rev() {
+            if self.wins.iter().any(|w| w.info.wid == info.wid) {
+                continue;
+            }
+            let seq = self.next_seq;
+            self.next_seq += 1;
+            self.wins.push(Win {
+                info,
+                seq,
+                mru: 0,
+                minimized: false,
+                flashing: false,
+            });
+        }
+    }
+
     pub fn apply(&mut self, e: WinEvent) {
         match e {
             WinEvent::Seed(list) => {
+                if !self.wins.is_empty() {
+                    self.merge_seed(list);
+                    return;
+                }
                 self.wins.clear();
                 self.active = None;
                 self.next_seq = 0;

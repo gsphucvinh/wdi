@@ -772,12 +772,15 @@ impl App {
                     unsafe { SetTimer(Some(self.island.hwnd()), FILES_TIMER, FILES_MS, None) };
                 }
                 Action::Launch(launch) => {
+                    allow_foreground_for_launch();
                     run_in_background(hwnd, TAG_DONE, move || ("launch_app", launch_app(&launch).is_ok()));
                 }
                 Action::OpenPath { path, reveal } => {
+                    allow_foreground_for_launch();
                     run_in_background(hwnd, TAG_DONE, move || ("open_path", open_path(&path, reveal)));
                 }
                 Action::OpenUrl(url) => {
+                    allow_foreground_for_launch();
                     run_in_background(hwnd, TAG_DONE, move || ("open_url", open_url(&url)));
                 }
                 Action::Quick(cmd) => {
@@ -1393,6 +1396,15 @@ mod stale_tests {
 }
 
 /// Vị trí con trỏ (toạ độ màn hình) cho menu chuột phải của dashboard.
+/// Cho phép tiến trình được ShellExecute (worker) đưa cửa sổ mới lên trước: island còn là foreground lúc này.
+fn allow_foreground_for_launch() {
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+            windows::Win32::UI::WindowsAndMessaging::ASFW_ANY,
+        );
+    }
+}
+
 fn cursor_pos() -> (i32, i32) {
     let mut p = POINT::default();
     unsafe {

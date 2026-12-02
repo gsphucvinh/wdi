@@ -940,8 +940,11 @@ impl Inner {
             // Đổi bảng: ô nhập của bảng cũ không còn — thôi nhận phím, thôi giữ mở (như `close_panel`).
             self.release_focus();
             self.hold_open = false;
-            // Dải thumbnail và chấm trang thuộc bảng cũ.
+            // Dải thumbnail và lật trang thuộc bảng cũ; chấm trang giữ lại (app vừa đặt bằng `set_page`
+            // ngay trước `open_panel`, vd. dashboard thay bảng khác từ hàng `← Dashboard`).
+            let dots = self.page;
             self.reset_page_state();
+            self.page = dots;
             self.hide_thumbs();
         }
         let layout = self.layout_rows(kind, &rows);
@@ -1978,6 +1981,15 @@ impl Island {
     /// (app tự đóng thì đã biết). Huỷ cả dải thumbnail và chấm trang.
     pub fn close_panel(&mut self, to: PillState) {
         self.run(|st| st.close_panel(to));
+    }
+
+    /// Như `close_panel` nhưng không trả foreground cho cửa sổ trước đó: app sắp chuyển/mở cửa sổ khác và island
+    /// còn là foreground nên được phép làm việc đó.
+    pub fn close_panel_keep_focus(&mut self, to: PillState) {
+        self.run(|st| {
+            st.prev_foreground = HWND::default();
+            st.close_panel(to)
+        });
     }
 
     /// Chấm trang của bảng đang mở: (trang hiện tại từ 0, tổng số trang) từ `PanelModel::page_dots`; `None` = không

@@ -208,6 +208,38 @@ fn minimized_flag_tracked() {
 }
 
 #[test]
+fn seed_merge_keeps_order_and_flags() {
+    let mut l = AppList::new();
+    l.apply(WinEvent::Seed(vec![win(3, "c", "C"), win(2, "b", "B"), win(1, "a", "A")]));
+    l.apply(WinEvent::Activated(Some(3)));
+    l.apply(WinEvent::Flash(2));
+    l.apply(WinEvent::Minimized(1, true));
+    // Re-seed with a very different z-order: nothing may move or reset.
+    l.apply(WinEvent::Seed(vec![win(1, "a", "A"), win(2, "b", "B"), win(3, "c", "C")]));
+    assert_eq!(keys(&l), vec!["a", "b", "c"]);
+    let apps = l.apps();
+    assert!(apps[2].active);
+    assert!(apps[1].flashing);
+    assert!(apps[0].windows[0].minimized);
+}
+
+#[test]
+fn seed_merge_drops_missing_and_appends_new() {
+    let mut l = AppList::new();
+    l.apply(WinEvent::Seed(vec![win(3, "c", "C"), win(2, "b", "B"), win(1, "a", "A")]));
+    l.apply(WinEvent::Activated(Some(2)));
+    // b is gone from the seed, d and e are new (e on top of d in z-order).
+    l.apply(WinEvent::Seed(vec![
+        win(5, "e", "E"),
+        win(4, "d", "D"),
+        win(1, "a", "A"),
+        win(3, "c", "C"),
+    ]));
+    assert_eq!(keys(&l), vec!["a", "c", "d", "e"]);
+    assert!(l.apps().iter().all(|a| !a.active));
+}
+
+#[test]
 fn seed_replaces_whole_list() {
     let mut l = AppList::new();
     l.apply(WinEvent::Seed(vec![win(2, "b", "B"), win(1, "a", "A")]));

@@ -35,6 +35,10 @@ pub trait PanelView {
     fn open_panel(&mut self, kind: PanelKind, rows: Vec<Row>);
     fn set_panel_rows(&mut self, rows: Vec<Row>);
     fn close_panel(&mut self, to: PillState);
+    /// Như `close_panel` nhưng không trả foreground cho app trước (lệnh sắp đưa focus sang cửa sổ khác).
+    fn close_panel_keep_focus(&mut self, to: PillState) {
+        self.close_panel(to)
+    }
     fn set_keyboard_focus(&mut self, on: bool);
     fn set_hold_open(&mut self, hold: bool);
     fn has_keyboard_focus(&self) -> bool;
@@ -54,6 +58,9 @@ impl PanelView for Island {
     }
     fn close_panel(&mut self, to: PillState) {
         Island::close_panel(self, to)
+    }
+    fn close_panel_keep_focus(&mut self, to: PillState) {
+        Island::close_panel_keep_focus(self, to)
     }
     fn set_keyboard_focus(&mut self, on: bool) {
         Island::set_keyboard_focus(self, on)
@@ -783,6 +790,7 @@ impl Panels {
     /// có thể phát thêm lệnh: làm theo hàng đợi.
     fn run(&mut self, actions: Vec<Action>, view: &mut impl PanelView) {
         let mut close = false;
+        let mut moves_focus = false;
         let mut queue: VecDeque<Action> = actions.into();
         while let Some(a) = queue.pop_front() {
             match a {
@@ -810,6 +818,12 @@ impl Panels {
                     close = true;
                 }
                 Action::Close => close = true,
+                a @ (Action::Switch(_) | Action::Launch(_) | Action::OpenPath { .. } | Action::OpenUrl(_)) => {
+                    // Ruling: các lệnh đưa focus sang cửa sổ khác thì đóng bảng KHÔNG trả foreground cho app trước
+                    // (island còn foreground tới khi app làm lệnh, nên SetForegroundWindow / ShellExecute được phép).
+                    moves_focus = true;
+                    self.actions.push(a);
+                }
                 a @ (Action::PreviewAppearance(_)
                 | Action::SaveAppearance(_)
                 | Action::SetVolume(_)
@@ -819,16 +833,12 @@ impl Panels {
                 // Dashboard (1b): Task 9 xử lý ở lớp app; tới lúc đó chỉ xếp hàng.
                 | Action::LoadApps
                 | Action::SearchFiles { .. }
-                | Action::Launch(_)
-                | Action::OpenPath { .. }
-                | Action::OpenUrl(_)
                 | Action::OpenPanel(_)
                 | Action::OpenDashboard
                 | Action::TileMenu { .. }
                 | Action::AppMenu { .. }
                 | Action::SaveModules(_)
                 | Action::Quick(_)
-                | Action::Switch(_)
                 | Action::ShowThumbs(_)
                 | Action::HideThumbs
                 | Action::CloseWindow(_)
@@ -839,7 +849,12 @@ impl Panels {
             }
         }
         if close {
-            self.close(view, PillState::Idle);
+            if moves_focus {
+                view.close_panel_keep_focus(PillState::Idle);
+                self.release();
+            } else {
+                self.close(view, PillState::Idle);
+            }
             return;
         }
         let Some(model) = self.model.as_ref() else { return };
@@ -1002,6 +1017,8 @@ mod tests {
         Open(PanelKind, usize),
         Rows(usize),
         Close(PillState),
+        /// `close_panel_keep_focus`: không trả foreground cho app trước.
+        CloseKeep(PillState),
         Focus(bool),
         Hold(bool),
         /// `set_page(Some((trang, tổng)))`; `None` không ghi (các bảng khác không có chấm trang).
@@ -1048,6 +1065,10 @@ mod tests {
         fn close_panel(&mut self, to: PillState) {
             self.state = to;
             self.calls.push(Call::Close(to));
+        }
+        fn close_panel_keep_focus(&mut self, to: PillState) {
+            self.state = to;
+            self.calls.push(Call::CloseKeep(to));
         }
         fn set_keyboard_focus(&mut self, on: bool) {
             self.calls.push(Call::Focus(on));
@@ -2061,6 +2082,28 @@ mod tests {
             vec![Action::Switch(windypill_core::app_list::SwitchCmd::Activate(7)), Action::HideThumbs]
         );
         assert_eq!(p.open_kind(), None);
+    }
+
+    #[test]
+    fn focus_moving_actions_close_without_restoring_foreground() {
+        let (mut p, mut v) = (panels(), FakeView::new());
+        open_dash(&mut p, &mut v, vec![app("a", 7, false)], false);
+        p.take_actions();
+        v.take();
+        // Bấm icon app: Switch + đóng không trả foreground.
+        p.input(PanelInput::Click(dashboard::app_id(0)), &mut v);
+        let calls = v.take();
+        assert!(calls.contains(&Call::CloseKeep(PillState::Idle)), "{calls:?}");
+        assert!(!calls.iter().any(|c| matches!(c, Call::Close(_))));
+        assert!(p.take_actions().iter().any(|a| matches!(a, Action::Switch(_))));
+        assert_eq!(p.open_kind(), None);
+        // Esc (đóng thường) vẫn trả foreground.
+        open_dash(&mut p, &mut v, vec![app("a", 7, false)], false);
+        v.take();
+        p.input(PanelInput::Key(EditKey::Escape), &mut v);
+        let calls = v.take();
+        assert!(calls.contains(&Call::Close(PillState::Idle)), "{calls:?}");
+        assert!(!calls.iter().any(|c| matches!(c, Call::CloseKeep(_))));
     }
 
     #[test]
