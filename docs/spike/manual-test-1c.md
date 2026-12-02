@@ -1,0 +1,25 @@
+﻿# Thử tay giai đoạn 1c (nhánh `feat/1c-modules`)
+
+Exe: `target-1c\release\windypill.exe` (thoát bản đang chạy bằng event `Local\WindyPill.Quit` trước khi chạy).
+Muốn thử nhạc mà không mở app nhạc: đặt `WINDYPILL_FAKE_MEDIA=1` trước khi chạy exe.
+
+## Xếp hạng tìm theo app hay mở
+1. Alt+Space, gõ `ch`, chọn một app không đứng đầu (Enter) vài lần. Mở lại, gõ `ch`: app đó phải lên đầu nhóm App.
+2. Hạng khớp tốt hơn vẫn thắng: app dùng nhiều nhưng chỉ khớp chữ phụ không vượt app khớp đầu tên.
+3. File lưu: `%LOCALAPPDATA%\WindyPill\usage.txt` (dòng `số lần<TAB>khoá`). Xoá file = về mặc định.
+
+## Nhạc đang phát (trang 2 Điều khiển nhanh, ô "Nhạc")
+4. Mở Spotify/YouTube trong trình duyệt, phát nhạc, mở dashboard, vuốt sang trang 2: ô Nhạc hiện "Tên bài · Nghệ sĩ".
+5. Bấm ô Nhạc: nhạc dừng/phát, dashboard giữ nguyên; ô không đổi chữ bài.
+6. Gõ `bai sau` (hoặc `nhac`) trong ô tìm → "Nhạc: Bài sau" → Enter: chuyển bài, dashboard đóng. Thử "Nhạc: Dừng/Phát", "Bài trước".
+7. Không có app nhạc: ô ghi "Không có nhạc", bấm không làm gì.
+8. Tắt app nhạc khi dashboard đang mở: ô giữ chữ cũ tới lần mở sau (chưa cập nhật trực tiếp, đã biết).
+
+## Hẹn giờ (ô "Hẹn giờ")
+9. Bấm ô: đặt 25 phút, ô ghi "Đã đặt 25 phút"; mở lại dashboard thì ghi "Xong lúc hh:mm" đúng giờ. Bấm lần nữa: huỷ, về "Chạm để đặt 25 phút".
+10. Gõ `hen gio 1` → có "Hẹn giờ 10 phút", "Hẹn giờ 1 giờ" (và "Hẹn giờ 5/25"); chọn 5 phút rồi đợi: hết giờ có 3 tiếng bíp.
+11. `spike.log` có `user_timer_set` / `user_timer_done` / `user_timer_cancelled`.
+12. CPU nghỉ khi không có hẹn giờ vẫn 0 timer (không thêm timer lúc nghỉ).
+
+## Chung
+13. Trang 2 giờ có 7 ô (2 hàng): Wi-Fi, Bluetooth, Âm lượng, Pin, Đồng hồ, Nhạc, Hẹn giờ; chuột phải ô Nhạc/Hẹn giờ có Bỏ ghim/Dời; ô `+` đưa lại.

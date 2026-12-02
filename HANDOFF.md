@@ -1,13 +1,12 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-03 05:20
+Updated: 2026-12-03 06:40
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-modules` (HEAD 0553b60, chưa merge): dashboard, tìm thông minh, trang Thông báo, badge thông báo theo app (pill idle, pill dãn, dashboard); test xanh, build `target-1b/release/windypill.exe`.
-Bill thử tay: bố cục badge, rê zoom, bấm-xoá và trigger làm mới badge khi có toast thật đều ổn.
+1a đã merge `main`. 1b ở `feat/dashboard-modules` (chưa merge, Bill đã thử tay badge OK). 1c ở `feat/1c-modules` (cắt từ 1b, HEAD a45c170 + doc): xếp hạng tìm theo lượt mở, ô Nhạc (SMTC), ô Hẹn giờ; test xanh, build `target-1c/release/windypill.exe`, chưa ai thử tay (xem `docs/spike/manual-test-1c.md`).
 
 ## Decisions
 **Sản phẩm**
@@ -35,6 +34,11 @@ Bill thử tay: bố cục badge, rê zoom, bấm-xoá và trigger làm mới ba
 - Module kéo-thả như ảnh mẫu "Cloud Platform Dashboard" (chỉ sắp xếp trong một trang, sang trang khác dùng nút "Add") bị hoãn: Bill chọn "từ từ làm", đi tiếp theo plan lớn; hiện trang 2 chỉ có menu chuột phải Bỏ ghim/Dời trái/Dời phải
 - Badge thông báo (Bill duyệt): icon theo từng app kèm chấm đỏ có số (9+), chỉ app đang có cửa sổ mở, tối đa 3, mới nhất trước; pill idle: đồng hồ trái | vạch | icon phải; pill dãn/dashboard: [ngày] [đồng hồ] | [badge] [icon hệ thống], pill dãn rộng thêm đúng phần badge (`expanded_w_dip`), idle vùng đồng hồ ≤ 84 DIP; rê icon = phóng ~18% (tức thì, không timer); bấm icon = xoá mọi thông báo của app (icon rời pill) rồi chuyển tới cửa sổ app; ô app dashboard cũng có badge; nguồn = `UserNotificationListener` (không đọc được badge overlay taskbar)
 
+**Module 1c (Claude tự quyết lúc Bill ngủ, chờ Bill duyệt khi thử tay)**
+- Nhạc và Hẹn giờ là hai ô lõi cuối trang 2 (7 ô, 2 hàng); không panel riêng, không đụng pill. Chạm ô Nhạc = phát/dừng, dashboard giữ nguyên; Bài sau/Bài trước/Dừng/Phát nằm ở lệnh tìm ("Nhạc: Bài sau"). Chạm ô Hẹn giờ = 25 phút hoặc huỷ; lệnh tìm: 5/10/25/60 phút, Huỷ
+- Hẹn giờ: một `SetTimer` `USER_TIMER` (107), hết giờ = 3 tiếng bíp; ô hiện giờ xong (không đếm ngược trực tiếp)
+- Xếp hạng tìm theo lượt mở (Bill đồng ý lưu cục bộ): `%LOCALAPPDATA%\WindyPill\usage.txt`, chỉ phá hoà trong cùng hạng khớp, nhóm Windows theo tên app, nhóm App theo parsing name; tối đa 400 khoá
+
 **Cách làm**
 - Mỗi phiên một mốc: sau đợt thử tay của Bill thì Save handoff rồi mở phiên mới; trước khi build tính năng có UI viết đoạn hành vi cho Bill duyệt; khi spec không trả lời mà đổi thứ được build: hỏi Bill
 - Agent Sonnet mặc định, Opus cho soát toàn nhánh và việc khó; build release một lần, Bill thử tay ≤ 15 điểm
@@ -43,18 +47,18 @@ Bill thử tay: bố cục badge, rê zoom, bấm-xoá và trigger làm mới ba
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn thử tay 7–15 của Task 11, Shift+`, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn; giai đoạn 1a · Bảng hệ thống
 3. [~] Giai đoạn 1b · Dashboard + chuyển app + tìm đa năng + badge — còn thử tay phần còn lại của `manual-test-final.md`, đo RAM, merge
-4. [ ] Giai đoạn 1c · Nhạc đang phát, timer, lịch… (Overall Plan, mục Danh mục module + Lộ trình)
+4. [~] Giai đoạn 1c · Nhạc, Hẹn giờ đã build (chờ thử tay); còn lịch, ghi chú nhanh… (Overall Plan, "Danh mục module" + "Lộ trình")
 4b. [ ] Module kéo-thả (hoãn, làm sau khi có vài module 1c) — brainstorm đã mở, xem Open
 5. [ ] Giai đoạn 2 · Thay taskbar
 6. [ ] Giai đoạn 3 · Tiện ích Windows; 4 · Online; 5 · Dashboard và công cụ dev; 6 · Nâng cao và phát hành
 
 ## Next session
-1. Build release `--target-dir target-1b`, Bill thử tay phần còn lại của `manual-test-final.md`; sửa lỗi nếu có
-2. Đo `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (kiểm 0 timer lúc nghỉ sau khi thêm trigger toast); ghi `docs/spike/dashboard-modules-results.md`; merge `main`
-3. Xếp hạng tìm theo app hay mở: chỉ làm khi Bill đồng ý lưu lịch sử cục bộ
-4. Sau khi merge 1b: mở giai đoạn 1c — đọc "Danh mục module" trong `WDI — Overall Plan.md`, brainstorm module đầu tiên (đề xuất nhạc đang phát hoặc timer), viết đoạn hành vi cho Bill duyệt trước khi code
+1. Bill thử tay 1b (`manual-test-final.md`) rồi 1c (`docs/spike/manual-test-1c.md`, 13 điểm); sửa lỗi Bill báo, build lại `--target-dir target-1c`
+2. Đo `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (0 timer lúc nghỉ, kể cả sau khi đặt/huỷ Hẹn giờ); ghi `docs/spike/dashboard-modules-results.md`; merge 1b rồi 1c vào `main`
+3. Hết giờ Hẹn giờ hiện thông báo thấy được thay vì chỉ bíp (cần quyết định ở Open), rồi module tiếp theo trong "Danh mục module"
 
 ## Open
+- Hẹn giờ hết giờ nên báo thế nào: chỉ bíp (hiện tại), pill tự dãn kèm chữ, hay toast Windows? Pill hiện live activity (đồng hồ đếm ngược / tên bài trên pill) có muốn không? Chặn 1c phần UI pill.
 - Module kéo-thả (hoãn): Bill chưa trả lời vì sao cần kéo-thả và đang vướng gì với menu chuột phải; chưa dán lại ảnh mẫu. Tìm hiểu: chỉ đổi thứ tự (rẻ) hay ô nhiều cỡ 2×1/2×2 (đổi cách lưu và vẽ); kéo chuột phải đi cùng con lăn lật trang. Chặn 4b.
 - Bill quyết: > 6 cửa sổ thì 3 thumbnail + danh sách hay 6 thumbnail + danh sách; bấm hàng 1 của bảng đang mở có chuyển sang dashboard không; có cần UI `Không tìm thấy` khi mở app lỗi.
 - Khay thiếu app không đăng ký lại khi nhận TaskbarCreated: đề xuất đọc toolbar khay Explorer lúc khởi động; icon exe làm mất trạng thái icon khay (OneDrive) — chờ Bill duyệt. Chặn giai đoạn 2.
@@ -62,9 +66,10 @@ Bill thử tay: bố cục badge, rê zoom, bấm-xoá và trigger làm mới ba
 ## Watch out
 - Làm mới badge: hook `EVENT_OBJECT_SHOW` bắt lớp `Windows.UI.Core.CoreWindow` (toast, nhưng cả Start/Search) → timer 1,2 s một lần → đọc; bỏ qua nếu đang hẹn hoặc vừa đọc < 2 s (`Ev::ToastShown` trong `main.rs`)
 - Git Bash lỗi fork: mọi lệnh dùng PowerShell; sửa file bằng Edit tool; commit message ghi file không BOM rồi `git commit -F`
-- Không thoát WindyPill bằng `Stop-Process`: dùng event `Local\WindyPill.Quit`; kẹt taskbar thì `windypill.exe --restore`; app đang chạy khoá exe release nên thoát trước khi build; không `cargo clean`
+- Không thoát WindyPill bằng `Stop-Process`: dùng event `Local\WindyPill.Quit`; kẹt taskbar thì `windypill.exe --restore`; app đang chạy khoá exe nên build 1c ra `--target-dir target-1c` (trong `.git/info/exclude`); không `cargo clean`
 - Thông báo giả để thử: đặt `WINDYPILL_FAKE_NOTIFS=30` rồi chạy exe (`crates/platform/src/notifications.rs`, id ≥ 0xF0000000, xoá không gọi Windows); tên giả Zalo/Outlook/Teams/Windows khớp app theo tên
 - Pill rộng thêm bằng biến toàn cục `badge_ext_dip` (đặt qua `Island::set_badges`); `shape_idle_for`, `shape_expanded`, `shape_panel` đã cộng sẵn, `clock_rect_for` dịch đồng hồ sang trái; thông báo giả đã xoá nhớ trong `FAKE_GONE` (`notifications.rs`)
+- Git Bash/bash tool hỏng fork trong phiên này: chỉ dùng PowerShell; file nguồn CRLF nên thay nhiều dòng bằng script chuẩn hoá `\r\n`, không dùng `.Replace` nhiều dòng trực tiếp
 - Log khi Bill tự chạy ở LOCALAPPDATA thật, Claude không đọc được; tool không gửi chuột tới island được: việc cần rê chuột nhờ Bill; khi app chạy, taskbar ẩn nên UIA/MSAA không thấy `Shell_TrayWnd`
 - Không dùng `f32::clamp` với cận tính ra (panic trong wndproc): dùng `max().min()`; callback hệ thống bọc `worker::guard_callback`
 - Chiều cao hàng 1 / pill kéo dài / bảng = `PillHeight` qua `geometry::set_row_height_dip`; ESC chỉ tới island khi có focus bàn phím (bảng mở bằng icon và pill rê dài chưa có ESC)
@@ -74,4 +79,5 @@ Bill thử tay: bố cục badge, rê zoom, bấm-xoá và trigger làm mới ba
 - `.superpowers/sdd/2026-12-01-dashboard-modules/` (git-ignored): `progress.md`, `final-review.md`, `manual-test-final.md`
 - `docs/spike/`: `notification-badge-results.md` (badge), `dashboard-modules-results.md` (1b), `system-panels-results.md` (1a), `phase0-results.md`; spec/plan 1b ở `docs/superpowers/{specs,plans}/2026-12-01-dashboard-modules*.md`
 - `apps/windypill/src/main.rs` (`recompute_badges`, `read_badges`, `sync_icons`) + `dashboard.rs` (IconBook); `crates/core/src/panel/dashboard.rs` (model, `badge_apps`); `crates/render/src/{island,gfx,panel_draw}.rs`; `crates/core/src/module/search.rs` (tìm thông minh)
+- `crates/core/src/usage.rs`, `crates/platform/src/{usage_file,media}.rs`; `core_modules.rs` (MEDIA/TIMER, `MediaCmd`, `TimerInfo`); `main.rs` `set_user_timer`; `WINDYPILL_FAKE_MEDIA=1` giả bài đang phát
 - `WDI — Overall Plan.md` (gốc repo, chưa commit) — kế hoạch tổng; `tools/perf/measure.ps1` — đo RAM/CPU
