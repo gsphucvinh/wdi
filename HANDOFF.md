@@ -1,12 +1,12 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-02 22:00
+Updated: 2026-12-02 22:30
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-modules`: xong nhóm a–d (e23740e…d21dbd5) và nhóm e (menu custom 6ad2768, icon ngôn ngữ 74842a0, thanh tìm mọi trang 91b43fb, trang Thông báo f85abc5); test xanh, đã build release `target-1b/release/windypill.exe` (đã mở cho Bill thử tay lúc 22:00, PID 10740), CHƯA có kết quả thử tay nhóm a–e. Chưa merge. Danh sách thử gốc: `.superpowers/sdd/2026-12-01-dashboard-modules/manual-test-final.md` (15 điểm).
+Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-modules`: xong nhóm a–d (e23740e…d21dbd5) và nhóm e (menu custom 6ad2768, icon ngôn ngữ 74842a0, thanh tìm mọi trang 91b43fb, trang Thông báo f85abc5); test xanh, đã build release `target-1b/release/windypill.exe` (đã mở cho Bill thử tay lúc 22:00, PID 10740), Bill đã thử nhóm e và phản hồi 2 điểm (xem Decisions: thông báo bấm được, khung cố định); chưa sửa. Chưa merge. Danh sách thử gốc: `.superpowers/sdd/2026-12-01-dashboard-modules/manual-test-final.md` (15 điểm).
 
 ## Decisions
 **Sản phẩm**
@@ -29,6 +29,11 @@ Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-mo
 - Dashboard nhiều trang lật bằng con lăn + cột chấm; trang 1 = ô tìm đa năng + dải app đang mở (thứ tự cố định, rê 400 ms hiện thumbnail DWM sống); trang 2 = ô Điều khiển nhanh; footer icon ⚙ ⌃ ⏻ ⊞, tắt được
 - Chuyển app: `SetForegroundWindow` + thử lại một lần với tiêm Alt; thu nhỏ thì `ShowWindowAsync(SW_RESTORE)`; không `ShowWindow` đồng bộ chéo tiến trình
 - Trang Thông báo chỉ thông báo Windows (không trình duyệt); Customize giữ bỏ hai dòng chú thích; menu popup vẽ custom (`crates/platform/src/custom_menu.rs`, rơi về menu native nếu lỗi đồ hoạ), màu nền cố định không theo màu pill
+- Trang Thông báo: bấm một thông báo = mở app/nội dung của nó; phải có cách xoá từng cái và xoá tất cả (hiện chưa bấm/xoá được)
+- Mọi trang dashboard có khung nhìn cố định kích thước (không đổi cao theo nội dung, không nhảy con trỏ khi lật trang); nội dung dài thì cuộn bên trong khung hoặc phân trang
+- Hướng UI dashboard: một trang gồm nhiều module (ô) như ảnh mẫu "Cloud Platform Dashboard" (ô thống kê, biểu đồ, lưới); người dùng kéo-thả sắp xếp module kiểu thư mục/widget Windows. Phạm vi và kiến trúc module chưa duyệt (xem Open)
+- Module chỉ kéo-thả sắp xếp trong một trang; muốn đưa sang trang khác thì dùng nút "Add" (không kéo giữa các trang)
+- App có thông báo mới (số badge như trên taskbar) phải hiện icon nhỏ trên pill cạnh đồng hồ để Bill biết kịp thời, vì taskbar đã ẩn; cách lấy badge (Explorer/taskbar, toast) chưa nghiên cứu
 - Ô tìm: cửa sổ · app đã cài · Settings · lệnh · file (Windows Search) · web (mở trình duyệt, WindyPill không tự gọi mạng)
 - Thay hẳn PowerToys, giữ Alt+Space = dashboard; dùng cá nhân, gói cài offline Inno Setup, không ký số
 
@@ -42,19 +47,23 @@ Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-mo
 ## Roadmap
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn thử tay 7–15 của Task 11, Shift+`, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn (O1–O6); giai đoạn 1a · Bảng hệ thống
-3. [~] Giai đoạn 1b · Dashboard + chuyển app + tìm đa năng — sửa feedback + tính năng mới, thử tay lại, đo RAM, merge
+3. [~] Giai đoạn 1b · Dashboard + chuyển app + tìm đa năng — sửa 2 feedback (thông báo bấm/xoá, khung cố định), thử tay lại, đo RAM, merge
+3b. [ ] Dashboard dạng module kéo-thả (nền tảng cho 1c: nhạc, timer, lịch thành module) — cần brainstorm + spec trước
+3c. [ ] Icon app có thông báo mới hiện nhỏ trên pill cạnh giờ — cần spike nguồn badge trước
 4. [ ] Giai đoạn 1c · Phần còn lại của MVP lõi (nhạc đang phát, timer, lịch…)
 5. [ ] Giai đoạn 2 · Thay taskbar
 6. [ ] Giai đoạn 3 · Tiện ích Windows (chụp/quay, ghi âm, OCR…)
 7. [ ] Giai đoạn 4 · Online; 5 · Dashboard và công cụ dev; 6 · Nâng cao và phát hành
 
 ## Next session
-1. Hỏi Bill kết quả thử tay bản đang chạy (thoát bằng event `Local\WindyPill.Quit` trước khi build lại), sửa lỗi Bill báo. Điểm cần thử: (a) PillHeight 32 → pill rê dài cao bằng pill nhỏ, mở app từ ô tìm xong pill không dãn lại; (b) Alt+Space mở dashboard rồi để yên không tự thu, ESC thu, Settings từ dashboard có hàng ← Dashboard và ESC quay về, Ctrl+Alt+Space hiện lại pill tự ẩn; (c) dashboard xổ: ngày sát trái, icon hệ thống sát phải; (d) ô tìm gõ Telex ra chữ có dấu, kết quả file/thư mục/app thiếu icon hiện SVG mặc định
-2. Bill thử nhóm e: menu chuột phải pill / ⏻ / ô app vẽ custom (↑↓ Enter Esc, bấm ngoài đóng); icon quả cầu footer (bấm = Win+Space, chuột phải = Settings ngôn ngữ); thanh tìm hiện và gõ được ở trang 2 và 3, đứng yên khi lật trang; trang 3 Thông báo (bấm một thông báo = xoá; nếu Windows từ chối thì hiện hướng dẫn)
-3. Sau khi Bill duyệt: build release `--target-dir target-1b`, thử tay phần chưa thử của `manual-test-final.md`; ghi kết quả vào `docs/spike/dashboard-modules-results.md`
-4. Chạy `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (mặt DComp lớn thường trực +2,4 MB chưa đo; vượt thì cấp phát lúc mở dashboard), rồi merge vào `main` và lên kế hoạch 1c
+1. Đã code + build release (`target-1b`), chờ Bill thử tay: (a) trang 3: bấm hàng thông báo = mở app + xoá; nút "Xoá" cuối hàng chỉ xoá; "Xoá tất cả" ở đầu; nếu Windows không xoá thật (`RemoveNotification` lỗi chỉ log) thì báo lại để xử; (b) mọi trang/màn dashboard cao cố định 320 DIP (`DASH_VIEWPORT_DIP` ở `layout.rs`), footer ghim đáy, danh sách dài cuộn trong khung — nếu 320 thấp/cao thì chỉnh hằng này; thoát WindyPill bằng event `Local\WindyPill.Quit` trước khi build lại
+3. Viết đoạn hành vi + kiến trúc module kéo-thả (grid ô, lưu bố cục, kéo-thả trong trang, nút Add sang trang khác) cho Bill duyệt (brainstorm trước, chưa code); song song spike cách đọc badge/thông báo app để hiện icon trên pill cạnh giờ; làm sau khi 1–2 xong và Bill thử lại
+4. Build release `--target-dir target-1b`, Bill thử tay phần chưa thử của `manual-test-final.md` (nhóm a–d chưa có kết quả); ghi vào `docs/spike/dashboard-modules-results.md`
+5. Chạy `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (mặt DComp lớn thường trực +2,4 MB chưa đo; vượt thì cấp phát lúc mở dashboard), rồi merge vào `main` và lên kế hoạch 1c
 
 ## Open
+- Module kéo-thả: ra ngay trong 1b hay sau khi merge 1b làm giai đoạn riêng (3b)? Module đầu tiên là gì, kích thước ô? Chặn 3b và 1c.
+- Badge thông báo trên pill: làm trong 1b hay 1c; có đọc được badge taskbar của app không (chưa rõ khả thi) — cần spike nhỏ trước khi hứa.
 - Bill quyết: > 6 cửa sổ thì 3 thumbnail + danh sách tiêu đề (đang làm) hay 6 thumbnail + danh sách? Và: bấm hàng 1 của bảng đang mở có chuyển sang dashboard không; có cần UI `Không tìm thấy` khi mở/launch lỗi (hiện chỉ log).
 - Khay thiếu app không đăng ký lại khi nhận TaskbarCreated (NVDisplay.Container, PowerToys.Awake…): đề xuất đọc toolbar khay Explorer lúc khởi động — chờ duyệt. Icon exe làm mất trạng thái icon khay (OneDrive) — cần xác nhận chấp nhận. Chặn giai đoạn 2.
 

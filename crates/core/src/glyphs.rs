@@ -197,6 +197,11 @@ pub fn start_svg() -> String {
     svg(r##"<rect x="4.5" y="4.5" width="6.5" height="6.5" rx="1" fill="#fff"/><rect x="13" y="4.5" width="6.5" height="6.5" rx="1" fill="#fff"/><rect x="4.5" y="13" width="6.5" height="6.5" rx="1" fill="#fff"/><rect x="13" y="13" width="6.5" height="6.5" rx="1" fill="#fff"/>"##)
 }
 
+/// Chuông (hàng thông báo).
+pub fn bell_svg() -> String {
+    svg(r##"<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>"##)
+}
+
 /// Ba chấm `⋯` (ô `⋯ +N`).
 pub fn more_svg() -> String {
     svg(r##"<circle cx="5.5" cy="12" r="1.4" fill="#fff"/><circle cx="12" cy="12" r="1.4" fill="#fff"/><circle cx="18.5" cy="12" r="1.4" fill="#fff"/>"##)

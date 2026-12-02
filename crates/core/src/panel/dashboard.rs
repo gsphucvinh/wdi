@@ -10,11 +10,11 @@ use std::any::Any;
 use super::layout::{app_capacity, PAGE_DOTS_DIP, PANEL_SIDE_PAD_DIP};
 use super::notice::{earliest, Notice};
 use super::text_field::{FieldEvent, FieldKind, TextField};
-use super::widgets::{AppCell, Row, Tile, Tone};
+use super::widgets::{AppCell, Button, Row, Tile, Tone};
 use super::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
 use crate::app_list::{AppEntry, SwitchCmd, Wid};
 use crate::geometry::DASHBOARD_WIDTH_DIP;
-use crate::glyphs::{back_svg, chevron_up_svg, gear_svg, lang_svg, power_svg, start_svg};
+use crate::glyphs::{back_svg, bell_svg, chevron_up_svg, gear_svg, lang_svg, power_svg, start_svg};
 use crate::module::search::{
     build_results, web_url, FileHit, FileState, Group, InstalledApp, SearchItem, Target, WebEngine,
 };
@@ -40,8 +40,12 @@ pub const TAG_NOTIFS: u32 = 0x0F05;
 pub const PAGES: i8 = 3;
 /// Trang Thông báo.
 pub const NOTIF_PAGE: i8 = 2;
-/// Hàng thông báo thứ `i` (bấm → xoá thông báo đó khỏi Windows).
+/// Hàng thông báo thứ `i` (bấm → mở app của thông báo và xoá thông báo đó khỏi Windows).
 pub const NOTIF_BASE: u32 = 0x7_0000;
+/// Nút `Xoá` cuối hàng thông báo thứ `i` (chỉ xoá).
+pub const NOTIF_DEL_BASE: u32 = 0x8_0000;
+/// Nút `Xoá tất cả` của trang Thông báo.
+pub const NOTIF_CLEAR: WidgetId = WidgetId(0x20);
 /// Số thông báo hiện tối đa.
 pub const NOTIF_MAX: usize = 30;
 
@@ -53,6 +57,8 @@ pub struct Notif {
     pub app: String,
     pub title: String,
     pub body: String,
+    /// AppUserModelId của app gửi thông báo (để mở app); rỗng nếu không biết.
+    pub aumid: String,
     /// Giờ:phút (cục bộ) hoặc ngày/tháng nếu không phải hôm nay; đã định dạng sẵn.
     pub time: String,
 }
@@ -685,6 +691,11 @@ impl DashboardModel {
             FOOT_POWER if self.footer => out.push(Action::PowerMenu),
             FOOT_START if self.footer => out.push(Action::OpenStart),
             FOOT_LANG if self.footer => out.push(Action::SwitchLanguage),
+            NOTIF_CLEAR if self.screen == Screen::Page && self.page == NOTIF_PAGE => {
+                if let NotifState::Ready(list) = &mut self.notifs {
+                    out.extend(list.drain(..).map(|n| Action::DismissNotification(n.id)));
+                }
+            }
             _ => return self.click_indexed(id),
         }
         out
@@ -721,13 +732,19 @@ impl DashboardModel {
                 None => Vec::new(),
             };
         }
-        if let Some(i) = index_in(id, NOTIF_BASE) {
-            // Bấm một thông báo: xoá nó khỏi Windows (và khỏi danh sách).
+        let notif_index = index_in(id, NOTIF_BASE).map(|i| (i, true)).or_else(|| index_in(id, NOTIF_DEL_BASE).map(|i| (i, false)));
+        if let Some((i, open)) = notif_index {
+            // Bấm hàng: mở app của thông báo rồi xoá nó; bấm nút `Xoá`: chỉ xoá (khỏi Windows và khỏi danh sách).
             if self.screen == Screen::Page && self.page == NOTIF_PAGE {
                 if let NotifState::Ready(list) = &mut self.notifs {
                     if i < list.len() {
                         let n = list.remove(i);
-                        return vec![Action::DismissNotification(n.id)];
+                        let mut out = vec![Action::DismissNotification(n.id)];
+                        if open && !n.aumid.is_empty() {
+                            out.push(Action::Launch(n.aumid));
+                            out.push(Action::Close);
+                        }
+                        return out;
                     }
                 }
             }
@@ -845,18 +862,21 @@ impl DashboardModel {
                     rows.push(Row::Status { text: "Không có thông báo.".to_owned(), tone: Tone::Normal })
                 }
                 NotifState::Ready(list) => {
+                    rows.push(Row::Actions(vec![Button { id: NOTIF_CLEAR, label: "Xoá tất cả".to_owned(), enabled: true }]));
                     for (i, n) in list.iter().enumerate() {
                         let text = match (n.title.is_empty(), n.body.is_empty()) {
                             (false, false) => format!("{} — {}", n.title, n.body),
                             (false, true) => n.title.clone(),
                             _ => n.body.clone(),
                         };
-                        rows.push(Row::Result {
+                        rows.push(Row::Item {
                             id: WidgetId(NOTIF_BASE + i as u32),
-                            icon: None,
+                            icon: bell_svg(),
                             title: text,
-                            secondary: format!("{} · {}", n.app, n.time),
+                            subtitle: Some(format!("{} · {}", n.app, n.time)),
+                            trailing: Some(Button { id: WidgetId(NOTIF_DEL_BASE + i as u32), label: "Xoá".to_owned(), enabled: true }),
                             selected: false,
+                            enabled: true,
                         });
                     }
                 }

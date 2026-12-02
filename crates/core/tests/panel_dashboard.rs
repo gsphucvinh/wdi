@@ -148,6 +148,45 @@ fn page_wheel_bounds() {
     assert_eq!(m.page(), 0);
 }
 
+fn notif(id: u32, aumid: &str) -> Notif {
+    Notif { id, app: "Zalo".into(), title: "Tin".into(), body: "nội dung".into(), aumid: aumid.into(), time: "10:00".into() }
+}
+
+fn notif_model() -> DashboardModel {
+    let mut m = model();
+    m.input(PanelInput::Page(1));
+    m.input(PanelInput::Page(1));
+    post(&mut m, TAG_NOTIFS, Some(vec![notif(7, "Zalo!App"), notif(8, ""), notif(9, "X!App")]));
+    m
+}
+
+#[test]
+fn notification_row_opens_app_and_dismisses() {
+    let mut m = notif_model();
+    assert_eq!(
+        m.input(PanelInput::Click(WidgetId(NOTIF_BASE))),
+        vec![Action::DismissNotification(7), Action::Launch("Zalo!App".into()), Action::Close]
+    );
+    // Không biết app: chỉ xoá.
+    assert_eq!(m.input(PanelInput::Click(WidgetId(NOTIF_BASE))), vec![Action::DismissNotification(8)]);
+}
+
+#[test]
+fn notification_delete_button_only_dismisses() {
+    let mut m = notif_model();
+    assert_eq!(m.input(PanelInput::Click(WidgetId(NOTIF_DEL_BASE + 2))), vec![Action::DismissNotification(9)]);
+}
+
+#[test]
+fn notification_clear_all_dismisses_every_one() {
+    let mut m = notif_model();
+    assert_eq!(
+        m.input(PanelInput::Click(NOTIF_CLEAR)),
+        vec![Action::DismissNotification(7), Action::DismissNotification(8), Action::DismissNotification(9)]
+    );
+    assert!(m.input(PanelInput::Click(NOTIF_CLEAR)).is_empty());
+}
+
 #[test]
 fn app_click_switches_and_closes() {
     let mut m = model();

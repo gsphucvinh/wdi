@@ -328,7 +328,16 @@ pub fn layout_panel_with(rows: &[Row], width_px: i32, scale: f32, tray_count: us
     }
 }
 
+/// Chiều cao khung nhìn cố định của dashboard (DIP): mọi trang/màn cùng một cỡ, nội dung dài hơn thì cuộn trong khung.
+pub const DASH_VIEWPORT_DIP: f32 = 320.0;
+
 impl PanelLayout {
+    /// Ép khung nhìn đúng `px` (kể cả khi nội dung ngắn hơn): khung không đổi cỡ theo trang. Footer vẫn ghim đáy.
+    pub fn with_viewport(mut self, px: i32) -> Self {
+        self.viewport_height = px.max(0);
+        self
+    }
+
     /// Vùng trang (toạ độ nội dung, chưa trừ cuộn): bao mọi hàng trừ `Footer`. Render lật trang trong vùng này;
     /// app dùng nó để biết con lăn đổi trang hay không. Không có hàng nào ngoài footer: cao 0.
     pub fn page_area(&self) -> Rect {

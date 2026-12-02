@@ -44,6 +44,7 @@ fn read_inner() -> windows::core::Result<Option<Vec<Notif>>> {
     for n in list {
         let Ok(id) = n.Id() else { continue };
         let app = n.AppInfo().and_then(|a| a.DisplayInfo()).and_then(|d| d.DisplayName()).map(|s| s.to_string()).unwrap_or_default();
+        let aumid = n.AppInfo().and_then(|a| a.AppUserModelId()).map(|s| s.to_string()).unwrap_or_default();
         let time = n.CreationTime().map(|t| t.UniversalTime).unwrap_or(0);
         let mut texts: Vec<String> = Vec::new();
         if let Ok(binding) = n.Notification().and_then(|x| x.Visual()).and_then(|v| v.GetBinding(&generic)) {
@@ -56,7 +57,7 @@ fn read_inner() -> windows::core::Result<Option<Vec<Notif>>> {
             }
         }
         let title = if texts.is_empty() { String::new() } else { texts.remove(0) };
-        out.push((time, Notif { id, app, title, body: texts.join(" "), time: format_time(time) }));
+        out.push((time, Notif { id, app, title, body: texts.join(" "), aumid, time: format_time(time) }));
     }
     // Mới nhất trước.
     out.sort_by(|a, b| b.0.cmp(&a.0));

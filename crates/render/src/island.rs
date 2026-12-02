@@ -59,7 +59,7 @@ use windypill_core::island_anim::{alphas, wheel_scroll, window_plan, Alphas, LIV
 use windypill_core::log;
 use windypill_core::panel::dashboard::{thumb_close_id, thumb_id};
 use windypill_core::panel::layout::{
-    layout_panel_with, slider_track, slider_value_at, PanelLayout, PANEL_MAX_DIP,
+    layout_panel_with, slider_track, DASH_VIEWPORT_DIP, slider_value_at, PanelLayout, PANEL_MAX_DIP,
 };
 use windypill_core::panel::widgets::Row;
 use windypill_core::panel::{EditKey, PanelInput, PanelKind, WidgetId};
@@ -405,7 +405,8 @@ impl Inner {
     /// Cao tối đa (px) khung nhìn của bảng `kind`: dashboard theo 60% vùng làm việc, bảng khác `PANEL_MAX_DIP`.
     fn max_viewport_px(&self, kind: PanelKind) -> i32 {
         match kind {
-            PanelKind::Dashboard => self.dash_max_px,
+            // Khung dashboard cố định: `DASH_VIEWPORT_DIP`, không quá trần 60% màn hình.
+            PanelKind::Dashboard => self.dash_max_px.min(dip_to_px(DASH_VIEWPORT_DIP, self.scale)),
             _ => dip_to_px(PANEL_MAX_DIP, self.scale),
         }
     }
@@ -414,7 +415,9 @@ impl Inner {
     /// hiện có (không cắt theo cỡ hàng khay cũ).
     fn layout_rows(&self, kind: PanelKind, rows: &[Row]) -> PanelLayout {
         let width = panel_content_rect(shape_for_panel(kind, 0.0), self.scale).width();
-        layout_panel_with(rows, width, self.scale, self.tray.len(), self.max_viewport_px(kind))
+        let max = self.max_viewport_px(kind);
+        let l = layout_panel_with(rows, width, self.scale, self.tray.len(), max);
+        if kind == PanelKind::Dashboard { l.with_viewport(max) } else { l }
     }
 
     /// Hình đứng yên của trạng thái hiện tại (đúng các hàm mà `Gfx` nhận ra để vẽ nét).
@@ -1255,11 +1258,15 @@ impl Inner {
                 }
             }
         }
-        let (tray_count, dash_max) = (self.tray.len(), self.dash_max_px);
+        let (tray_count, dash_max) = (self.tray.len(), self.dash_max_px.min(dip_to_px(DASH_VIEWPORT_DIP, scale)));
         for p in [&mut self.panel, &mut self.fading].into_iter().flatten() {
-            let max = if p.kind == PanelKind::Dashboard { dash_max } else { dip_to_px(PANEL_MAX_DIP, scale) };
+            let dash = p.kind == PanelKind::Dashboard;
+            let max = if dash { dash_max } else { dip_to_px(PANEL_MAX_DIP, scale) };
             let width = panel_content_rect(shape_for_panel(p.kind, 0.0), scale).width();
             p.layout = layout_panel_with(&p.rows, width, scale, tray_count, max);
+            if dash {
+                p.layout = p.layout.clone().with_viewport(max);
+            }
             p.scroll = p.layout.clamp_scroll(p.scroll);
         }
         self.anim = None;
