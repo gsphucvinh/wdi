@@ -1,13 +1,13 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-03 04:10
+Updated: 2026-12-03 05:00
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-modules` (HEAD c307879, chưa merge): dashboard, tìm thông minh, trang Thông báo, badge thông báo theo app (pill idle, pill dãn, dashboard); test xanh, build `target-1b/release/windypill.exe`.
-Bill thử tay bố cục badge mới, rê zoom và bấm-xoá: ổn (với thông báo giả). Xoá thông báo thật qua Windows chưa thử.
+Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-modules` (HEAD 0553b60, chưa merge): dashboard, tìm thông minh, trang Thông báo, badge thông báo theo app (pill idle, pill dãn, dashboard); test xanh, build `target-1b/release/windypill.exe`.
+Bill thử tay: bố cục badge, rê zoom, bấm-xoá và trigger làm mới badge khi có toast thật đều ổn.
 
 ## Decisions
 **Sản phẩm**
@@ -42,18 +42,17 @@ Bill thử tay bố cục badge mới, rê zoom và bấm-xoá: ổn (với thô
 ## Roadmap
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn thử tay 7–15 của Task 11, Shift+`, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn; giai đoạn 1a · Bảng hệ thống
-3. [~] Giai đoạn 1b · Dashboard + chuyển app + tìm đa năng + badge — còn trigger làm mới badge, thử xoá thông báo thật, thử tay phần còn lại, đo RAM, merge
+3. [~] Giai đoạn 1b · Dashboard + chuyển app + tìm đa năng + badge — còn thử tay phần còn lại của `manual-test-final.md`, đo RAM, merge
 3b. [ ] Dashboard dạng module kéo-thả (nền tảng cho 1c) — cần brainstorm + spec trước
 4. [ ] Giai đoạn 1c · Nhạc đang phát, timer, lịch…
 5. [ ] Giai đoạn 2 · Thay taskbar
 6. [ ] Giai đoạn 3 · Tiện ích Windows; 4 · Online; 5 · Dashboard và công cụ dev; 6 · Nâng cao và phát hành
 
 ## Next session
-1. Nhờ Bill thử xoá thông báo thật: nhắn Zalo cho chính mình, bấm badge, kiểm tra thông báo mất khỏi trung tâm thông báo và icon rời pill
-2. Chọn trigger làm mới badge lúc nghỉ (hiện chỉ đọc khi khởi động, khi dãn, khi mở dashboard, khi xoá): thử bắt cửa sổ toast hiện (`windows_watch`/`taskbar.rs` có hook `EVENT_OBJECT_SHOW`) rồi đọc một lần; `NotificationChanged` không dùng được cho app không đóng gói
+1. Build release `--target-dir target-1b`, Bill thử tay phần còn lại của `manual-test-final.md`; sửa lỗi nếu có
+2. Đo `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (kiểm 0 timer lúc nghỉ sau khi thêm trigger toast); ghi `docs/spike/dashboard-modules-results.md`; merge `main`
 3. Xếp hạng tìm theo app hay mở: chỉ làm khi Bill đồng ý lưu lịch sử cục bộ
 4. Brainstorm + viết kiến trúc module kéo-thả (grid ô, lưu bố cục, nút Add) cho Bill duyệt, chưa code
-5. Build release `--target-dir target-1b`, Bill thử tay phần còn lại của `manual-test-final.md`; `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer`; ghi `docs/spike/dashboard-modules-results.md`; merge `main`
 
 ## Open
 - Module kéo-thả: ra ngay trong 1b hay giai đoạn riêng (3b)? Module đầu tiên, kích thước ô? Chặn 3b và 1c.
@@ -61,6 +60,7 @@ Bill thử tay bố cục badge mới, rê zoom và bấm-xoá: ổn (với thô
 - Khay thiếu app không đăng ký lại khi nhận TaskbarCreated: đề xuất đọc toolbar khay Explorer lúc khởi động; icon exe làm mất trạng thái icon khay (OneDrive) — chờ Bill duyệt. Chặn giai đoạn 2.
 
 ## Watch out
+- Làm mới badge: hook `EVENT_OBJECT_SHOW` bắt lớp `Windows.UI.Core.CoreWindow` (toast, nhưng cả Start/Search) → timer 1,2 s một lần → đọc; bỏ qua nếu đang hẹn hoặc vừa đọc < 2 s (`Ev::ToastShown` trong `main.rs`)
 - Git Bash lỗi fork: mọi lệnh dùng PowerShell; sửa file bằng Edit tool; commit message ghi file không BOM rồi `git commit -F`
 - Không thoát WindyPill bằng `Stop-Process`: dùng event `Local\WindyPill.Quit`; kẹt taskbar thì `windypill.exe --restore`; app đang chạy khoá exe release nên thoát trước khi build; không `cargo clean`
 - Thông báo giả để thử: đặt `WINDYPILL_FAKE_NOTIFS=30` rồi chạy exe (`crates/platform/src/notifications.rs`, id ≥ 0xF0000000, xoá không gọi Windows); tên giả Zalo/Outlook/Teams/Windows khớp app theo tên
