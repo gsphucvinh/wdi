@@ -6,8 +6,7 @@ WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar 
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-modules`: sửa xong nhóm a–d của feedback (commit e23740e, 26b20e9, 42d8ce8, d21dbd5), test xanh, đã build release `target-1b/release/windypill.exe` (app không đang chạy), CHƯA thử tay.
-Còn nhóm e (4 tính năng mới) chờ Bill duyệt hành vi; chưa merge. Danh sách thử gốc: `.superpowers/sdd/2026-12-01-dashboard-modules/manual-test-final.md` (15 điểm).
+Giai đoạn 1a đã merge vào `main`. Giai đoạn 1b trên `feat/dashboard-modules`: xong nhóm a–d (e23740e…d21dbd5) và nhóm e (menu custom 6ad2768, icon ngôn ngữ 74842a0, thanh tìm mọi trang 91b43fb, trang Thông báo f85abc5); test xanh, đã build release `target-1b/release/windypill.exe` (app không đang chạy), CHƯA thử tay nhóm a–e. Chưa merge. Danh sách thử gốc: `.superpowers/sdd/2026-12-01-dashboard-modules/manual-test-final.md` (15 điểm).
 
 ## Decisions
 **Sản phẩm**
@@ -29,6 +28,7 @@ Còn nhóm e (4 tính năng mới) chờ Bill duyệt hành vi; chưa merge. Dan
 - Taskbar: giữ Explorer, chỉ ẩn taskbar, trạng thái gốc ở `HKCU\Software\WindyPill`, khôi phục khi thoát/crash/đăng xuất, `--restore` để cứu
 - Dashboard nhiều trang lật bằng con lăn + cột chấm; trang 1 = ô tìm đa năng + dải app đang mở (thứ tự cố định, rê 400 ms hiện thumbnail DWM sống); trang 2 = ô Điều khiển nhanh; footer icon ⚙ ⌃ ⏻ ⊞, tắt được
 - Chuyển app: `SetForegroundWindow` + thử lại một lần với tiêm Alt; thu nhỏ thì `ShowWindowAsync(SW_RESTORE)`; không `ShowWindow` đồng bộ chéo tiến trình
+- Trang Thông báo chỉ thông báo Windows (không trình duyệt); Customize giữ bỏ hai dòng chú thích; menu popup vẽ custom (`crates/platform/src/custom_menu.rs`, rơi về menu native nếu lỗi đồ hoạ), màu nền cố định không theo màu pill
 - Ô tìm: cửa sổ · app đã cài · Settings · lệnh · file (Windows Search) · web (mở trình duyệt, WindyPill không tự gọi mạng)
 - Thay hẳn PowerToys, giữ Alt+Space = dashboard; dùng cá nhân, gói cài offline Inno Setup, không ký số
 
@@ -50,13 +50,11 @@ Còn nhóm e (4 tính năng mới) chờ Bill duyệt hành vi; chưa merge. Dan
 
 ## Next session
 1. Bill thử tay bản vừa build (chạy `target-1b\release\windypill.exe`), báo lỗi còn lại: (a) PillHeight 32 → pill rê dài cao bằng pill nhỏ, mở app từ ô tìm xong pill không dãn lại; (b) Alt+Space mở dashboard rồi để yên không tự thu, ESC thu, Settings từ dashboard có hàng ← Dashboard và ESC quay về, Ctrl+Alt+Space hiện lại pill tự ẩn; (c) dashboard xổ: ngày sát trái, icon hệ thống sát phải; (d) ô tìm gõ Telex ra chữ có dấu, kết quả file/thư mục/app thiếu icon hiện SVG mặc định
-2. Viết đoạn hành vi nhóm e (menu custom, icon ngôn ngữ footer, thanh tìm cố định, trang Thông báo) cho Bill duyệt, khảo sát `UserNotificationListener` trước (xem Open), rồi build từng tính năng, mỗi tính năng một commit
+2. Bill thử nhóm e: menu chuột phải pill / ⏻ / ô app vẽ custom (↑↓ Enter Esc, bấm ngoài đóng); icon quả cầu footer (bấm = Win+Space, chuột phải = Settings ngôn ngữ); thanh tìm hiện và gõ được ở trang 2 và 3, đứng yên khi lật trang; trang 3 Thông báo (bấm một thông báo = xoá; nếu Windows từ chối thì hiện hướng dẫn). Sửa lỗi Bill báo
 3. Sau khi Bill duyệt: build release `--target-dir target-1b`, thử tay phần chưa thử của `manual-test-final.md`; ghi kết quả vào `docs/spike/dashboard-modules-results.md`
 4. Chạy `tools/perf/measure.ps1 -Minutes 10 -BaselineProcess explorer` (mặt DComp lớn thường trực +2,4 MB chưa đo; vượt thì cấp phát lúc mở dashboard), rồi merge vào `main` và lên kế hoạch 1c
 
 ## Open
-- Trang Thông báo: thông báo Windows cần `UserNotificationListener` (thường đòi app có package identity + cấp quyền), thông báo trình duyệt không đọc được nếu thiếu extension — cần khảo sát và Bill chọn phạm vi trước khi build.
-- Bill quyết: Customize bỏ hai dòng chú thích `Viên thuốc`/`Vạch thu nhỏ` (để chứa công tắc footer) — giữ hay trả lại + cho bảng cuộn?
 - Bill quyết: > 6 cửa sổ thì 3 thumbnail + danh sách tiêu đề (đang làm) hay 6 thumbnail + danh sách? Và: bấm hàng 1 của bảng đang mở có chuyển sang dashboard không; có cần UI `Không tìm thấy` khi mở/launch lỗi (hiện chỉ log).
 - Khay thiếu app không đăng ký lại khi nhận TaskbarCreated (NVDisplay.Container, PowerToys.Awake…): đề xuất đọc toolbar khay Explorer lúc khởi động — chờ duyệt. Icon exe làm mất trạng thái icon khay (OneDrive) — cần xác nhận chấp nhận. Chặn giai đoạn 2.
 
