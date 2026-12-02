@@ -127,6 +127,56 @@ pub struct Shape {
     pub lift: f32,
 }
 
+// --- Huy hiệu thông báo trên viên thuốc idle: [đồng hồ | vạch | icon app + số] ---
+
+/// Cỡ icon app, khoảng giữa các icon, khoảng trước/sau vạch ngăn, lề phải của vùng huy hiệu (DIP).
+pub const BADGE_ICON_DIP: f32 = 16.0;
+pub const BADGE_GAP_DIP: f32 = 8.0;
+pub const BADGE_DIVIDER_PAD_DIP: f32 = 8.0;
+pub const BADGE_RIGHT_PAD_DIP: f32 = 12.0;
+/// Số app tối đa hiện trên pill.
+pub const BADGE_MAX_APPS: usize = 3;
+
+/// Phần rộng thêm (DIP) của viên thuốc idle cho `n` icon huy hiệu: 0 khi không có icon.
+pub fn badge_ext_for(n: usize) -> f32 {
+    if n == 0 {
+        return 0.0;
+    }
+    let n = n.min(BADGE_MAX_APPS) as f32;
+    BADGE_DIVIDER_PAD_DIP * 2.0 + 1.0 + n * BADGE_ICON_DIP + (n - 1.0) * BADGE_GAP_DIP + BADGE_RIGHT_PAD_DIP
+}
+
+static BADGE_EXT_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Island đặt khi danh sách huy hiệu đổi (`badge_ext_for`); mọi hình idle rộng thêm đúng chừng đó.
+pub fn set_badge_ext_dip(ext: f32) {
+    let ext = if ext.is_finite() { ext.max(0.0) } else { 0.0 };
+    BADGE_EXT_BITS.store(ext.to_bits(), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn badge_ext_dip() -> f32 {
+    f32::from_bits(BADGE_EXT_BITS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Ô icon huy hiệu thứ `index` trong `count` (px, viên thuốc idle `idle` đã gồm phần rộng thêm), từ trái sang phải.
+pub fn badge_slot(index: usize, count: usize, idle: Shape, scale: f32) -> Rect {
+    let pill = to_rect(pill_rect(idle, scale, true).0);
+    let size = dip_to_px(BADGE_ICON_DIP, scale);
+    let pitch = size + dip_to_px(BADGE_GAP_DIP, scale);
+    let count = count.min(BADGE_MAX_APPS).max(1);
+    let from_right = (count - 1 - index.min(count - 1)) as i32;
+    let right = pill.right - dip_to_px(BADGE_RIGHT_PAD_DIP, scale) - from_right * pitch;
+    let (top, bottom) = row1(scale);
+    let top = ((top + bottom) / 2.0 - size as f32 / 2.0).round() as i32;
+    Rect { left: right - size, top, right, bottom: top + size }
+}
+
+/// Hoành độ (px) của vạch ngăn đồng hồ và vùng icon, trong viên thuốc idle `idle`.
+pub fn badge_divider_x(count: usize, idle: Shape, scale: f32) -> i32 {
+    let first = badge_slot(0, count, idle, scale);
+    first.left - dip_to_px(BADGE_DIVIDER_PAD_DIP, scale)
+}
+
 /// Viên thuốc idle mặc định (128×26). Island dùng `shape_idle_for(&look)`.
 pub fn shape_idle() -> Shape {
     Shape { w: PILL_IDLE_DIP.0, h: PILL_IDLE_DIP.1, radius: PILL_IDLE_RADIUS_DIP, lift: 0.0 }
@@ -136,7 +186,7 @@ pub fn shape_idle() -> Shape {
 /// Chỉ hình Idle đổi theo cấu hình; Expanded/Panel (và hàng 1 của chúng) giữ hằng số.
 pub fn shape_idle_for(a: &Appearance) -> Shape {
     let a = a.clamped();
-    Shape { w: a.pill_width_dip, h: a.pill_height_dip, radius: a.pill_height_dip / 2.0, lift: 0.0 }
+    Shape { w: a.pill_width_dip + badge_ext_dip(), h: a.pill_height_dip, radius: a.pill_height_dip / 2.0, lift: 0.0 }
 }
 
 /// Hình idle nhỏ nhất cấu hình cho phép: cửa sổ phải đủ cho spring nảy từ hình này (nảy xa nhất).
@@ -344,7 +394,9 @@ pub fn clock_rect_for(idle: Shape, shape: Shape, scale: f32) -> RectF {
     let span = PILL_EXPANDED_DIP.0 - idle.w;
     let t = if span > 0.0 { ((shape.w - idle.w) / span).clamp(0.0, 1.0) } else { 1.0 };
     let at_idle = pill_rect(idle, scale, true).0;
-    RectF { top: lerp(at_idle.top, row.top, t), bottom: lerp(at_idle.bottom, row.bottom, t), ..row }
+    // Có huy hiệu: ở idle đồng hồ nằm nửa trái (lệch trái nửa phần rộng thêm), về giữa khi giãn ra.
+    let dx = -badge_ext_dip() * scale / 2.0 * (1.0 - t);
+    RectF { left: row.left + dx, right: row.right + dx, top: lerp(at_idle.top, row.top, t), bottom: lerp(at_idle.bottom, row.bottom, t) }
 }
 
 /// Ô ngày, sát trái hàng 1 của viên thuốc mở rộng.

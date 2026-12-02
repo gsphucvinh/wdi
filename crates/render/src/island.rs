@@ -51,7 +51,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windypill_core::appearance::Appearance;
 use windypill_core::auto_hide::{Activity, AutoHide, Cmd, COLLAPSE_MS, REVEAL_MS};
 use windypill_core::geometry::{
-    dashboard_content_max_px, dip_to_px, hit_test, hit_test_shown, idle_region, lerp_shape, panel_content_rect,
+    badge_ext_for, badge_slot, set_badge_ext_dip, BADGE_GAP_DIP, BADGE_MAX_APPS, dashboard_content_max_px, dip_to_px, hit_test, hit_test_shown, idle_region, lerp_shape, panel_content_rect,
     pill_rect, set_row_height_dip, shape_expanded, shape_for_panel, shape_idle_for, shape_line,
     window_size_for_dashboard, Hit, PillState, Rect, Shape,
 };
@@ -265,6 +265,8 @@ struct Inner {
     flip: Option<Flip>,
     /// Con lăn cộng dồn chưa đủ một nấc (đổi trang).
     wheel_acc: i32,
+    /// Huy hiệu thông báo ở idle: (khoá icon app, số), tối đa `BADGE_MAX_APPS`.
+    badges: Vec<(u64, usize)>,
     /// Widget bảng đã báo cho `on_hover` lần trước.
     hover_sent: Option<WidgetId>,
     /// Vùng nhận chuột đã đặt (toạ độ khung; tránh đặt lại cùng một vùng). Cửa sổ nhận chuột
@@ -748,6 +750,7 @@ impl Inner {
             flip_old,
             strip: strip_frame.as_ref(),
             active_sys,
+            badges: &self.badges,
         };
         gfx.draw(&frame)
     }
@@ -1968,6 +1971,7 @@ impl Island {
                     flip_pending: None,
                     flip: None,
                     wheel_acc: 0,
+                    badges: Vec::new(),
                     hover_sent: None,
                     region: None,
                     visual_h: 0,
@@ -2024,6 +2028,23 @@ impl Island {
         self.read(|st| st.state)
     }
 
+    /// Icon huy hiệu (chỉ số trong danh sách của `set_badges`) tại toạ độ màn hình `sx, sy`; chỉ ở idle.
+    pub fn badge_at(&self, sx: i32, sy: i32) -> Option<usize> {
+        self.read(|st| {
+            if st.state != PillState::Idle || st.badges.is_empty() {
+                return None;
+            }
+            let (x, y) = st.to_frame(sx, sy);
+            let n = st.badges.len();
+            let idle = st.idle_shape();
+            let pad = dip_to_px(BADGE_GAP_DIP / 2.0, st.scale);
+            (0..n).find(|&i| {
+                let r = badge_slot(i, n, idle, st.scale);
+                x >= r.left - pad && x < r.right + pad && y >= r.top - pad && y < r.bottom + pad
+            })
+        })
+    }
+
     /// Idle ↔ Expanded. Đang mở bảng thì đóng bảng (có báo `on_panel_closed`). `Panel` bị bỏ qua:
     /// mở bảng bằng `open_panel`.
     pub fn set_state(&mut self, s: PillState) {
@@ -2077,6 +2098,25 @@ impl Island {
     /// Huỷ mọi thumbnail (idempotent).
     pub fn hide_thumbs(&mut self) {
         self.run(|st| st.hide_thumbs());
+    }
+
+    /// Huy hiệu thông báo trên viên thuốc idle: (khoá icon app, số), tối đa `BADGE_MAX_APPS`; rỗng = bỏ. Icon nằm
+    /// chung cache với `set_app_icons` (app gửi kèm khoá). Viên thuốc idle rộng ra / hẹp lại theo số icon.
+    pub fn set_badges(&mut self, badges: Vec<(u64, usize)>) {
+        self.run(|st| {
+            let mut b = badges;
+            b.truncate(BADGE_MAX_APPS);
+            if b == st.badges {
+                return;
+            }
+            set_badge_ext_dip(badge_ext_for(b.len()));
+            st.badges = b;
+            if st.state == PillState::Idle {
+                st.transition(PillState::Idle, st.idle_shape());
+            } else {
+                st.redraw();
+            }
+        });
     }
 
     /// Khoá icon (cùng `AppCell::icon`) của app đang hiện dải thumbnail: ô cửa sổ thu nhỏ vẽ icon này.

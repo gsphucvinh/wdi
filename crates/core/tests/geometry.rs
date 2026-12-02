@@ -361,3 +361,17 @@ fn dash_layout(scale: f32, tray: usize) -> (windypill_core::panel::layout::Panel
 #[test] fn dashboard_window_without_room_falls_back_to_panel_window() {
     assert_eq!(window_size_for_dashboard(1.25, 0, 0).1, window_size_max(1.25).1);
 }
+
+#[test]
+fn badge_slots_sit_right_of_clock_inside_idle_pill() {
+    use windypill_core::geometry::{badge_divider_x, badge_ext_for, badge_slot, pill_rect, shape_idle, Shape};
+    assert_eq!(badge_ext_for(0), 0.0);
+    assert!(badge_ext_for(3) > badge_ext_for(1));
+    let idle = Shape { w: shape_idle().w + badge_ext_for(2), ..shape_idle() };
+    let pill = pill_rect(idle, 1.0, true).0;
+    let (a, b) = (badge_slot(0, 2, idle, 1.0), badge_slot(1, 2, idle, 1.0));
+    assert!(a.right <= b.left && b.right <= pill.right as i32);
+    // Vạch ngăn nằm sau ô đồng hồ (nửa trái rộng 128 DIP) và trước icon đầu.
+    let div = badge_divider_x(2, idle, 1.0);
+    assert!(div >= pill.left as i32 + 128 - 1 && div < a.left);
+}

@@ -271,6 +271,10 @@ struct App {
     files_pending: Option<(u32, String)>,
     /// Icon app của dashboard.
     icons: dashboard::IconBook,
+    /// Thông báo Windows đọc gần nhất (nguồn huy hiệu trên pill và ô app), mốc đọc, app đang hiện huy hiệu (khoá app).
+    notifs: Vec<windypill_core::panel::dashboard::Notif>,
+    badge_read_at: Option<std::time::Instant>,
+    badge_keys: Vec<String>,
 }
 
 /// Tag của việc nền thuộc app (không gắn thế hệ bảng; bảng chỉ dùng 0x08xx–0x0Dxx).
@@ -283,6 +287,8 @@ const TAG_SEED: u32 = 0x0E04;
 const TAG_ICON: u32 = 0x0E05;
 /// Việc mở app / file / URL / cửa sổ mới / nguồn xong: `(tên việc, thành công)`.
 const TAG_DONE: u32 = 0x0E06;
+/// Thông báo Windows cho huy hiệu trên pill: `Option<Vec<Notif>>`.
+const TAG_BADGE: u32 = 0x0E07;
 
 /// "Có Internet không" của Wi-Fi cho icon mạng (review M3). Lúc island giãn mà bảng Wi-Fi không mở, giá trị cũ bị bỏ
 /// (không vẽ chấm than cũ tới khi lượt đọc mới về). Lượt đọc lúc giãn không gắn thế hệ bảng: mỗi lượt có số thứ tự,
@@ -769,7 +775,11 @@ impl App {
                 Action::LoadNotifications => {
                     run_in_background(hwnd, self.panels.tag(dash::TAG_NOTIFS), windypill_platform::notifications::read);
                 }
-                Action::DismissNotification(id) => windypill_platform::notifications::dismiss(id),
+                Action::DismissNotification(id) => {
+                    windypill_platform::notifications::dismiss(id);
+                    self.notifs.retain(|n| n.id != id);
+                    self.recompute_badges();
+                }
                 Action::LoadApps => {
                     run_in_background(hwnd, self.panels.tag(dash::TAG_APPS), installed_apps);
                 }
@@ -1034,6 +1044,31 @@ impl App {
             let apps = self.list.apps();
             self.panels.input(PanelInput::Windows(apps), &mut self.island);
         }
+        if !self.notifs.is_empty() || !self.badge_keys.is_empty() {
+            self.recompute_badges();
+        }
+    }
+
+    /// Đọc thông báo Windows ở luồng phụ cho huy hiệu (kết quả `TAG_BADGE`). `force` bỏ giới hạn 5 s giữa hai lần.
+    fn read_badges(&mut self, force: bool) {
+        if !force && self.badge_read_at.is_some_and(|t| t.elapsed().as_secs() < 5) {
+            return;
+        }
+        self.badge_read_at = Some(std::time::Instant::now());
+        run_in_background(self.island.hwnd().0 as isize, TAG_BADGE, windypill_platform::notifications::read);
+    }
+
+    /// Tính lại app nào hiện huy hiệu (app đang có cửa sổ và có thông báo; app đã đóng không hiện), nạp icon rồi
+    /// báo island.
+    fn recompute_badges(&mut self) {
+        let apps = self.list.apps();
+        let pairs: Vec<(String, String)> = apps.iter().map(|a| (a.app_key.clone(), a.app_name.clone())).collect();
+        let found: Vec<(usize, usize)> =
+            dash::badge_apps(&self.notifs, &pairs).into_iter().take(windypill_core::geometry::BADGE_MAX_APPS).collect();
+        self.badge_keys = found.iter().map(|(i, _)| apps[*i].app_key.clone()).collect();
+        let badges: Vec<(u64, usize)> = found.iter().map(|(i, c)| (dash::icon_key(&apps[*i].app_key), *c)).collect();
+        self.sync_icons();
+        self.island.set_badges(badges);
     }
 
     /// Rê widget của bảng (thô): mục tiêu mới phải đứng yên 400 ms mới tới model; `None` (rời đi, khe giữa thẻ,
@@ -1092,10 +1127,15 @@ impl App {
     /// Icon app cho các hàng của dashboard đang mở: cái đọc được ngay gửi cho island, cái chặn (app đã cài, app vỏ)
     /// nạp ở luồng phụ.
     fn sync_icons(&mut self) {
-        if self.panels.open_kind() != Some(PanelKind::Dashboard) {
-            return;
-        }
-        let wanted = dashboard::wanted_icons(&self.panels.current_rows());
+        let mut wanted = if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+            dashboard::wanted_icons(&self.panels.current_rows())
+        } else {
+            Vec::new()
+        };
+        // Icon huy hiệu trên pill cần có cả khi dashboard đóng.
+        wanted.extend(self.badge_keys.iter().map(|k| dash::icon_key(k)));
+        wanted.sort_unstable();
+        wanted.dedup();
         let px = ((44.0 * self.scale).round() as i32).max(16);
         let plan = self.icons.plan(&wanted, &self.list.apps(), px);
         if let Some(images) = plan.images {
@@ -1122,6 +1162,8 @@ impl App {
             self.icons.clear();
             self.island.set_app_icons(&[]);
         }
+        // Icon huy hiệu giữ lại sau khi dashboard đóng.
+        self.sync_icons();
         log_line("dashboard_closed cleanup");
     }
 
@@ -1135,6 +1177,7 @@ impl App {
                 // Dashboard vừa mở: đọc thông báo một lần để hiện huy hiệu trên ô app (trang Thông báo đọc lại khi vào).
                 let hwnd = self.island.hwnd().0 as isize;
                 run_in_background(hwnd, self.panels.tag(dash::TAG_NOTIFS), windypill_platform::notifications::read);
+                self.read_badges(true);
             }
             self.sync_icons();
         } else if self.dash_active {
@@ -1177,9 +1220,22 @@ impl App {
                 self.refresh_system();
                 log_line(&format!("expand system_read_ms={}", t.elapsed().as_millis()));
                 self.read_bt_state();
+                self.read_badges(false);
                 run_in_background(self.island.hwnd().0 as isize, TAG_NET_INTERNET, move || (seq, net::wifi_internet()));
             }
             // Thân viên thuốc (lúc nghỉ / mở rộng) hoặc hàng 1 của bảng: mở dashboard, hoặc đóng nếu đang mở.
+            // Icon huy hiệu trên pill: chuyển tới cửa sổ của app (như bấm nút taskbar).
+            Ev::Hit(Hit::Pill, MouseButton::Left, x, y) if self.island.badge_at(i32::from(x), i32::from(y)).is_some() => {
+                let i = self.island.badge_at(i32::from(x), i32::from(y)).unwrap_or(0);
+                let wid = self
+                    .badge_keys
+                    .get(i)
+                    .and_then(|k| self.list.apps().into_iter().find(|a| &a.app_key == k))
+                    .and_then(|a| a.windows.first().map(|w| w.wid));
+                if let Some(w) = wid {
+                    self.switch_window(SwitchCmd::Activate(w));
+                }
+            }
             Ev::Hit(Hit::Pill | Hit::PanelHead, MouseButton::Left, _, _) => self.toggle_dashboard(false),
             Ev::Hit(..) => {}
             Ev::DashboardKey => self.toggle_dashboard(true),
@@ -1274,7 +1330,11 @@ impl App {
             Ev::Posted(TAG_SEED, payload) => {
                 self.seeding = false;
                 match payload.downcast::<Vec<WinInfo>>() {
-                    Ok(list) => self.apply_seed(*list),
+                    Ok(list) => {
+                        self.apply_seed(*list);
+                        // Lần liệt kê đầu: đọc thông báo cho huy hiệu trên pill.
+                        self.read_badges(false);
+                    }
                     Err(p) => log_line(&format!("seed_failed panicked={}", p.is::<WorkerPanicked>())),
                 }
                 if std::mem::take(&mut self.reseed_again) {
@@ -1285,9 +1345,10 @@ impl App {
                 // Dashboard đã đóng trong lúc nạp: bỏ icon (không để HICON mồ côi).
                 if let Ok(r) = payload.downcast::<(u64, Option<isize>)>() {
                     let (key, hicon) = *r;
-                    if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+                    if self.panels.open_kind() == Some(PanelKind::Dashboard) || !self.badge_keys.is_empty() {
                         self.icons.loaded(key, hicon);
                         self.icons.forget_sent();
+                        self.sync_icons();
                     } else if let Some(h) = hicon {
                         unsafe {
                             let _ = windows::Win32::UI::WindowsAndMessaging::DestroyIcon(
@@ -1295,6 +1356,12 @@ impl App {
                             );
                         }
                     }
+                }
+            }
+            Ev::Posted(TAG_BADGE, payload) => {
+                if let Ok(r) = payload.downcast::<Option<Vec<windypill_core::panel::dashboard::Notif>>>() {
+                    self.notifs = (*r).unwrap_or_default();
+                    self.recompute_badges();
                 }
             }
             Ev::Posted(TAG_DONE, payload) => match payload.downcast::<(&'static str, bool)>() {
@@ -1695,7 +1762,7 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, files_pending: None, icons: dashboard::IconBook::new() };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new() };
     app.refresh_tray();
     app.refresh_system();
     // Icon Bluetooth hiện khi luồng phụ báo có adapter và đọc xong trạng thái (WinRT chặn, không làm chậm khởi động).

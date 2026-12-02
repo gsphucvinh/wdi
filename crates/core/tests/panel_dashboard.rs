@@ -822,3 +822,19 @@ fn start_on_tray_shows_the_tray_grid_even_with_footer_off() {
     assert_eq!(m.screen(), Screen::Page);
     assert_eq!(m.input(PanelInput::Key(EditKey::Escape)), vec![Action::Close]);
 }
+
+#[test]
+fn badge_apps_match_by_aumid_or_name_newest_first() {
+    let mk = |id, app: &str, aumid: &str| Notif { id, app: app.into(), title: String::new(), body: String::new(), aumid: aumid.into(), time: String::new() };
+    // Mới nhất trước: Outlook (2 thông báo) rồi Zalo (1); Teams không có cửa sổ nên không xuất hiện.
+    let notifs = vec![mk(1, "Outlook", ""), mk(2, "Teams", "T!App"), mk(3, "Zalo", ""), mk(4, "Outlook", "")];
+    let apps = vec![
+        ("C:\\zalo.exe".to_owned(), "Zalo".to_owned()),
+        ("C:\\outlook.exe".to_owned(), "Outlook".to_owned()),
+        ("C:\\notepad.exe".to_owned(), "Notepad".to_owned()),
+    ];
+    assert_eq!(badge_apps(&notifs, &apps), vec![(1, 2), (0, 1)]);
+    assert_eq!(badge_count(&notifs, "x", "Outlook"), 2);
+    assert_eq!(badge_count(&notifs, "t!app", "Khac"), 1, "AUMID so khớp không phân biệt hoa thường");
+    assert!(badge_apps(&[], &apps).is_empty());
+}

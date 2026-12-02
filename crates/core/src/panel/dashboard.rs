@@ -50,6 +50,33 @@ pub const NOTIF_CLEAR: WidgetId = WidgetId(0x20);
 pub const NOTIF_MAX: usize = 30;
 
 /// Một thông báo Windows (toast) đang nằm trong trung tâm thông báo.
+fn notif_matches(n: &Notif, app_key: &str, name_folded: &str) -> bool {
+    (!n.aumid.is_empty() && n.aumid.eq_ignore_ascii_case(app_key)) || (!name_folded.is_empty() && fold(&n.app) == name_folded)
+}
+
+/// Số thông báo chưa xoá của app: cùng AUMID với `app_key`, hoặc cùng tên hiển thị (app Win32 không có AUMID
+/// trùng khoá).
+pub fn badge_count(notifs: &[Notif], app_key: &str, app_name: &str) -> usize {
+    let name = fold(app_name);
+    notifs.iter().filter(|n| notif_matches(n, app_key, &name)).count()
+}
+
+/// App đang mở có thông báo, thứ tự theo thông báo mới nhất (`notifs` mới nhất trước): (chỉ số trong `apps`, số).
+pub fn badge_apps(notifs: &[Notif], apps: &[(String, String)]) -> Vec<(usize, usize)> {
+    let mut out: Vec<(usize, usize, usize)> = apps
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (key, name))| {
+            let folded = fold(name);
+            let first = notifs.iter().position(|n| notif_matches(n, key, &folded))?;
+            let count = notifs.iter().filter(|n| notif_matches(n, key, &folded)).count();
+            Some((first, i, count))
+        })
+        .collect();
+    out.sort();
+    out.into_iter().map(|(_, i, c)| (i, c)).collect()
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Notif {
     /// Id của Windows (`UserNotification::Id`), để xoá.
@@ -286,17 +313,12 @@ impl DashboardModel {
         }
     }
 
-    /// Số thông báo chưa xoá của app: cùng AUMID với `app_key`, hoặc cùng tên hiển thị (app Win32 không có AUMID
-    /// trùng khoá).
+    /// Số thông báo chưa xoá của app (xem `badge_count`).
     fn badge_for(&self, app_key: &str, app_name: &str) -> usize {
-        let NotifState::Ready(list) = &self.notifs else { return 0 };
-        let name = fold(app_name);
-        list.iter()
-            .filter(|n| {
-                (!n.aumid.is_empty() && n.aumid.eq_ignore_ascii_case(app_key))
-                    || (!name.is_empty() && fold(&n.app) == name)
-            })
-            .count()
+        match &self.notifs {
+            NotifState::Ready(list) => badge_count(list, app_key, app_name),
+            _ => 0,
+        }
     }
 
     fn tiles(&self) -> Vec<TileSpec> {

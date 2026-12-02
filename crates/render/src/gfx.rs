@@ -52,7 +52,7 @@ use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windows_numerics::{Matrix3x2, Vector2};
 use windypill_core::island_anim::{clock_alpha, pill_alpha};
 use windypill_core::geometry::{
-    clock_rect_for, date_rect_w, dip_to_px, panel_content_rect, pill_rect, row_width_dip, shape_expanded, shape_for_panel,
+    badge_divider_x, badge_slot, BADGE_MAX_APPS, clock_rect_for, date_rect_w, dip_to_px, panel_content_rect, pill_rect, row_width_dip, shape_expanded, shape_for_panel,
     sys_icon_slot_w,
     Hit, Rect, RectF, Shape, PILL_EXPANDED_DIP, SHADOW_BLUR_DIP, SHADOW_OFFSET_DIP,
 };
@@ -87,6 +87,8 @@ pub struct Frame<'a> {
     pub strip: Option<&'a StripFrame>,
     /// Icon hệ thống của bảng đang mở: tô nền sáng như hover.
     pub active_sys: Option<usize>,
+    /// Huy hiệu thông báo ở idle: (khoá icon app, số thông báo), trái sang phải; tối đa `BADGE_MAX_APPS`.
+    pub badges: &'a [(u64, usize)],
 }
 
 const CLOCK_FONT_DIP: f32 = 13.5;
@@ -716,6 +718,53 @@ impl Gfx {
                     // Giữa idle và vạch: cắt theo viên thuốc đang thấp đi, mờ theo độ nâng.
                     push_layer(dc, rf(pill), clock_a);
                     self.draw_text(f.clock, &fonts.clock, clock_rect_for(f.idle, f.shape, f.scale), &brushes.white);
+                    dc.PopLayer();
+                }
+
+                // Huy hiệu thông báo ở vùng phải viên thuốc idle: vạch ngăn + icon app + số; mờ dần khi giãn ra.
+                let badge_a = 1.0 - ((f.shape.w - f.idle.w) / 40.0).clamp(0.0, 1.0);
+                if !f.badges.is_empty() && badge_a > 0.003 && f.panel.is_none() {
+                    push_layer(dc, rf(pill), badge_a);
+                    let n = f.badges.len().min(BADGE_MAX_APPS);
+                    let dx = badge_divider_x(n, f.idle, f.scale) as f32;
+                    let (top, bottom) = (pill.top + pill.height() * 0.28, pill.bottom - pill.height() * 0.28);
+                    dc.FillRectangle(&D2D_RECT_F { left: dx, top, right: dx + f.scale.round().max(1.0), bottom }, &brushes.sep);
+                    for (i, (key, count)) in f.badges.iter().take(n).enumerate() {
+                        let slot = badge_slot(i, n, f.idle, f.scale);
+                        let dest = D2D_RECT_F {
+                            left: slot.left as f32,
+                            top: slot.top as f32,
+                            right: slot.right as f32,
+                            bottom: slot.bottom as f32,
+                        };
+                        if let Some(bmp) = self.icons.get(key) {
+                            dc.DrawBitmap(
+                                bmp,
+                                Some(&dest),
+                                1.0,
+                                windows::Win32::Graphics::Direct2D::D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                                None,
+                                None,
+                            );
+                        } else {
+                            let r = D2D1_ROUNDED_RECT { rect: dest, radiusX: 4.0 * f.scale, radiusY: 4.0 * f.scale };
+                            dc.FillRoundedRectangle(&r, &brushes.tile);
+                        }
+                        // Số thông báo: chấm đỏ góc dưới phải icon (như overlay taskbar).
+                        let label = if *count > 9 { "9+".to_owned() } else { count.to_string() };
+                        let h = 10.0 * f.scale;
+                        let w = if *count > 9 { 14.0 * f.scale } else { h };
+                        let (right, bot) = (dest.right + 4.0 * f.scale, dest.bottom + 2.0 * f.scale);
+                        let area = D2D_RECT_F { left: right - w, top: bot - h, right, bottom: bot };
+                        let pillr = D2D1_ROUNDED_RECT { rect: area, radiusX: h / 2.0, radiusY: h / 2.0 };
+                        dc.FillRoundedRectangle(&pillr, &brushes.red);
+                        self.draw_text(
+                            &label,
+                            &fonts.badge,
+                            RectF { left: area.left, top: area.top, right: area.right, bottom: area.bottom },
+                            &brushes.white,
+                        );
+                    }
                     dc.PopLayer();
                 }
 
