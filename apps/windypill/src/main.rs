@@ -39,7 +39,7 @@ use windypill_core::panel::WidgetId;
 use windypill_platform::search_sources::{icon_for, installed_apps, launch_app, open_path, open_url, search_files};
 use windypill_platform::windows_watch::{self, WindowWatch};
 use windypill_platform::{
-    load_footer, load_modules, open_start, register_dashboard_hotkey, run_power, save_footer, save_modules,
+    load_footer, load_modules, open_start, register_dashboard_hotkey, run_power, save_footer, save_modules, switch_language,
     show_app_menu, show_power_menu, show_tile_menu, unregister_dashboard_hotkey, AppMenuCmd, DASHBOARD_HOTKEY_ID, WAKE_HOTKEY_ID,
 };
 use windypill_core::geometry::{tray_icon_px, Hit, Rect};
@@ -839,6 +839,10 @@ impl App {
                         // `SetSuspendState` chặn tới khi máy thức dậy: luồng phụ.
                         run_in_background(hwnd, TAG_DONE, move || ("run_power", run_power(cmd).is_ok()));
                     }
+                }
+                Action::SwitchLanguage => {
+                    self.panels.dismiss(&mut self.island);
+                    switch_language();
                 }
                 Action::OpenStart => {
                     // Start lấy foreground: dashboard đóng trước, rồi gửi phím Win.

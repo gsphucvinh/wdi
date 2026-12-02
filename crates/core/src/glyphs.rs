@@ -187,6 +187,11 @@ pub fn power_svg() -> String {
     svg(r##"<path d="M12 3.5v8"/><path d="M7 6.5a7.5 7.5 0 1 0 10 0"/>"##)
 }
 
+/// Quả cầu (ngôn ngữ bàn phím).
+pub fn lang_svg() -> String {
+    svg(r##"<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17"/><path d="M12 3.5c2.6 2.4 3.8 5.2 3.8 8.5s-1.2 6.1-3.8 8.5c-2.6-2.4-3.8-5.2-3.8-8.5S9.4 5.9 12 3.5z"/>"##)
+}
+
 /// Logo Start ⊞: bốn ô vuông.
 pub fn start_svg() -> String {
     svg(r##"<rect x="4.5" y="4.5" width="6.5" height="6.5" rx="1" fill="#fff"/><rect x="13" y="4.5" width="6.5" height="6.5" rx="1" fill="#fff"/><rect x="4.5" y="13" width="6.5" height="6.5" rx="1" fill="#fff"/><rect x="13" y="13" width="6.5" height="6.5" rx="1" fill="#fff"/>"##)

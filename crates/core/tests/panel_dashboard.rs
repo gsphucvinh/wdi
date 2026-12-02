@@ -569,8 +569,10 @@ fn add_tiles_screen_pins_hidden() {
 fn footer_buttons_emit_actions() {
     let mut m = model();
     let (left, right) = footer(&m).unwrap();
-    assert_eq!(left, vec![FOOT_SETTINGS, FOOT_TRAY, FOOT_POWER]);
+    assert_eq!(left, vec![FOOT_SETTINGS, FOOT_TRAY, FOOT_POWER, FOOT_LANG]);
     assert_eq!(right, vec![FOOT_START]);
+    assert_eq!(m.input(PanelInput::Click(FOOT_LANG)), vec![Action::SwitchLanguage]);
+    assert_eq!(m.input(PanelInput::Secondary(FOOT_LANG)), vec![Action::OpenSettings("ms-settings:regionlanguage")]);
     assert_eq!(m.input(PanelInput::Click(FOOT_SETTINGS)), vec![Action::OpenCustomize]);
     assert_eq!(m.input(PanelInput::Click(FOOT_POWER)), vec![Action::PowerMenu]);
     assert_eq!(m.input(PanelInput::Click(FOOT_START)), vec![Action::OpenStart]);

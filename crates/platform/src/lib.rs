@@ -30,7 +30,7 @@ pub use settings::{load_appearance, save_appearance};
 pub use settings::{load_footer, load_modules, save_footer, save_modules};
 pub use context_menu::{show_app_menu, show_power_menu, show_tile_menu, AppMenuCmd};
 pub use hotkey::{register_dashboard_hotkey, unregister_dashboard_hotkey, DASHBOARD_HOTKEY_ID, WAKE_HOTKEY_ID};
-pub use session::{open_start, run_power, PowerCmd};
+pub use session::{open_start, run_power, switch_language, PowerCmd};
 pub use state_store::RegistryStateStore;
 pub use keyhook::ChordHook;
 pub use taskbar::{watch_taskbar_shows, TaskbarShowWatch, Win32TaskbarOps, Win32TaskbarOpsAsync};

@@ -852,6 +852,7 @@ impl Panels {
                 | Action::CloseWindow(_)
                 | Action::PowerMenu
                 | Action::OpenStart
+                | Action::SwitchLanguage
                 | Action::OpenCustomize
                 | Action::SaveFooter(_)) => self.actions.push(a),
             }

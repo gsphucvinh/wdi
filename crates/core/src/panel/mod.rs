@@ -210,6 +210,8 @@ pub enum Action {
     PowerMenu,
     /// Mở Start của Windows (gửi phím Win).
     OpenStart,
+    /// Chuyển ngôn ngữ bàn phím (gửi Win+Space).
+    SwitchLanguage,
     /// Mở bảng Tuỳ chỉnh nhanh.
     OpenCustomize,
     /// Lưu bật/tắt footer (`HKCU\Software\WindyPill\Footer`).
@@ -276,6 +278,7 @@ impl fmt::Debug for Action {
             Self::CloseWindow(w) => f.debug_tuple("CloseWindow").field(w).finish(),
             Self::PowerMenu => f.write_str("PowerMenu"),
             Self::OpenStart => f.write_str("OpenStart"),
+            Self::SwitchLanguage => f.write_str("SwitchLanguage"),
             Self::OpenCustomize => f.write_str("OpenCustomize"),
             Self::SaveFooter(on) => f.debug_tuple("SaveFooter").field(on).finish(),
         }

@@ -14,7 +14,7 @@ use super::widgets::{AppCell, Row, Tile, Tone};
 use super::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
 use crate::app_list::{AppEntry, SwitchCmd, Wid};
 use crate::geometry::DASHBOARD_WIDTH_DIP;
-use crate::glyphs::{back_svg, chevron_up_svg, gear_svg, power_svg, start_svg};
+use crate::glyphs::{back_svg, chevron_up_svg, gear_svg, lang_svg, power_svg, start_svg};
 use crate::module::search::{
     build_results, web_url, FileHit, FileState, Group, InstalledApp, SearchItem, Target, WebEngine,
 };
@@ -47,6 +47,7 @@ pub const FOOT_SETTINGS: WidgetId = WidgetId(0x10);
 pub const FOOT_TRAY: WidgetId = WidgetId(0x11);
 pub const FOOT_POWER: WidgetId = WidgetId(0x12);
 pub const FOOT_START: WidgetId = WidgetId(0x13);
+pub const FOOT_LANG: WidgetId = WidgetId(0x14);
 
 /// Dải id: ô app thứ `i` (theo thứ tự `AppEntry`; cũng là hàng của danh sách `⋯`).
 pub const APP_BASE: u32 = 0x1_0000;
@@ -275,6 +276,7 @@ impl DashboardModel {
                 (FOOT_SETTINGS, gear_svg(), "Cài đặt"),
                 (FOOT_TRAY, chevron_up_svg(), "App chạy nền"),
                 (FOOT_POWER, power_svg(), "Nguồn"),
+                (FOOT_LANG, lang_svg(), "Ngôn ngữ bàn phím"),
             ],
             right: vec![(FOOT_START, start_svg(), "Start")],
         }
@@ -646,6 +648,7 @@ impl DashboardModel {
             }
             FOOT_POWER if self.footer => out.push(Action::PowerMenu),
             FOOT_START if self.footer => out.push(Action::OpenStart),
+            FOOT_LANG if self.footer => out.push(Action::SwitchLanguage),
             _ => return self.click_indexed(id),
         }
         out
@@ -704,6 +707,10 @@ impl DashboardModel {
     }
 
     fn secondary(&mut self, id: WidgetId) -> Vec<Action> {
+        // Chuột phải icon ngôn ngữ: mở Settings ngôn ngữ & vùng.
+        if id == FOOT_LANG && self.footer {
+            return vec![Action::OpenSettings("ms-settings:regionlanguage")];
+        }
         if let Some(i) = index_in(id, TILE_BASE) {
             if self.screen == Screen::Page && self.page == 1 {
                 return self.tile_menu(i);
