@@ -354,3 +354,38 @@ fn build_results_empty_query_is_empty() {
     let r = build_results("  - ", &[], &[], &[], &FileState::Pending, WebEngine::Google);
     assert!(r.is_empty());
 }
+
+fn app_names(q: &str, names: &[&str]) -> Vec<String> {
+    let apps: Vec<InstalledApp> =
+        names.iter().map(|n| InstalledApp { name: (*n).to_owned(), launch: format!("x!{n}") }).collect();
+    let r = build_results(q, &[], &apps, &[], &FileState::Done(vec![]), WebEngine::Google);
+    r.into_iter()
+        .filter(|(g, _)| *g == Group::Apps)
+        .flat_map(|(_, items)| items.into_iter().map(|i| i.title))
+        .collect()
+}
+
+const APPS: &[&str] = &["Visual Studio Code", "Visual Studio 2022", "Windows PowerShell", "Adobe Photoshop", "Microsoft Word", "Google Chrome", "Notepad"];
+
+#[test]
+fn smart_alias_and_initials() {
+    assert_eq!(app_names("vs code", APPS)[0], "Visual Studio Code");
+    assert_eq!(app_names("vscode", APPS)[0], "Visual Studio Code");
+    assert_eq!(app_names("vsc", APPS)[0], "Visual Studio Code");
+    let ps = app_names("ps", APPS);
+    assert!(ps.contains(&"Windows PowerShell".to_owned()) && ps.contains(&"Adobe Photoshop".to_owned()));
+}
+
+#[test]
+fn smart_any_order_and_typos() {
+    assert_eq!(app_names("code studio", APPS), vec!["Visual Studio Code"]);
+    assert_eq!(app_names("chorme", APPS), vec!["Google Chrome"]);
+    assert!(app_names("nodepad", APPS).contains(&"Notepad".to_owned()));
+    assert!(app_names("xyzq", APPS).is_empty());
+}
+
+#[test]
+fn smart_exact_prefix_still_first() {
+    assert_eq!(app_names("word", APPS)[0], "Microsoft Word");
+    assert_eq!(app_names("note", APPS)[0], "Notepad");
+}

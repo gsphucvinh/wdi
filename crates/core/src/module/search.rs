@@ -171,18 +171,140 @@ pub enum FileState {
     Failed,
 }
 
+/// Bí danh (chữ đã `fold`) → mảnh tên (đã `fold`) của app/cửa sổ muốn tìm. Một bí danh có thể ứng nhiều app.
+const ALIASES: &[(&str, &str)] = &[
+    ("vscode", "visualstudiocode"),
+    ("vsc", "visualstudiocode"),
+    ("code", "visualstudiocode"),
+    ("vs", "visualstudio"),
+    ("ps", "powershell"),
+    ("ps", "photoshop"),
+    ("pwsh", "powershell"),
+    ("cmd", "commandprompt"),
+    ("terminal", "windowsterminal"),
+    ("ppt", "powerpoint"),
+    ("pp", "powerpoint"),
+    ("xl", "excel"),
+    ("ai", "illustrator"),
+    ("pr", "premiere"),
+    ("ae", "aftereffects"),
+    ("calc", "calculator"),
+    ("ff", "firefox"),
+    ("dc", "discord"),
+    ("explorer", "fileexplorer"),
+    ("controlpanel", "controlpanel"),
+    ("maytinh", "calculator"),
+    ("ghichu", "notepad"),
+    ("ghichu", "stickynotes"),
+    ("trinhduyet", "chrome"),
+    ("trinhduyet", "edge"),
+    ("trinhduyet", "firefox"),
+    ("bangtinh", "excel"),
+];
+
+/// Chữ cái đầu mỗi từ của `title` (đã `fold`): "Visual Studio Code" → "vsc".
+fn initials(title: &str) -> String {
+    title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter_map(|w| fold(w).chars().next())
+        .collect()
+}
+
+/// Sửa tối đa một ký tự (thêm/bớt/đổi) giữa hai chuỗi.
+fn within_one_edit(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    // Hai chữ liền kề đảo chỗ ("chorme") tính một lỗi.
+    if a.len() == b.len() {
+        let diff: Vec<usize> = (0..a.len()).filter(|&i| a[i] != b[i]).collect();
+        if diff.len() == 2 && diff[1] == diff[0] + 1 && a[diff[0]] == b[diff[1]] && a[diff[1]] == b[diff[0]] {
+            return true;
+        }
+    }
+    let (mut i, mut j, mut edits) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            i += 1;
+            j += 1;
+            continue;
+        }
+        edits += 1;
+        if edits > 1 {
+            return false;
+        }
+        match a.len().cmp(&b.len()) {
+            std::cmp::Ordering::Greater => i += 1,
+            std::cmp::Ordering::Less => j += 1,
+            std::cmp::Ordering::Equal => {
+                i += 1;
+                j += 1;
+            }
+        }
+    }
+    edits + (a.len() - i) + (b.len() - j) <= 1
+}
+
+fn is_subsequence(q: &str, t: &str) -> bool {
+    let mut it = t.chars();
+    q.chars().all(|c| it.any(|x| x == c))
+}
+
+/// Hạng khớp thông minh: hạng gốc (0 đầu tên, 1 chứa, 2 chữ phụ) rồi bí danh (0), chữ cái đầu và nhiều từ
+/// sai thứ tự (1), gõ thiếu/nhầm một chữ (3), các chữ rải rác theo thứ tự (4). `fuzzy` tắt hai hạng cuối.
+fn smart_rank(raw: &str, q: &str, title: &str, secondary: &str, fuzzy: bool) -> Option<u8> {
+    if let Some(r) = rank(q, title, secondary) {
+        return Some(r);
+    }
+    let t = fold(title);
+    if ALIASES.iter().any(|(a, target)| *a == q && t.contains(target)) {
+        return Some(0);
+    }
+    if q.chars().count() >= 2 && initials(title).starts_with(q) {
+        return Some(1);
+    }
+    // Nhiều từ, thứ tự bất kỳ: mỗi từ gõ là đầu hoặc một phần của tên.
+    let words: Vec<String> = raw.split_whitespace().map(fold).filter(|w| !w.is_empty()).collect();
+    if words.len() > 1 && words.iter().all(|w| t.contains(w.as_str())) {
+        return Some(1);
+    }
+    if !fuzzy {
+        return None;
+    }
+    let n = q.chars().count();
+    if n >= 4 {
+        let title_words: Vec<String> = title.split(|c: char| !c.is_alphanumeric()).map(fold).collect();
+        let near = |w: &String| {
+            (n.saturating_sub(1)..=n + 1).any(|len| {
+                let head: String = w.chars().take(len).collect();
+                head.chars().count() == len && within_one_edit(q, &head)
+            })
+        };
+        if title_words.iter().any(near) || near(&t) {
+            return Some(3);
+        }
+    }
+    if n >= 3 && is_subsequence(q, &t) {
+        return Some(4);
+    }
+    None
+}
+
 /// Xếp các mục khớp theo hạng (ổn định: cùng hạng giữ thứ tự nguồn) rồi cắt `cap`.
 fn ranked<T>(
+    raw: &str,
     q: &str,
     src: impl IntoIterator<Item = T>,
     key: impl Fn(&T) -> (String, String),
     cap: usize,
+    fuzzy: bool,
 ) -> Vec<(T, u8)> {
     let mut hits: Vec<(T, u8)> = src
         .into_iter()
         .filter_map(|x| {
             let (t, s) = key(&x);
-            rank(q, &t, &s).map(|r| (x, r))
+            smart_rank(raw, q, &t, &s, fuzzy).map(|r| (x, r))
         })
         .collect();
     hits.sort_by_key(|(_, r)| *r);
@@ -216,14 +338,14 @@ pub fn build_results(
 
     push(
         Group::Windows,
-        ranked(&q, windows, |w| (w.1.clone(), w.2.clone()), 5)
+        ranked(query, &q, windows, |w| (w.1.clone(), w.2.clone()), 5, true)
             .into_iter()
             .map(|(w, _)| SearchItem { target: Target::Window(w.0), title: w.1.clone(), secondary: w.2.clone() })
             .collect(),
     );
     push(
         Group::Apps,
-        ranked(&q, apps, |a| (a.name.clone(), String::new()), 5)
+        ranked(query, &q, apps, |a| (a.name.clone(), String::new()), 5, true)
             .into_iter()
             .map(|(a, _)| SearchItem {
                 target: Target::App(a.launch.clone()),
@@ -234,7 +356,7 @@ pub fn build_results(
     );
     push(
         Group::Settings,
-        ranked(&q, SETTINGS, |p| (p.title.to_owned(), p.keywords.to_owned()), 3)
+        ranked(query, &q, SETTINGS, |p| (p.title.to_owned(), p.keywords.to_owned()), 3, false)
             .into_iter()
             .map(|(p, _)| SearchItem {
                 target: Target::Setting(p.uri),
@@ -245,7 +367,7 @@ pub fn build_results(
     );
     push(
         Group::Commands,
-        ranked(&q, commands, |c| (c.title.clone(), c.module_title.to_owned()), 3)
+        ranked(query, &q, commands, |c| (c.title.clone(), c.module_title.to_owned()), 3, false)
             .into_iter()
             .map(|(c, _)| SearchItem {
                 target: Target::Command(c.cmd),
