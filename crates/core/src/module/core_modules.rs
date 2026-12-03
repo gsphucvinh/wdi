@@ -45,6 +45,8 @@ pub struct SysSnapshot {
 pub struct PinInfo {
     pub on: bool,
     pub name: String,
+    /// Windows vừa từ chối ghim: ô báo "Không ghim được" một lúc.
+    pub failed: bool,
 }
 
 /// Trạng thái ô Chữ thuần.
@@ -189,9 +191,21 @@ const MIC_OFF_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 
 const AWAKE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17h10a4 4 0 0 0 .5-8 5.5 5.5 0 0 0-10.7 1A3.6 3.6 0 0 0 7 17z"/></svg>"##;
 
-const PIN_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l-1 6 3 3H7l3-3-1-6zM12 12v9"/></svg>"##;
 
-const PLAIN_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 6V4h14v2M12 4v16M9 20h6"/></svg>"##;
+/// Ghim đang bật: đinh ghim thẳng, đặc.
+const PIN_ON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l-1 6 3 3H7l3-3-1-6z" fill="#fff"/><path d="M12 12v9"/></svg>"##;
+
+/// Ghim chưa bật: đinh ghim nghiêng, chỉ nét viền.
+const PIN_TILT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(35 12 12)"><path d="M9 3h6l-1 6 3 3H7l3-3-1-6zM12 12v9"/></g></svg>"##;
+
+/// Chữ thuần sẵn sàng: chữ T, gợn sóng (định dạng) bị gạch bỏ.
+const PLAIN_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5V3.5h12V5M12 3.5v11M10 14.5h4"/><path d="M4 19c1.5-2 3-2 4.5 0s3 2 4.5 0 3-2 4.5 0 1.8 1.4 2.5.5"/></svg>"##;
+
+/// Vừa chuyển xong: dấu tích.
+const PLAIN_DONE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>"##;
+
+/// Clipboard không có chữ: chữ T mờ.
+const PLAIN_OFF_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.4"><path d="M6 5V3.5h12V5M12 3.5v11M10 14.5h4"/><path d="M4 19c1.5-2 3-2 4.5 0s3 2 4.5 0 3-2 4.5 0 1.8 1.4 2.5.5"/></svg>"##;
 
 const WEEKDAYS:[&str; 7] = ["Chủ nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy"];
 
@@ -264,21 +278,19 @@ pub fn tile(id: ModuleId, s: &SysSnapshot) -> Option<TileSpec> {
             (AWAKE_SVG.to_owned(), sub.to_owned())
         }
         PIN => {
-            let sub = match &s.pin {
-                None => "Không có cửa sổ".to_owned(),
-                Some(p) if p.on => format!("Đã ghim: {}", p.name),
-                Some(p) => format!("Chạm để ghim: {}", p.name),
-            };
-            (PIN_SVG.to_owned(), sub)
+            // Icon cho thấy trạng thái: đinh thẳng đặc = đang ghim; đinh nghiêng viền = chưa.
+            match &s.pin {
+                None => (PIN_TILT_SVG.to_owned(), "Không có cửa sổ".to_owned()),
+                Some(p) if p.failed => (PIN_TILT_SVG.to_owned(), "Không ghim được".to_owned()),
+                Some(p) if p.on => (PIN_ON_SVG.to_owned(), format!("Đã ghim · {}", p.name)),
+                Some(p) => (PIN_TILT_SVG.to_owned(), format!("Ghim · {}", p.name)),
+            }
         }
-        PLAIN => {
-            let sub = match s.plain {
-                ClipState::Ready => "Chạm để bỏ định dạng",
-                ClipState::Done => "Đã chuyển",
-                ClipState::NoText => "Không có chữ",
-            };
-            (PLAIN_SVG.to_owned(), sub.to_owned())
-        }
+        PLAIN => match s.plain {
+            ClipState::Ready => (PLAIN_SVG.to_owned(), "Bỏ định dạng".to_owned()),
+            ClipState::Done => (PLAIN_DONE_SVG.to_owned(), "Đã xong".to_owned()),
+            ClipState::NoText => (PLAIN_OFF_SVG.to_owned(), "Clipboard trống".to_owned()),
+        },
         _ => return None,
     };
     Some(TileSpec { module: id, icon, title: title(id).to_owned(), subtitle })

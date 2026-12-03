@@ -202,6 +202,26 @@ pub fn bell_svg() -> String {
     svg(r##"<path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>"##)
 }
 
+/// Nút Trước ⏮ (trang Nhạc).
+pub fn prev_svg() -> String {
+    svg(r##"<path d="M6.5 5.5v13" /><path d="M18 6v12l-8.5-6z" fill="#fff"/>"##)
+}
+
+/// Nút Sau ⏭ (trang Nhạc).
+pub fn next_svg() -> String {
+    svg(r##"<path d="M17.5 5.5v13" /><path d="M6 6v12l8.5-6z" fill="#fff"/>"##)
+}
+
+/// Nút Phát ▶ (trang Nhạc).
+pub fn play_svg() -> String {
+    svg(r##"<path d="M8 5.5v13l11-6.5z" fill="#fff"/>"##)
+}
+
+/// Nút Dừng ⏸ (trang Nhạc).
+pub fn pause_svg() -> String {
+    svg(r##"<rect x="6.5" y="5.5" width="3.8" height="13" rx="1" fill="#fff"/><rect x="13.7" y="5.5" width="3.8" height="13" rx="1" fill="#fff"/>"##)
+}
+
 /// Ba chấm `⋯` (ô `⋯ +N`).
 pub fn more_svg() -> String {
     svg(r##"<circle cx="5.5" cy="12" r="1.4" fill="#fff"/><circle cx="12" cy="12" r="1.4" fill="#fff"/><circle cx="18.5" cy="12" r="1.4" fill="#fff"/>"##)

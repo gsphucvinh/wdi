@@ -812,6 +812,8 @@ impl App {
                     let ok = self.pin_target.is_some_and(|w| windypill_platform::pinwin::set_pinned(w, on));
                     if !ok {
                         log_line("pin_failed");
+                        // Báo ô Ghim hoàn tác và hiện "Không ghim được" (việc nền rỗng chỉ để gửi tin về model).
+                        run_in_background(hwnd, self.panels.tag(dash::TAG_PIN_FAIL), || ());
                     }
                 }
                 Action::PlainClipboard => {
@@ -1310,7 +1312,7 @@ impl App {
             return None;
         };
         let name = self.list.windows().into_iter().find(|(x, _, _)| *x == w).map(|(_, _, app)| app)?;
-        Some(windypill_core::module::PinInfo { on, name })
+        Some(windypill_core::module::PinInfo { on, name, failed: false })
     }
 
     fn set_user_timer(&mut self, minutes: Option<u32>) {

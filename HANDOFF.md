@@ -1,5 +1,5 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-03 03:56
+Updated: 2026-12-03 04:30
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
@@ -52,9 +52,9 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 7. [ ] Giai đoạn 3 · Tiện ích Windows; 4 · Online; 5 · Dashboard và công cụ dev; 6 · Nâng cao và phát hành
 
 ## Next session
-1. Sửa theo góp ý Bill: trang Nhạc dùng nút icon (`music_rows` trong `crates/core/src/panel/dashboard.rs` + vẽ nút icon ở `panel_draw.rs`); cụm app trên pill cố định 5 icon, cuộn tự động khi rê sát mép (`apps_region`/`app_slot` trong `crates/core/src/geometry.rs`, `on_wheel`/`set_hover` trong `crates/render/src/island.rs`)
-2. Làm lại Ghim cửa sổ và Chữ thuần cho dễ hiểu (Bill chưa hiểu công dụng nên chưa thử): đề xuất UX trực quan bằng icon/trạng thái rồi để Bill duyệt trước khi build; xem `crates/platform/src/{pinwin,plain_text}.rs`, ô trong `core_modules.rs`
-3. Build `--target-dir target-1d`, Bill thử lại 14 điểm "1d" + các điểm mới
+1. Bill thử `target-1e\release\windypill.exe` (đóng bản đang chạy trước): nút Nhạc là icon (`glyphs.rs`, nhãn `Button` bắt đầu `<svg` thì vẽ icon), cụm app cố định 5 icon (`APPS_VISIBLE`) và tự cuộn khi rê sát mép (`EDGE_TIMER` trong `island.rs`). Chưa commit; chưa thử tay.
+2. Ghim/Chữ thuần: Bill đã duyệt UX và đã build (icon theo trạng thái, "Không ghim được" qua `TAG_PIN_FAIL`, "Đã xong" tự về sau 1,5 s). Chờ Bill thử tay. Chưa làm: đinh ghim nhỏ trên pill (chưa hỏi Bill có cần không)
+3. Bill thử lại 14 điểm "1d" + 2 điểm mới ở mục 1 (build `--target-dir target-1e`, thư mục này cũng trong `.git/info/exclude`)
 4. Chưa làm ở 1d: ảnh bìa trang Nhạc (cần SMTC thumbnail), ↑/↓ cuộn danh sách Thông báo
 5. Sau đó: spec lưới 2×1/2×2 + kéo-thả, thời tiết; đo `tools/perf/measure.ps1` rồi merge 1b, 1c
 ## Open

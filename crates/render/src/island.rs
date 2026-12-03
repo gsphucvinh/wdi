@@ -51,7 +51,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windypill_core::appearance::Appearance;
 use windypill_core::auto_hide::{Activity, AutoHide, Cmd, COLLAPSE_MS, REVEAL_MS};
 use windypill_core::geometry::{
-    app_pitch, app_slot, apps_max_scroll, apps_region, clock_wide, expanded_w_dip, set_clock_wide, set_timer_ext_dip, APP_ICON_GAP_DIP,
+    app_pitch, app_slot, apps_edge_px, apps_max_scroll, apps_region, clock_wide, expanded_w_dip, set_clock_wide, set_timer_ext_dip, APP_ICON_GAP_DIP,
     badge_ext_for, badge_slot, set_badge_ext_dip, BADGE_GAP_DIP, BADGE_MAX_APPS, dashboard_content_max_px, dip_to_px, hit_test, hit_test_shown, idle_region, lerp_shape, panel_content_rect,
     pill_rect, set_row_height_dip, shape_expanded, shape_for_panel, shape_idle_for, shape_line,
     window_size_for_dashboard, Hit, PillState, Rect, Shape,
@@ -89,6 +89,9 @@ const GRACE_MS: u32 = 150;
 /// Công khai cho script của demo (gửi `WM_TIMER` thay cho chờ chuột thật).
 pub const COLLAPSE_TIMER: usize = 4;
 pub const REVEAL_TIMER: usize = 5;
+/// Cụm icon app tự cuộn khi con trỏ sát mép trái/phải cụm: một khung mỗi 16 ms, chỉ chạy khi còn icon để cuộn.
+const EDGE_TIMER: usize = 6;
+const EDGE_MS: u32 = 16;
 /// Giãn (idle → mở rộng/bảng, bảng cao lên): nảy nhẹ. Thu về idle: nhanh, gần như không nảy.
 /// Bảng thấp xuống / về mở rộng: giữa hai cái.
 const EXPAND_SPRING: SpringSpec = SpringSpec { damping_ratio: 0.72, duration_s: 0.50 };
@@ -276,6 +279,8 @@ struct Inner {
     apps: Vec<(u64, usize)>,
     apps_scroll: i32,
     apps_hover: Option<usize>,
+    /// Timer tự cuộn mép đang chạy.
+    edge_armed: bool,
     /// Đếm ngược Hẹn giờ đang chạy ("" = không có).
     countdown: String,
     /// Widget bảng đã báo cho `on_hover` lần trước.
@@ -1388,8 +1393,58 @@ impl Inner {
         })
     }
 
+    /// Hướng tự cuộn của cụm app (-1 trái, 1 phải, 0 không) theo con trỏ: sát mép và còn icon để cuộn.
+    fn edge_dir(&self) -> i32 {
+        let Some(region) = self.apps_region_now() else { return 0 };
+        let Some((x, y)) = self.cursor else { return 0 };
+        if !region.contains(x, y) {
+            return 0;
+        }
+        let edge = apps_edge_px(self.scale);
+        let max = apps_max_scroll(self.apps.len(), region, self.scale);
+        if x < region.left + edge && self.apps_scroll > 0 {
+            -1
+        } else if x >= region.right - edge && self.apps_scroll < max {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// Bật/tắt timer tự cuộn mép (0 timer khi không ở mép).
+    fn sync_edge_timer(&mut self) {
+        let want = self.edge_dir() != 0;
+        if want && !self.edge_armed {
+            self.edge_armed = true;
+            self.set_timer(EDGE_TIMER, EDGE_MS);
+        } else if !want && self.edge_armed {
+            self.edge_armed = false;
+            self.kill_timer(EDGE_TIMER);
+        }
+    }
+
+    fn edge_tick(&mut self) {
+        self.edge_armed = false;
+        let dir = self.edge_dir();
+        if dir != 0 {
+            if let Some(region) = self.apps_region_now() {
+                let max = apps_max_scroll(self.apps.len(), region, self.scale);
+                let step = dip_to_px(2.0, self.scale).max(1);
+                self.apps_scroll = (self.apps_scroll + dir * step).max(0).min(max);
+                self.redraw();
+            }
+        }
+        self.sync_edge_timer();
+    }
+
     fn set_hover(&mut self, hit: Hit) {
-        let ah = self.cursor.and_then(|(x, y)| self.app_index(x, y)).filter(|_| hit != Hit::Transparent);
+        if hit == Hit::Transparent && self.edge_armed {
+            self.edge_armed = false;
+            self.kill_timer(EDGE_TIMER);
+        } else if hit != Hit::Transparent {
+            self.sync_edge_timer();
+        }
+        let ah =self.cursor.and_then(|(x, y)| self.app_index(x, y)).filter(|_| hit != Hit::Transparent);
         if ah != self.apps_hover {
             self.apps_hover = ah;
             self.redraw();
@@ -1552,6 +1607,7 @@ impl Inner {
                 let cmds = self.auto.reveal_elapsed();
                 self.apply(cmds);
             }
+            EDGE_TIMER => self.edge_tick(),
             _ => {}
         }
     }
@@ -2064,6 +2120,7 @@ impl Island {
                     apps: Vec::new(),
                     apps_scroll: 0,
                     apps_hover: None,
+                    edge_armed: false,
                     countdown: String::new(),
                     hover_sent: None,
                     region: None,

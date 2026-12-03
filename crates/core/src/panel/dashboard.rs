@@ -8,14 +8,14 @@
 use std::any::Any;
 
 use super::layout::{app_capacity, PAGE_DOTS_DIP, PANEL_SIDE_PAD_DIP};
-use super::notice::{earliest, Notice};
+use super::notice::{earliest, Deadline, Notice};
 use super::text_field::{FieldEvent, FieldKind, TextField};
 use super::widgets::{AppCell, Button, Row, Tile, Tone};
 use super::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
 use crate::app_list::{AppEntry, SwitchCmd, Wid};
 use crate::geometry::DASHBOARD_WIDTH_DIP;
 use crate::usage::Usage;
-use crate::glyphs::{back_svg, bell_svg, chevron_up_svg, gear_svg, lang_svg, power_svg, start_svg};
+use crate::glyphs::{back_svg, bell_svg, chevron_up_svg, gear_svg, lang_svg, next_svg, pause_svg, play_svg, power_svg, prev_svg, start_svg};
 use crate::module::search::{
     build_results_with_usage, web_url, FileHit, FileState, Group, InstalledApp, SearchItem, Target, WebEngine,
 };
@@ -28,6 +28,10 @@ use crate::module::{
 pub const TAG_FILL: u32 = 0x0F01;
 /// `TAG_QUICK`: `Result<(), String>` của lệnh nhanh (`Action::Quick`).
 pub const TAG_QUICK: u32 = 0x0F02;
+/// `TAG_PIN_FAIL`: Windows từ chối ghim cửa sổ (payload không dùng).
+pub const TAG_PIN_FAIL: u32 = 0x0F03;
+/// Thời gian ô hiện trạng thái tạm ("Đã xong", "Không ghim được").
+const FLASH_MS: u64 = 1500;
 /// `TAG_APPS`: `Vec<InstalledApp>` (kết quả `Action::LoadApps`; cũng nhận qua `PanelInput::InstalledApps`).
 pub const TAG_APPS: u32 = 0x0F03;
 /// `TAG_FILES`: `(u32, Option<Vec<FileHit>>)` = (`seq`, kết quả) của `Action::SearchFiles` (cũng nhận qua
@@ -298,6 +302,9 @@ pub struct DashboardModel {
     quick_running: bool,
     quick_notice: Option<Notice<()>>,
     hotkey_notice: Option<Notice<()>>,
+    /// Hạn 1,5 s: ô Chữ thuần "Đã xong" tự về sẵn sàng; ô Ghim bỏ báo "Không ghim được".
+    plain_done: Option<Deadline>,
+    pin_fail: Option<Deadline>,
     notifs: NotifState,
     /// Thứ tự trang (phần tử 0 luôn là App).
     order: Vec<PageKind>,
@@ -337,6 +344,8 @@ impl DashboardModel {
             quick_running: false,
             quick_notice: None,
             hotkey_notice: hotkey_failed.then(|| Notice::new((), "Alt+Space đang bị app khác dùng")),
+            plain_done: None,
+            pin_fail: None,
             notifs: NotifState::Loading,
             order: PageKind::DEFAULT_ORDER.to_vec(),
             usage: Usage::new(),
@@ -710,6 +719,8 @@ impl DashboardModel {
     fn pin_cmd(&mut self, on: bool) -> Vec<Action> {
         let Some(p) = self.snapshot.pin.as_mut() else { return Vec::new() };
         p.on = on;
+        p.failed = false;
+        self.pin_fail = None;
         vec![Action::SetPin(on)]
     }
 
@@ -719,6 +730,7 @@ impl DashboardModel {
             return Vec::new();
         }
         self.snapshot.plain = ClipState::Done;
+        self.plain_done = Some(Deadline::after(FLASH_MS));
         vec![Action::PlainClipboard]
     }
 
@@ -1203,10 +1215,11 @@ impl DashboardModel {
                     selected: false,
                     enabled: true,
                 });
+                // Nút là icon (nhãn là chuỗi SVG, render nhận ra qua `<svg`): không chữ.
                 rows.push(Row::Actions(vec![
-                    Button { id: MUSIC_PREV, label: "Trước".to_owned(), enabled: true },
-                    Button { id: MUSIC_PLAY, label: if m.playing { "Dừng" } else { "Phát" }.to_owned(), enabled: true },
-                    Button { id: MUSIC_NEXT, label: "Sau".to_owned(), enabled: true },
+                    Button { id: MUSIC_PREV, label: prev_svg(), enabled: true },
+                    Button { id: MUSIC_PLAY, label: if m.playing { pause_svg() } else { play_svg() }, enabled: true },
+                    Button { id: MUSIC_NEXT, label: next_svg(), enabled: true },
                 ]));
             }
         }
@@ -1332,18 +1345,37 @@ impl PanelModel for DashboardModel {
         for n in [&mut self.quick_notice, &mut self.hotkey_notice].into_iter().flatten() {
             n.arm(now);
         }
+        for d in [&mut self.plain_done, &mut self.pin_fail].into_iter().flatten() {
+            d.arm(now);
+        }
     }
 
     fn deadline(&self) -> Option<u64> {
+        let flash = earliest(self.plain_done.and_then(|d| d.at()), self.pin_fail.and_then(|d| d.at()));
         earliest(
-            self.quick_notice.as_ref().and_then(Notice::deadline),
-            self.hotkey_notice.as_ref().and_then(Notice::deadline),
+            earliest(
+                self.quick_notice.as_ref().and_then(Notice::deadline),
+                self.hotkey_notice.as_ref().and_then(Notice::deadline),
+            ),
+            flash,
         )
     }
 
     fn tick(&mut self, now: u64) -> Vec<Action> {
         tick_notice(&mut self.quick_notice, now);
         tick_notice(&mut self.hotkey_notice, now);
+        if self.plain_done.is_some_and(|d| d.passed(now)) {
+            self.plain_done = None;
+            if self.snapshot.plain == ClipState::Done {
+                self.snapshot.plain = ClipState::Ready;
+            }
+        }
+        if self.pin_fail.is_some_and(|d| d.passed(now)) {
+            self.pin_fail = None;
+            if let Some(p) = self.snapshot.pin.as_mut() {
+                p.failed = false;
+            }
+        }
         Vec::new()
     }
 
@@ -1371,6 +1403,15 @@ impl PanelModel for DashboardModel {
                 Ok(r) => self.quick_done(r.is_ok()),
                 Err(_) => Vec::new(),
             },
+            // Windows từ chối ghim/bỏ ghim (cửa sổ quyền cao hơn…): trả ô về trạng thái cũ và báo 1,5 s.
+            TAG_PIN_FAIL => {
+                if let Some(p) = self.snapshot.pin.as_mut() {
+                    p.on = !p.on;
+                    p.failed = true;
+                    self.pin_fail = Some(Deadline::after(FLASH_MS));
+                }
+                Vec::new()
+            }
             TAG_APPS => match payload.downcast::<Vec<InstalledApp>>() {
                 Ok(apps) => self.apps_loaded(*apps),
                 Err(_) => Vec::new(),

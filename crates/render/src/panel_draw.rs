@@ -166,6 +166,7 @@ pub(crate) fn icon_sources(rows: &[Row]) -> Vec<&str> {
             Row::Slider { icon: (_, s), .. } | Row::Item { icon: s, .. } | Row::Link { icon: s, .. } if !s.is_empty() => {
                 out.push(s.as_str())
             }
+            Row::Actions(buttons) => out.extend(buttons.iter().map(|b| b.label.as_str()).filter(|l| l.starts_with("<svg"))),
             Row::Input { .. } => out.push(EYE_SVG),
             Row::Search { .. } => out.push(SEARCH_SVG),
             Row::AppStrip { .. } => out.push(APP_DEFAULT_SVG),
@@ -443,7 +444,17 @@ impl Painter<'_> {
             push_layer(self.dc, area, DISABLED_ALPHA);
         }
         self.fill_round(area, self.px(BUTTON_RADIUS_DIP), bg);
-        self.text(&b.label, &self.fonts.center, area.left + self.px(4.0), area.top, area.right - self.px(4.0), area.bottom, &b_.white);
+        if b.label.starts_with("<svg") {
+            // Nút icon: icon 20 DIP ở giữa nút.
+            let t = unsafe {
+                let mut m = Matrix3x2::identity();
+                self.rt().GetTransform(&mut m);
+                m
+            };
+            self.icon(&b.label, (area.left + area.right) / 2.0, (area.top + area.bottom) / 2.0, self.px(20.0), &t);
+        } else {
+            self.text(&b.label, &self.fonts.center, area.left + self.px(4.0), area.top, area.right - self.px(4.0), area.bottom, &b_.white);
+        }
         if !b.enabled {
             unsafe { self.dc.PopLayer() };
         }

@@ -510,7 +510,7 @@ fn tile_click_opens_panel() {
             ("Hẹn giờ", "Chạm để đặt 25 phút"),
             ("Giữ máy thức", "Chạm để giữ thức"),
             ("Ghim cửa sổ", "Không có cửa sổ"),
-            ("Chữ thuần", "Chạm để bỏ định dạng"),
+            ("Chữ thuần", "Bỏ định dạng"),
         ]
     );
     assert_eq!(m.input(PanelInput::Click(tile_id(0))), vec![Action::OpenPanel(PanelKind::Network)]);
@@ -921,7 +921,8 @@ fn music_page_has_track_and_transport_buttons() {
     assert!(rows.iter().any(|r| matches!(r, Row::Item { id, .. } if *id == MUSIC_TRACK)));
     let Some(Row::Actions(b)) = rows.iter().find(|r| matches!(r, Row::Actions(_))) else { panic!("no transport row") };
     assert_eq!(b.iter().map(|x| x.id).collect::<Vec<_>>(), vec![MUSIC_PREV, MUSIC_PLAY, MUSIC_NEXT]);
-    assert_eq!(b[1].label, "Dừng", "đang phát → nút Dừng");
+    assert!(b.iter().all(|x| x.label.starts_with("<svg")), "nút Nhạc là icon, không chữ");
+    assert_eq!(b[1].label, windypill_core::glyphs::pause_svg(), "đang phát → nút Dừng");
     assert_eq!(m.input(PanelInput::Click(MUSIC_NEXT)), vec![Action::Media(MediaCmd::Next)]);
     assert_eq!(m.input(PanelInput::Click(MUSIC_PREV)), vec![Action::Media(MediaCmd::Prev)]);
     assert_eq!(m.input(PanelInput::Click(MUSIC_PLAY)), vec![Action::Media(MediaCmd::PlayPause)]);
@@ -993,4 +994,30 @@ fn timer_countdown_reaches_the_tile() {
     assert_eq!(tiles(&m).0[6].subtitle, "Còn 01:30");
     post(&mut m, TAG_TIMER, None::<u32>);
     assert_eq!(tiles(&m).0[6].subtitle, "Chạm để đặt 25 phút");
+}
+
+#[test]
+fn plain_done_and_pin_failure_flash_then_recover() {
+    use windypill_core::module::PinInfo;
+    let snap = SysSnapshot { pin: Some(PinInfo { on: false, name: "Chrome".into(), failed: false }), ..snapshot() };
+    let mut m = DashboardModel::new(snap, ModuleLayout::default_core(), three_apps(), true, true, false);
+    m.input(PanelInput::Page(1));
+    let sub = |m: &DashboardModel, title: &str| tiles(m).0.iter().find(|t| t.title == title).unwrap().subtitle.clone();
+    // Chữ thuần: bấm → "Đã xong", hết 1,5 s thì về "Bỏ định dạng".
+    assert_eq!(sub(&m, "Ghim cửa sổ"), "Ghim · Chrome");
+    m.input(PanelInput::Click(tile_id(9)));
+    assert_eq!(sub(&m, "Chữ thuần"), "Đã xong");
+    m.arm(1000);
+    assert_eq!(m.deadline(), Some(2500));
+    m.tick(2500);
+    assert_eq!(sub(&m, "Chữ thuần"), "Bỏ định dạng");
+    // Ghim: bấm → "Đã ghim"; Windows từ chối → hoàn tác + "Không ghim được", rồi trở lại.
+    m.input(PanelInput::Click(tile_id(8)));
+    assert_eq!(sub(&m, "Ghim cửa sổ"), "Đã ghim · Chrome");
+    post(&mut m, TAG_PIN_FAIL, ());
+    assert_eq!(sub(&m, "Ghim cửa sổ"), "Không ghim được");
+    m.arm(5000);
+    m.tick(6500);
+    assert_eq!(sub(&m, "Ghim cửa sổ"), "Ghim · Chrome");
+    assert_eq!(m.deadline(), None);
 }

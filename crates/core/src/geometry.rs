@@ -502,8 +502,18 @@ pub fn apps_region(idle: Shape, shape: Shape, scale: f32) -> Rect {
     let c = clock_rect_for(idle, shape, scale);
     let cx = (c.left + c.right) / 2.0;
     let right = (cx - (clock_half_dip() + 8.0) * scale).round() as i32;
+    // Cụm cố định tối đa `APPS_VISIBLE` icon; nhiều hơn thì cuộn ngang (không dãn thêm).
+    let five = left + APPS_VISIBLE as i32 * app_pitch(scale) - dip_to_px(APP_ICON_GAP_DIP, scale);
     let (top, bottom) = row1(scale);
-    Rect { left, top: top.round() as i32, right: right.max(left), bottom: bottom.round() as i32 }
+    Rect { left, top: top.round() as i32, right: right.min(five).max(left), bottom: bottom.round() as i32 }
+}
+
+/// Số icon app hiện cùng lúc trong cụm (còn lại cuộn ngang).
+pub const APPS_VISIBLE: usize = 5;
+
+/// Vùng mép (px) hai đầu cụm app: rê con trỏ vào đây thì cụm tự cuộn về phía đó.
+pub fn apps_edge_px(scale: f32) -> i32 {
+    dip_to_px(APP_ICON_DIP * 1.25, scale)
 }
 
 /// Bước (px) giữa hai icon app.
