@@ -22,14 +22,24 @@ use windows::Win32::Graphics::DirectWrite::{
 use windows_numerics::{Matrix3x2, Vector2};
 use windypill_core::geometry::{dip_to_px, tray_icon_px, Rect};
 use windypill_core::panel::layout::{
-    action_rects, header_button_rect, slider_thumb_x, slider_track, tray_grid_cell, PanelLayout, BUTTON_DIP,
+    action_rects, header_button_rect, DragKind, DropSpot, Motion, slider_thumb_x, slider_track, tray_grid_cell, PanelLayout, BUTTON_DIP,
     BUTTON_INSET_DIP, INPUT_GAP_DIP, PAGE_DOTS_DIP, REVEAL_DIP, SEARCH_GAP_DIP, SLIDER_ICON_DIP, SLIDER_LABEL_DIP,
 };
-use windypill_core::panel::widgets::{AppCell, Button, Row, Tile, Tone};
+use windypill_core::panel::widgets::{AppCell, BoardCell, Button, GroupCell, Row, Tile, Tone};
 use windypill_core::panel::{PanelKind, WidgetId};
 
 use crate::gfx::{Brushes, Fonts};
 use crate::thumbs::{CardKind, StripFrame};
+
+/// Món đang kéo: id, chỗ sẽ thả, con trỏ (px khung).
+#[derive(Clone, Copy)]
+pub struct DragView {
+    pub src: WidgetId,
+    pub spot: Option<DropSpot>,
+    pub at: (i32, i32),
+    /// Độ "nhấc lên" của bóng 0..=1 (phóng nhẹ lúc bắt đầu kéo).
+    pub lift: f32,
+}
 
 /// Nội dung một bảng cần vẽ trong khung này.
 #[derive(Clone, Copy)]
@@ -51,6 +61,12 @@ pub struct PanelFrame<'a> {
     /// Cột chấm trang: (trang hiện tại, tổng) và chấm đang rê (id chấm = chỉ số).
     pub dots: Option<(usize, usize)>,
     pub dot_hover: Option<usize>,
+    pub drag: Option<DragView>,
+    /// Ô lưới đang chuyển động và tiến độ (đã làm mượt) 0..=1.
+    pub motion: &'a [(WidgetId, Motion)],
+    pub motion_p: f32,
+    /// Phóng vùng trang khi mở / đóng folder: (tỉ lệ, tâm x, tâm y theo khung nhìn).
+    pub page_zoom: Option<(f32, i32, i32)>,
     /// Hiệu ứng lật trang: dịch dọc (px) và độ đậm riêng của các hàng vùng trang (footer đứng yên).
     pub page_dy: f32,
     pub page_alpha: f32,
@@ -73,6 +89,10 @@ impl<'a> PanelFrame<'a> {
             tray_hover: None,
             dots: None,
             dot_hover: None,
+            drag: None,
+            motion: &[],
+            motion_p: 1.0,
+            page_zoom: None,
             page_dy: 0.0,
             page_alpha: 1.0,
             footer: true,
@@ -172,6 +192,17 @@ pub(crate) fn icon_sources(rows: &[Row]) -> Vec<&str> {
             Row::AppStrip { .. } => out.push(APP_DEFAULT_SVG),
             Row::Result { icon: Some(k), .. } => out.push(default_svg_for(*k)),
             Row::TileGrid { tiles, .. } => out.extend(tiles.iter().map(|t| t.icon.as_str()).filter(|s| !s.is_empty())),
+            Row::Board { cells, .. } => {
+                for cell in cells {
+                    match cell {
+                        BoardCell::Tool(t) => out.push(t.icon.as_str()),
+                        BoardCell::Group(g) => {
+                            out.extend(g.icons.iter().map(String::as_str));
+                        }
+                    }
+                }
+                out.retain(|s| !s.is_empty());
+            }
             Row::Footer { left, right } => {
                 out.extend(left.iter().chain(right).map(|(_, svg, _)| svg.as_str()).filter(|s| !s.is_empty()))
             }
@@ -247,7 +278,11 @@ impl Painter<'_> {
                 let hb = p.layout.header_bottom().unwrap_or(0);
                 let rows_clip = Rect { top: (origin.1 + hb).min(page_clip.bottom).max(page_clip.top), ..page_clip };
                 push_layer(self.dc, ri(rows_clip), 1.0);
-                let t =matrix(1.0, 1.0, origin.0 as f32, origin.1 as f32 - p.scroll as f32 + p.page_dy) * *base;
+                let mut t = matrix(1.0, 1.0, origin.0 as f32, origin.1 as f32 - p.scroll as f32 + p.page_dy) * *base;
+                if let Some((s, cx, cy)) = p.page_zoom {
+                    let (cx, cy) = (cx as f32, (cy + p.scroll) as f32);
+                    t = matrix(s, s, cx * (1.0 - s), cy * (1.0 - s)) * t;
+                }
                 self.rt().SetTransform(&t);
                 let visible = p.scroll..p.scroll + page_clip.height();
                 for (row, r) in p.rows.iter().zip(&p.layout.rows) {
@@ -283,6 +318,9 @@ impl Painter<'_> {
                     }
                 }
                 self.rt().SetTransform(base);
+            }
+            if let Some(d) = p.drag {
+                self.drag(p, d, page_clip, origin, base);
             }
             if let Some((cur, n)) = p.dots {
                 self.dots(cur, n, p.dot_hover, page_clip);
@@ -346,7 +384,28 @@ impl Painter<'_> {
             Row::TileGrid { tiles, plus } => {
                 for tl in tiles {
                     if let Some(c) = p.layout.rect_of(tl.id) {
-                        self.tile(tl, c, p, t);
+                        self.moving(tl.id, c, p, t, |t| self.tile(tl, c, p, t));
+                    }
+                }
+                if let Some(id) = plus {
+                    if let Some(c) = p.layout.rect_of(*id) {
+                        self.plus_tile(*id, c, p);
+                    }
+                }
+            }
+            Row::Board { cells, plus } => {
+                for cell in cells {
+                    match cell {
+                        BoardCell::Tool(tl) => {
+                            if let Some(c) = p.layout.rect_of(tl.id) {
+                                self.moving(tl.id, c, p, t, |t| self.tile(tl, c, p, t));
+                            }
+                        }
+                        BoardCell::Group(g) => {
+                            if let Some(c) = p.layout.rect_of(g.id) {
+                                self.moving(g.id, c, p, t, |t| self.group(g, c, p, t));
+                            }
+                        }
                     }
                 }
                 if let Some(id) = plus {
@@ -362,6 +421,31 @@ impl Painter<'_> {
             Row::Footer { left, right } => self.footer(left, right, r, p, t),
         }
     }
+    /// Vẽ ô `id` (hình `c`) bằng `draw`, thêm chuyển động của nó nếu có: trượt từ chỗ cũ, hiện ra, nảy.
+    fn moving(&self, id: WidgetId, c: Rect, p: &PanelFrame, t: &Matrix3x2, draw: impl FnOnce(&Matrix3x2)) {
+        let Some(&(_, m)) = p.motion.iter().find(|m| m.0 == id) else { return draw(t) };
+        let e = p.motion_p.clamp(0.0, 1.0);
+        let (dx, dy, s, alpha) = match m {
+            Motion::Slide(dx, dy) => (dx as f32 * (1.0 - e), dy as f32 * (1.0 - e), 1.0, 1.0),
+            Motion::Pop => (0.0, 0.0, 0.6 + 0.4 * e, e),
+            Motion::Pulse => (0.0, 0.0, 1.0 + 0.14 * (std::f32::consts::PI * e).sin(), 1.0),
+        };
+        let (cx, cy) = ((c.left + c.right) as f32 / 2.0, Self::mid(c));
+        let local = matrix(s, s, cx * (1.0 - s) + dx, cy * (1.0 - s) + dy) * *t;
+        unsafe { self.rt().SetTransform(&local) };
+        let fade = alpha < 0.999;
+        if fade {
+            push_layer(self.dc, ri(c), alpha);
+        }
+        draw(&local);
+        unsafe {
+            if fade {
+                self.dc.PopLayer();
+            }
+            self.rt().SetTransform(t);
+        }
+    }
+
     // --- Nét cơ bản ---
 
     fn text(&self, s: &str, format: &IDWriteTextFormat, l: f32, t: f32, r: f32, b: f32, brush: &ID2D1SolidColorBrush) {
@@ -586,6 +670,113 @@ impl Painter<'_> {
         let (l, r) = (c.left as f32 + self.px(3.0), c.right as f32 - self.px(3.0));
         self.text(&tl.title, &self.fonts.center, l, c.top as f32 + self.px(33.0), r, c.top as f32 + self.px(51.0), &b.white);
         self.text(&tl.subtitle, &self.fonts.tiny, l, c.top as f32 + self.px(51.0), r, c.top as f32 + self.px(67.0), &b.dim);
+    }
+
+    /// Folder: hình thư mục (tai ở góc trên trái, thân màu xanh nhạt) chứa tối đa bốn icon nhỏ, tên nằm trong tag
+    /// dưới đáy — khác hẳn ô tiện ích lẻ.
+    fn group(&self, g: &GroupCell, c: Rect, p: &PanelFrame, t: &Matrix3x2) {
+        let b = self.brushes;
+        let (l, top, r, bottom) = (c.left as f32, c.top as f32, c.right as f32, c.bottom as f32);
+        let alpha = if p.pressed == Some(g.id) {
+            0.52
+        } else if p.hover == Some(g.id) {
+            0.42
+        } else {
+            0.28
+        };
+        // Một lớp mờ chung cho tai và thân: chỗ chồng nhau không đậm gấp đôi.
+        push_layer(self.dc, ri(c), alpha);
+        let radius = self.px(TILE_RADIUS_DIP);
+        self.fill_round(rect(l, top, l + (r - l) * 0.48, top + self.px(20.0)), self.px(6.0), &b.accent);
+        self.fill_round(rect(l, top + self.px(7.0), r, bottom), radius, &b.accent);
+        unsafe { self.dc.PopLayer() };
+        let (cx, cy) = ((l + r) / 2.0, top + self.px(29.0));
+        let (size, step) = (self.px(14.0), self.px(10.0));
+        for (k, icon) in g.icons.iter().take(4).enumerate() {
+            let dx = if k % 2 == 0 { -step } else { step };
+            let dy = if k < 2 { -step } else { step };
+            // Chỉ một hai icon: giữ hàng giữa cho cân.
+            let (dx, dy) = match g.icons.len() {
+                1 => (0.0, 0.0),
+                2 => (dx, 0.0),
+                _ => (dx, dy),
+            };
+            self.icon(icon, cx + dx, cy + dy, size, t);
+        }
+        let tag = rect(l + self.px(4.0), bottom - self.px(21.0), r - self.px(4.0), bottom - self.px(4.0));
+        self.fill_round(tag, self.px(8.5), &b.tip);
+        self.text(&g.name, &self.fonts.center, tag.left + self.px(2.0), tag.top, tag.right - self.px(2.0), tag.bottom, &b.white);
+    }
+
+    /// Lớp kéo-thả: món gốc tối đi, chỗ sẽ thả tô sáng, bóng của món đi theo con trỏ.
+    fn drag(&self, p: &PanelFrame, d: DragView, page_clip: Rect, origin: (i32, i32), base: &Matrix3x2) {
+        let b = self.brushes;
+        let t = matrix(1.0, 1.0, origin.0 as f32, origin.1 as f32 - p.scroll as f32) * *base;
+        unsafe {
+            push_layer(self.dc, ri(page_clip), 1.0);
+            self.rt().SetTransform(&t);
+        }
+        let radius = self.px(TILE_RADIUS_DIP);
+        if let Some(src) = p.layout.drag_of(d.src) {
+            push_layer(self.dc, ri(src.rect), 0.6);
+            self.fill_round(ri(src.rect), radius, &b.tip);
+            unsafe { self.dc.PopLayer() };
+        }
+        let bar = |x: i32, r: Rect| {
+            let w = self.px(3.0);
+            self.fill_round(rect(x as f32 - w / 2.0, r.top as f32, x as f32 + w / 2.0, r.bottom as f32), w / 2.0, &b.accent);
+        };
+        match d.spot {
+            Some(DropSpot::Onto(id)) => {
+                if let Some(hot) = p.layout.drag_of(id) {
+                    self.fill_round(ri(hot.rect), radius, &b.accent_soft);
+                }
+            }
+            Some(DropSpot::Before(id)) => {
+                if let Some(hot) = p.layout.drag_of(id) {
+                    bar(hot.rect.left - dip_to_px(2.0, self.scale), hot.rect);
+                }
+            }
+            Some(DropSpot::After(id)) => {
+                if let Some(hot) = p.layout.drag_of(id) {
+                    bar(hot.rect.right + dip_to_px(2.0, self.scale), hot.rect);
+                }
+            }
+            Some(DropSpot::Out) => {
+                if let Some((_, r)) = p.rows.iter().zip(&p.layout.rows).find(|(row, _)| matches!(row, Row::Link { .. })) {
+                    self.fill_round(ri(*r), radius, &b.accent_soft);
+                }
+            }
+            Some(DropSpot::End) | None => {}
+        }
+        // Bóng theo con trỏ (toạ độ khung).
+        unsafe { self.rt().SetTransform(base) };
+        let grow = 0.8 + 0.3 * d.lift;
+        let half = self.px(24.0) * grow;
+        let (x, y) = (d.at.0 as f32, d.at.1 as f32);
+        let ghost = rect(x - half, y - half, x + half, y + half);
+        self.fill_round(ghost, radius, &b.tip);
+        self.fill_round(ghost, radius, &b.track);
+        let is_group = p.layout.drag_of(d.src).is_some_and(|h| h.kind == DragKind::Group);
+        let find = |row: &Row| -> Option<String> {
+            match row {
+                Row::TileGrid { tiles, .. } => tiles.iter().find(|t| t.id == d.src).map(|t| t.icon.clone()),
+                Row::Board { cells, .. } => cells.iter().find_map(|c| match c {
+                    BoardCell::Tool(t) => (t.id == d.src).then(|| t.icon.clone()),
+                    BoardCell::Group(_) => None,
+                }),
+                _ => None,
+            }
+        };
+        if is_group {
+            let k = half / 24.0;
+            self.fill_round(rect(x - 15.0 * k, y - 13.0 * k, x - 1.0 * k, y - 3.0 * k), 3.0 * k, &b.accent);
+            self.fill_round(rect(x - 15.0 * k, y - 9.0 * k, x + 15.0 * k, y + 13.0 * k), 4.0 * k, &b.accent);
+        } else if let Some(svg) = p.rows.iter().find_map(find) {
+            // Icon đã nạp theo chuỗi của hàng.
+            self.icon(&svg, x, y, self.px(TILE_ICON_DIP) * grow, base);
+        }
+        unsafe { self.dc.PopLayer() };
     }
 
     /// Ô `+` cuối lưới: hai vạch trắng 62%.

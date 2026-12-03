@@ -1,8 +1,12 @@
 //! Năm module lõi: ô trang Điều khiển nhanh (icon, tên, dòng phụ) và lệnh cho tìm kiếm, cùng phép so khớp
 //! không dấu dùng chung cho tìm kiếm đa năng.
 
-use super::registry::{ModuleId, AWAKE, BATTERY, BLUETOOTH, CLOCK, MEDIA, MIC, PIN, PLAIN, TIMER, VOLUME, WIFI};
+use super::registry::{
+    ModuleId, AUDIO_IN, AUDIO_OUT, AWAKE, BATTERY, BLUETOOTH, BRIGHTNESS, CLOCK, MEDIA, MIC, SCREENSHOT, TEXTFX, TIMER, VOLUME,
+    WIFI,
+};
 use crate::glyphs::{battery_svg, bluetooth_svg, volume_svg, wifi_svg, BtGlyph};
+use crate::panel::volume::OutputDevice;
 use crate::panel::PowerMode;
 
 /// Dòng phụ chưa đọc xong.
@@ -34,22 +38,28 @@ pub struct SysSnapshot {
     pub mic_muted: Option<bool>,
     /// Đang giữ máy thức (trạng thái của chính WindyPill).
     pub awake: bool,
-    /// Cửa sổ dùng trước khi mở dashboard để ghim lên trên; `None` = không có cửa sổ phù hợp.
-    pub pin: Option<PinInfo>,
-    /// Clipboard có chữ để chuyển thành chữ thuần không.
-    pub plain: ClipState,
+    /// Clipboard có chữ để đổi kiểu chữ không (ô Text Transform).
+    pub clip: ClipState,
+    /// Loa ra / micro đang hoạt động (đánh dấu cái mặc định); `None` = chưa đọc.
+    pub outputs: Option<Vec<OutputDevice>>,
+    pub inputs: Option<Vec<OutputDevice>>,
+    /// Độ sáng màn hình laptop.
+    pub brightness: Brightness,
 }
 
-/// Cửa sổ đích của ô Ghim: đang ghim chưa, và tên app.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PinInfo {
-    pub on: bool,
-    pub name: String,
-    /// Windows vừa từ chối ghim: ô báo "Không ghim được" một lúc.
-    pub failed: bool,
+/// Độ sáng màn hình laptop.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Brightness {
+    /// Chưa đọc.
+    #[default]
+    Pending,
+    /// Màn hình không chỉnh được từ máy.
+    Unsupported,
+    /// Phần trăm 0..=100.
+    Level(u8),
 }
 
-/// Trạng thái ô Chữ thuần.
+/// Trạng thái ô Text Transform.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ClipState {
     /// Clipboard có chữ, chưa chuyển.
@@ -107,6 +117,9 @@ pub struct SnapshotFill {
     pub volume: Option<(u8, bool)>,
     pub power_mode: Option<PowerMode>,
     pub mic_muted: Option<bool>,
+    pub outputs: Vec<OutputDevice>,
+    pub inputs: Vec<OutputDevice>,
+    pub brightness: Option<u8>,
 }
 
 impl SysSnapshot {
@@ -119,6 +132,9 @@ impl SysSnapshot {
         self.power_mode = f.power_mode;
         self.media = f.media;
         self.mic_muted = f.mic_muted;
+        self.outputs = Some(f.outputs);
+        self.inputs = Some(f.inputs);
+        self.brightness = f.brightness.map_or(Brightness::Unsupported, Brightness::Level);
     }
 }
 
@@ -147,10 +163,80 @@ pub enum Cmd {
     MicMute(bool),
     /// Bật (	rue) / tắt giữ máy thức.
     Awake(bool),
-    /// Ghim (`true`) / bỏ ghim cửa sổ đích lên trên.
-    Pin(bool),
-    /// Ghi lại clipboard chỉ còn chữ.
-    PlainText,
+    /// Đổi kiểu chữ của clipboard (chỉ còn chữ thuần).
+    Text(TextCase),
+    /// Chọn loa ra / micro thứ `n` trong snapshot làm mặc định.
+    Output(u8),
+    Input(u8),
+}
+
+/// Kiểu chữ của Text Transform.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextCase {
+    /// `ABC`
+    Upper,
+    /// `abc`
+    Lower,
+    /// `Abc Abc`: viết hoa chữ cái đầu mỗi từ.
+    Title,
+    /// `Abc. Abc`: chỉ viết hoa chữ đầu mỗi câu, giữ nguyên phần còn lại.
+    Sentence,
+}
+
+impl TextCase {
+    /// Đổi kiểu chữ (Unicode: `ă ơ ư` thành `Ă Ơ Ư`).
+    pub fn apply(self, s: &str) -> String {
+        match self {
+            TextCase::Upper => s.to_uppercase(),
+            TextCase::Lower => s.to_lowercase(),
+            TextCase::Sentence => {
+                let mut out = String::with_capacity(s.len());
+                // `start`: chữ cái kế tiếp mở đầu một câu; `term`: vừa gặp . ! ? … (câu mới bắt đầu sau khoảng trắng).
+                let (mut start, mut term) = (true, false);
+                for c in s.chars() {
+                    if c == '\n' {
+                        (start, term) = (true, false);
+                        out.push(c);
+                    } else if c.is_whitespace() {
+                        start |= term;
+                        out.push(c);
+                    } else if matches!(c, '.' | '!' | '?' | '…') {
+                        term = true;
+                        out.push(c);
+                    } else {
+                        if start && c.is_alphabetic() {
+                            out.extend(c.to_uppercase());
+                        } else {
+                            out.push(c);
+                        }
+                        if c.is_alphanumeric() {
+                            start = false;
+                        }
+                        term = false;
+                    }
+                }
+                out
+            }
+            TextCase::Title => {
+                let mut out = String::with_capacity(s.len());
+                let mut start = true;
+                for c in s.chars() {
+                    if c.is_alphanumeric() || c == '\'' || c == '’' {
+                        if start && c.is_alphabetic() {
+                            out.extend(c.to_uppercase());
+                        } else {
+                            out.extend(c.to_lowercase());
+                        }
+                        start = false;
+                    } else {
+                        out.push(c);
+                        start = true;
+                    }
+                }
+                out
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -173,8 +259,11 @@ pub fn title(id: ModuleId) -> &'static str {
         TIMER => "Hẹn giờ",
         MIC => "Micro",
         AWAKE => "Giữ máy thức",
-        PIN => "Ghim cửa sổ",
-        PLAIN => "Chữ thuần",
+        TEXTFX => "Text Transform",
+        SCREENSHOT => "Chụp màn hình",
+        BRIGHTNESS => "Độ sáng",
+        AUDIO_OUT => "Audio out",
+        AUDIO_IN => "Audio in",
         ModuleId(other) => other,
     }
 }
@@ -192,20 +281,35 @@ const MIC_OFF_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 const AWAKE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17h10a4 4 0 0 0 .5-8 5.5 5.5 0 0 0-10.7 1A3.6 3.6 0 0 0 7 17z"/></svg>"##;
 
 
-/// Ghim đang bật: đinh ghim thẳng, đặc.
-const PIN_ON_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6l-1 6 3 3H7l3-3-1-6z" fill="#fff"/><path d="M12 12v9"/></svg>"##;
+/// Text Transform: chữ "Aa".
+const TEXT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18L8 6l5 12M4.8 14h6.4"/><path d="M15 18v-6.5a2.5 2.5 0 0 1 5 0V18M15 15h5"/></svg>"##;
 
-/// Ghim chưa bật: đinh ghim nghiêng, chỉ nét viền.
-const PIN_TILT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><g transform="rotate(35 12 12)"><path d="M9 3h6l-1 6 3 3H7l3-3-1-6zM12 12v9"/></g></svg>"##;
+/// Vừa đổi xong: dấu tích.
+const TEXT_DONE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>"##;
 
-/// Chữ thuần sẵn sàng: chữ T, gợn sóng (định dạng) bị gạch bỏ.
-const PLAIN_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 5V3.5h12V5M12 3.5v11M10 14.5h4"/><path d="M4 19c1.5-2 3-2 4.5 0s3 2 4.5 0 3-2 4.5 0 1.8 1.4 2.5.5"/></svg>"##;
+/// Clipboard không có chữ: "Aa" mờ.
+const TEXT_OFF_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.4"><path d="M3 18L8 6l5 12M4.8 14h6.4"/><path d="M15 18v-6.5a2.5 2.5 0 0 1 5 0V18M15 15h5"/></svg>"##;
+const SHOT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><circle cx="12" cy="12" r="3.2"/></svg>"##;
 
-/// Vừa chuyển xong: dấu tích.
-const PLAIN_DONE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>"##;
+pub const SUN_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5V5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3L7 7M17 17l1.7 1.7M18.7 5.3L17 7M7 17l-1.7 1.7"/></svg>"##;
 
-/// Clipboard không có chữ: chữ T mờ.
-const PLAIN_OFF_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.4"><path d="M6 5V3.5h12V5M12 3.5v11M10 14.5h4"/><path d="M4 19c1.5-2 3-2 4.5 0s3 2 4.5 0 3-2 4.5 0 1.8 1.4 2.5.5"/></svg>"##;
+const HEADPHONE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18v-6a8 8 0 0 1 16 0v6"/><rect x="4" y="14" width="4" height="6" rx="1.5"/><rect x="16" y="14" width="4" height="6" rx="1.5"/></svg>"##;
+
+/// Ô đầu vào: micro kèm mũi tên đổi (phân biệt với ô tắt/bật Micro).
+const MIC_SWAP_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="6" height="11" rx="3"/><path d="M2.5 11a5.5 5.5 0 0 0 11 0M8 16.5V21M15 8h6l-2-2M21 13h-6l2 2"/></svg>"##;
+
+/// Làm mờ icon (ô không bấm được).
+fn dim(svg: &str) -> String {
+    svg.replacen("<svg ", "<svg opacity=\"0.4\" ", 1)
+}
+
+/// Ô loa ra / micro: tên thiết bị mặc định; mờ khi không có thiết bị.
+fn device_tile(icon: &str, list: &Option<Vec<OutputDevice>>) -> (String, String) {
+    let Some(list) = list else { return (icon.to_owned(), PENDING.to_owned()) };
+    let name = list.iter().find(|d| d.is_default).or_else(|| list.first()).map(|d| d.name.clone());
+    let icon = if list.is_empty() { dim(icon) } else { icon.to_owned() };
+    (icon, name.unwrap_or_else(|| "Không có thiết bị".to_owned()))
+}
 
 const WEEKDAYS:[&str; 7] = ["Chủ nhật", "Thứ Hai", "Thứ Ba", "Thứ Tư", "Thứ Năm", "Thứ Sáu", "Thứ Bảy"];
 
@@ -277,20 +381,19 @@ pub fn tile(id: ModuleId, s: &SysSnapshot) -> Option<TileSpec> {
             let sub = if s.awake { "Đang giữ thức" } else { "Chạm để giữ thức" };
             (AWAKE_SVG.to_owned(), sub.to_owned())
         }
-        PIN => {
-            // Icon cho thấy trạng thái: đinh thẳng đặc = đang ghim; đinh nghiêng viền = chưa.
-            match &s.pin {
-                None => (PIN_TILT_SVG.to_owned(), "Không có cửa sổ".to_owned()),
-                Some(p) if p.failed => (PIN_TILT_SVG.to_owned(), "Không ghim được".to_owned()),
-                Some(p) if p.on => (PIN_ON_SVG.to_owned(), format!("Đã ghim · {}", p.name)),
-                Some(p) => (PIN_TILT_SVG.to_owned(), format!("Ghim · {}", p.name)),
-            }
-        }
-        PLAIN => match s.plain {
-            ClipState::Ready => (PLAIN_SVG.to_owned(), "Bỏ định dạng".to_owned()),
-            ClipState::Done => (PLAIN_DONE_SVG.to_owned(), "Đã xong".to_owned()),
-            ClipState::NoText => (PLAIN_OFF_SVG.to_owned(), "Clipboard trống".to_owned()),
+        TEXTFX => match s.clip {
+            ClipState::Ready => (TEXT_SVG.to_owned(), "Clipboard".to_owned()),
+            ClipState::Done => (TEXT_DONE_SVG.to_owned(), "Đã xong".to_owned()),
+            ClipState::NoText => (TEXT_OFF_SVG.to_owned(), "Clipboard trống".to_owned()),
         },
+        SCREENSHOT => (SHOT_SVG.to_owned(), "Chọn vùng".to_owned()),
+        BRIGHTNESS => match s.brightness {
+            Brightness::Pending => (SUN_SVG.to_owned(), PENDING.to_owned()),
+            Brightness::Unsupported => (dim(SUN_SVG), "Không chỉnh được".to_owned()),
+            Brightness::Level(v) => (SUN_SVG.to_owned(), format!("{v}%")),
+        },
+        AUDIO_OUT => device_tile(HEADPHONE_SVG, &s.outputs),
+        AUDIO_IN => device_tile(MIC_SWAP_SVG, &s.inputs),
         _ => return None,
     };
     Some(TileSpec { module: id, icon, title: title(id).to_owned(), subtitle })
@@ -304,7 +407,11 @@ pub fn commands(id: ModuleId, s: &SysSnapshot) -> Vec<CommandSpec> {
     }
     let module_title = title(id);
     let spec = |cmd: Cmd, t: &str| CommandSpec { cmd, title: t.to_owned(), module_title };
-    let mut out = vec![CommandSpec { cmd: Cmd::Open(id), title: format!("Mở {module_title}"), module_title }];
+    let open = match id {
+        SCREENSHOT => module_title.to_owned(),
+        _ => format!("Mở {module_title}"),
+    };
+    let mut out = vec![CommandSpec { cmd: Cmd::Open(id), title: open, module_title }];
     match id {
         WIFI => match s.wifi_radio {
             Some(true) => out.push(spec(Cmd::WifiRadio(false), "Tắt Wi-Fi")),
@@ -353,12 +460,21 @@ pub fn commands(id: ModuleId, s: &SysSnapshot) -> Vec<CommandSpec> {
             None => {}
         },
         AWAKE => out.push(if s.awake { spec(Cmd::Awake(false), "Tắt giữ máy thức") } else { spec(Cmd::Awake(true), "Giữ máy thức") }),
-        PIN => match &s.pin {
-            Some(p) if p.on => out.push(spec(Cmd::Pin(false), "Bỏ ghim cửa sổ")),
-            Some(_) => out.push(spec(Cmd::Pin(true), "Ghim cửa sổ lên trên")),
-            None => {}
-        },
-        PLAIN => out.push(spec(Cmd::PlainText, "Dán chữ thuần")),
+        TEXTFX => {
+            out.push(spec(Cmd::Text(TextCase::Upper), "Viết hoa clipboard (UPPERCASE)"));
+            out.push(spec(Cmd::Text(TextCase::Lower), "Viết thường clipboard (lowercase)"));
+            out.push(spec(Cmd::Text(TextCase::Title), "Viết hoa chữ đầu mỗi từ trong clipboard (Capitalize)"));
+            out.push(spec(Cmd::Text(TextCase::Sentence), "Viết hoa chữ đầu câu trong clipboard"));
+        }
+        AUDIO_OUT | AUDIO_IN => {
+            let (list, what, cmd): (_, _, fn(u8) -> Cmd) =
+                if id == AUDIO_OUT { (&s.outputs, "loa", Cmd::Output) } else { (&s.inputs, "micro", Cmd::Input) };
+            for (i, d) in list.iter().flatten().enumerate().take(usize::from(u8::MAX)) {
+                if !d.is_default {
+                    out.push(spec(cmd(i as u8), &format!("Đổi {what}: {}", d.name)));
+                }
+            }
+        }
         _ => {}
     }
     out

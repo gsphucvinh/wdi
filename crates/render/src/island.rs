@@ -35,7 +35,7 @@ use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, Ope
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
+    GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
     VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -50,7 +50,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windypill_core::appearance::Appearance;
 use windypill_core::auto_hide::{Activity, AutoHide, Cmd, COLLAPSE_MS, REVEAL_MS};
-use windypill_core::geometry::{
+use windypill_core::geometry::{clock_rect_for, 
     app_pitch, app_slot, apps_edge_px, apps_max_scroll, apps_region, clock_wide, expanded_w_dip, set_clock_wide, set_timer_ext_dip, APP_ICON_GAP_DIP,
     badge_ext_for, badge_slot, set_badge_ext_dip, BADGE_GAP_DIP, BADGE_MAX_APPS, dashboard_content_max_px, dip_to_px, hit_test, hit_test_shown, idle_region, lerp_shape, panel_content_rect,
     pill_rect, set_row_height_dip, shape_expanded, shape_for_panel, shape_idle_for, shape_line,
@@ -58,16 +58,17 @@ use windypill_core::geometry::{
 };
 use windypill_core::island_anim::{alphas, wheel_scroll, window_plan, Alphas, LIVE_ALPHA};
 use windypill_core::log;
-use windypill_core::panel::dashboard::{thumb_close_id, thumb_id};
+use windypill_core::panel::dashboard::{cluster_id, thumb_close_id, thumb_id};
 use windypill_core::panel::layout::{
-    layout_dashboard, layout_panel_with, slider_track, DASH_VIEWPORT_DIP, slider_value_at, PanelLayout, PANEL_MAX_DIP,
+    board_motion, cell_by_key, cell_key, zoom_between, DropSpot, Motion, layout_dashboard, layout_panel_with, slider_track, DASH_VIEWPORT_DIP, slider_value_at, PanelLayout, PANEL_MAX_DIP,
 };
-use windypill_core::panel::widgets::Row;
+use windypill_core::panel::widgets::{Row, BOARD_BG};
 use windypill_core::panel::{EditKey, PanelInput, PanelKind, WidgetId};
 use windypill_core::spring::{spring_progress, SpringSpec};
 use windypill_core::tray_proto::MouseButton;
 
 use crate::gfx::{Frame, Gfx, PanelFrame};
+use crate::panel_draw::DragView;
 use crate::panel_draw::dot_slots;
 use crate::thumbs::{strip_frame_px, Strip, StripGeom};
 
@@ -166,10 +167,19 @@ struct PanelData {
     scroll: i32,
 }
 
-/// Lật trang đang chạy: trang cũ (chỉ phần vùng trang được vẽ) trượt đi `-dir`, trang mới trượt vào từ `dir`.
+/// Kiểu chuyển cảnh vùng trang.
+#[derive(Clone, Copy)]
+enum Turn {
+    /// Lật trang: trang cũ trượt đi `-dir`, trang mới trượt vào từ `dir`.
+    Page(i8),
+    /// Mở (`true`) / đóng folder hay màn con của lưới Tiện ích: phóng và hoà quanh tâm (toạ độ khung nhìn).
+    Zoom(bool, (i32, i32)),
+}
+
+/// Chuyển cảnh đang chạy (chỉ phần vùng trang được vẽ chồng hai nội dung).
 struct Flip {
     old: PanelData,
-    dir: i8,
+    turn: Turn,
     start: Instant,
     /// Tiến độ 0..=1 (đã làm mượt) của khung vẽ cuối.
     p: f32,
@@ -193,6 +203,59 @@ enum WinMsg {
     Close,
 }
 
+/// Kéo sang phải tối thiểu bấy nhiêu DIP trên đồng hồ thì tính là vuốt.
+const SWIPE_DIP: f32 = 40.0;
+/// Hiệu ứng vuốt: một lượt quét sáng chạy trọn trong `SWIPE_FX_S` giây khi cú vuốt đủ ngưỡng (không bám theo tay).
+const SWIPE_FX_S: f64 = 0.75;
+/// Ô lưới trượt / nảy sau khi đổi chỗ (giây); mở / đóng folder (giây); bóng kéo "nhấc lên" (giây).
+const GLIDE_S: f64 = 0.24;
+const ZOOM_S: f64 = 0.22;
+const LIFT_S: f64 = 0.12;
+/// Kéo một món trên trang Tiện ích: ngưỡng bắt đầu, nhịp (nhanh lúc đang nhấc, thường lúc tự cuộn), bề cao vùng
+/// mép (DIP), bước cuộn (DIP).
+const DRAG_DIP: f32 = 6.0;
+const DRAG_TIMER: usize = 8;
+const DRAG_TICK_MS: u32 = 30;
+const LIFT_TICK_MS: u32 = 15;
+const DRAG_EDGE_DIP: f32 = 24.0;
+const DRAG_STEP_DIP: f32 = 8.0;
+
+/// Lượt quét sáng đang chạy: bắt đầu lúc nào, thời gian đã chạy 0..=1 của khung vẽ cuối.
+#[derive(Clone, Copy)]
+struct SwipeFx {
+    start: Instant,
+    t: f32,
+}
+
+/// Các ô lưới đang chuyển động sau khi hàng đổi.
+struct Glide {
+    moves: Vec<(WidgetId, Motion)>,
+    start: Instant,
+    /// Tiến độ 0..=1 (đã làm mượt) của khung vẽ cuối.
+    p: f32,
+}
+
+fn ease_out(t: f64) -> f32 {
+    (1.0 - (1.0 - t).powi(3)) as f32
+}
+
+/// Đang giữ chuột trái trên một món kéo được.
+#[derive(Clone, Copy)]
+struct TileDrag {
+    src: WidgetId,
+    from: (i32, i32),
+    at: (i32, i32),
+    active: bool,
+    /// Lúc bắt đầu kéo (bóng phóng dần trong `LIFT_S`).
+    since: Instant,
+}
+
+impl TileDrag {
+    fn lift(&self) -> f32 {
+        ease_out((self.since.elapsed().as_secs_f64() / LIFT_S).min(1.0))
+    }
+}
+
 /// Việc cần báo cho app, gọi sau khi đã nhả trạng thái.
 enum Out {
     Hit(Hit, MouseButton, i16, i16),
@@ -203,6 +266,8 @@ enum Out {
     Focus(bool),
     /// Chuột phải lên thân viên thuốc: toạ độ màn hình.
     ContextMenu(i32, i32),
+    /// Giữ chuột trái trên đồng hồ, kéo sang phải rồi thả.
+    ClockSwipe,
     /// Widget của bảng dưới con trỏ đổi (`None` = không trên widget nào / rời island).
     Hover(Option<WidgetId>),
     /// Island tự bỏ dải thumbnail mà app không yêu cầu (đổi DPI / màn hình, mọi cửa sổ đích đã đóng, đăng ký thất
@@ -220,6 +285,7 @@ struct Callbacks {
     on_wheel: Option<Box<dyn FnMut(Hit, i16)>>,
     on_focus: Option<Box<dyn FnMut(bool)>>,
     on_context_menu: Option<Box<dyn FnMut(i32, i32)>>,
+    on_clock_swipe: Option<Box<dyn FnMut()>>,
     on_hover: Option<Box<dyn FnMut(Option<WidgetId>)>>,
     hook: Option<MessageHook>,
 }
@@ -303,6 +369,15 @@ struct Inner {
     pressed: Option<(MouseButton, Hit)>,
     /// Thanh trượt đang kéo (đã `SetCapture`).
     drag: Option<WidgetId>,
+    /// Đang giữ chuột trái trên đồng hồ (đã capture): toạ độ x lúc nhấn.
+    swipe: Option<i32>,
+    /// Cú vuốt đang giữ đã phát hiệu ứng.
+    swipe_played: bool,
+    swipe_fx: Option<SwipeFx>,
+    tile_drag: Option<TileDrag>,
+    glide: Option<Glide>,
+    /// Món vừa thả (khoá ô, con trỏ lúc thả): hàng mới tới thì nó bay từ con trỏ về chỗ.
+    dropped: Option<(String, (i32, i32))>,
     /// Toạ độ chuột cuối cùng trong cửa sổ (None khi đã rời).
     cursor: Option<(i32, i32)>,
     tracking: bool,
@@ -339,6 +414,11 @@ struct Shared {
 
 pub struct Island {
     shared: Box<Shared>,
+}
+
+/// Esc đang được giữ (island có thể không nhận phím lúc đang kéo).
+fn escape_down() -> bool {
+    unsafe { GetAsyncKeyState(i32::from(VK_ESCAPE.0)) < 0 }
 }
 
 /// Phím sửa của ô nhập / ô tìm. `ctrl`: Ctrl đang giữ (Ctrl+Enter mở thư mục chứa file của dashboard).
@@ -412,7 +492,7 @@ fn spring_for(from: Shape, to: Shape, to_state: PillState) -> SpringSpec {
 
 impl Inner {
     fn animating(&self) -> bool {
-        self.anim.is_some() || self.fade.is_some() || self.flip.is_some()
+        self.anim.is_some() || self.fade.is_some() || self.flip.is_some() || self.glide.is_some() || self.swipe_fx.is_some()
     }
 
     fn alphas(&self) -> Alphas {
@@ -470,7 +550,7 @@ impl Inner {
 
     /// Dải thumbnail chỉ tồn tại khi dashboard đang mở (không vẽ lúc đang mờ vào/ra).
     fn strip_live(&self) -> bool {
-        self.strip.is_some() && self.state == PillState::Panel(PanelKind::Dashboard)
+        self.strip.is_some() && matches!(self.state, PillState::Expanded | PillState::Panel(_))
     }
 
     /// Huỷ dải thumbnail (mọi `DwmUnregisterThumbnail`), thu cửa sổ vẽ về cỡ hình và vẽ lại. Gọi ở mọi đường
@@ -487,7 +567,7 @@ impl Inner {
     fn show_thumbs(&mut self, wids: &[isize]) {
         // Dải cũ (nếu có) huỷ trước khi đăng ký dải mới: không bao giờ có hai bộ.
         let had = self.strip.take().is_some();
-        if self.state != PillState::Panel(PanelKind::Dashboard) || wids.is_empty() {
+        if !matches!(self.state, PillState::Expanded | PillState::Panel(_)) || wids.is_empty() {
             if had {
                 self.sync_windows();
                 self.redraw();
@@ -709,6 +789,10 @@ impl Inner {
             }
             _ => None,
         };
+        let drag_view = self
+            .tile_drag
+            .filter(|d| d.active)
+            .map(|d| DragView { src: d.src, spot: self.drag_spot(&d), at: d.at, lift: d.lift() });
         let Some(gfx) = self.gfx.as_mut() else { return Ok(()) };
         let panel_hover = match self.hover {
             Some(Hit::Panel(id)) => Some(id),
@@ -727,8 +811,10 @@ impl Inner {
             _ => None,
         };
         let page_dots = self.page;
-        // Lật trang: trang mới trượt vào từ `dir`, trang cũ trượt đi ngược lại (chỉ vùng trang; footer đứng yên).
-        let flip = self.flip.as_ref().map(|f| (f, f.p, f.dir));
+        let swipe = self.swipe_fx.map(|f| f.t);
+        // Chuyển cảnh: lật trang (trượt dọc) hoặc mở / đóng folder (phóng); chỉ vùng trang, footer đứng yên.
+        let flip = self.flip.as_ref().map(|f| (f, f.p, f.turn));
+        let glide = self.glide.as_ref();
         let slide = FLIP_SLIDE_DIP * self.scale;
         let tray = &self.tray[..];
         let panel = self.panel.as_ref().map(|p| {
@@ -738,17 +824,35 @@ impl Inner {
             pf.tray_hover = tray_hover;
             pf.dots = page_dots;
             pf.dot_hover = dot_hover;
-            if let Some((_, e, dir)) = flip {
+            pf.drag = drag_view;
+            if let Some(g) = glide {
+                pf.motion = &g.moves;
+                pf.motion_p = g.p;
+            }
+            if let Some((_, e, turn)) = flip {
                 pf.page_alpha = e;
-                pf.page_dy = f32::from(dir) * slide * (1.0 - e);
+                match turn {
+                    Turn::Page(dir) => pf.page_dy = f32::from(dir) * slide * (1.0 - e),
+                    // Mở: màn mới lớn dần từ folder; đóng: lưới thu về từ hơi to.
+                    Turn::Zoom(opening, (x, y)) => {
+                        let s = if opening { 0.86 + 0.14 * e } else { 1.1 - 0.1 * e };
+                        pf.page_zoom = Some((s, x, y));
+                    }
+                }
             }
             pf
         });
-        let flip_old = flip.map(|(f, e, dir)| {
+        let flip_old = flip.map(|(f, e, turn)| {
             let mut pf = panel_frame(&f.old, tray, a.new_panel);
             pf.footer = false;
             pf.page_alpha = 1.0 - e;
-            pf.page_dy = -f32::from(dir) * slide * e;
+            match turn {
+                Turn::Page(dir) => pf.page_dy = -f32::from(dir) * slide * e,
+                Turn::Zoom(opening, (x, y)) => {
+                    let s = if opening { 1.0 + 0.1 * e } else { 1.0 - 0.14 * e };
+                    pf.page_zoom = Some((s, x, y));
+                }
+            }
             pf
         });
         let fading = self.fading.as_ref().filter(|_| a.old_panel > 0.0).map(|p| panel_frame(p, tray, a.old_panel));
@@ -772,6 +876,7 @@ impl Inner {
             apps_scroll: self.apps_scroll,
             apps_hover: self.apps_hover,
             countdown: &self.countdown,
+            swipe,
         };
         gfx.draw(&frame)
     }
@@ -933,6 +1038,7 @@ impl Inner {
         self.hover = None;
         self.pressed = None;
         self.end_drag();
+        self.cancel_tile_drag(true);
         self.disarm_grace();
         self.disarm_leave();
         if matches!(to, PillState::Idle | PillState::Line) {
@@ -954,6 +1060,8 @@ impl Inner {
         self.page = None;
         self.flip_pending = None;
         self.flip = None;
+        self.glide = None;
+        self.dropped = None;
         self.wheel_acc = 0;
         self.hover_sent = None;
     }
@@ -1007,22 +1115,50 @@ impl Inner {
         let layout = self.layout_rows(kind, &rows);
         let scale = self.scale;
         // Đổi trang (`set_page` đã báo hướng): giữ ảnh chụp bảng cũ để trượt đi; khung nhìn cũ vẫn dùng bố cục cũ.
-        let flip_old = self.flip_pending.take().and_then(|dir| self.panel.clone().map(|old| (old, dir)));
+        let page_turn = self.flip_pending.take().and_then(|dir| self.panel.clone().map(|old| (old, Turn::Page(dir))));
+        // Dashboard, không lật trang: mở / đóng folder thì phóng; lưới đổi chỗ thì các ô trượt.
+        let dash = kind == PanelKind::Dashboard && matches!(self.state, PillState::Panel(_));
+        let (mut zoom, mut moves) = (None, Vec::new());
+        if let Some(old) = self.panel.as_ref().filter(|_| dash && page_turn.is_none()) {
+            let scroll = layout.clamp_scroll(old.scroll);
+            zoom = zoom_between((&old.rows, &old.layout, old.scroll), (&rows, &layout, scroll))
+                .map(|(opening, at)| (old.clone(), Turn::Zoom(opening, at)));
+            moves = board_motion((&old.rows, &old.layout), (&rows, &layout));
+        }
+        if let Some((key, at)) = self.dropped.take() {
+            let scroll = self.panel.as_ref().map_or(0, |p| layout.clamp_scroll(p.scroll));
+            if let Some((id, r)) = cell_by_key(&rows, &layout, &key) {
+                moves.retain(|m| m.0 != id);
+                moves.push((id, self.fly_from(at, r, scroll)));
+            }
+        }
+        let flip_old = page_turn.or(zoom);
         let Some(p) = self.panel.as_mut() else { return };
         let old_h = p.layout.viewport_height;
-        p.scroll = if flip_old.is_some() { 0 } else { layout.clamp_scroll(p.scroll) };
+        let old_drag = self.tile_drag.and_then(|d| p.layout.drag_of(d.src)).map(|h| h.rect);
+        p.scroll = if matches!(flip_old, Some((_, Turn::Page(_)))) { 0 } else { layout.clamp_scroll(p.scroll) };
         p.layout = layout;
         p.rows = rows;
         let new_h = p.layout.viewport_height;
+        // Món đang kéo đổi chỗ (hàng mới): huỷ, id có thể đã chỉ sang món khác.
+        let moved = self.tile_drag.is_some_and(|d| p.layout.drag_of(d.src).map(|h| h.rect) != old_drag);
         if let Some(id) = self.drag {
             if p.layout.rect_of(id).is_none() {
                 self.end_drag();
                 self.pressed = None;
             }
         }
-        if let Some((old, dir)) = flip_old {
-            self.flip = Some(Flip { old, dir, start: Instant::now(), p: 0.0 });
+        if moved {
+            self.cancel_tile_drag(true);
+        }
+        if let Some((old, turn)) = flip_old {
+            self.flip = Some(Flip { old, turn, start: Instant::now(), p: 0.0 });
+            // Id của ô theo hàng cũ: chuyển động dở không còn đúng.
+            self.glide = None;
             self.wheel_acc = 0;
+        }
+        if !moves.is_empty() {
+            self.glide = Some(Glide { moves, start: Instant::now(), p: 0.0 });
         }
         if new_h != old_h && matches!(self.state, PillState::Panel(_)) {
             // Chỉ đổi chiều cao: hình chạy tiếp từ chỗ đang vẽ, độ đậm (nếu đang mở dở) giữ nhịp cũ.
@@ -1229,11 +1365,32 @@ impl Inner {
             }
         }
         if let Some(f) = &mut self.flip {
-            // Lật trang: ease-out (1 − (1 − t)³) trong `FLIP_S`; hết giờ thì bỏ trang cũ.
-            let t = (f.start.elapsed().as_secs_f64() / FLIP_S).min(1.0);
-            f.p = (1.0 - (1.0 - t).powi(3)) as f32;
+            // Lật trang / phóng folder: ease-out (1 − (1 − t)³); hết giờ thì bỏ nội dung cũ.
+            let length = match f.turn {
+                Turn::Page(_) => FLIP_S,
+                Turn::Zoom(..) => ZOOM_S,
+            };
+            let t = (f.start.elapsed().as_secs_f64() / length).min(1.0);
+            f.p = ease_out(t);
             if t >= 1.0 {
                 self.flip = None;
+            } else {
+                running = true;
+            }
+        }
+        if let Some(g) = &mut self.glide {
+            let t = (g.start.elapsed().as_secs_f64() / GLIDE_S).min(1.0);
+            g.p = ease_out(t);
+            if t >= 1.0 {
+                self.glide = None;
+            } else {
+                running = true;
+            }
+        }
+        if let Some(s) = &mut self.swipe_fx {
+            s.t = (s.start.elapsed().as_secs_f64() / SWIPE_FX_S).min(1.0) as f32;
+            if s.t >= 1.0 {
+                self.swipe_fx = None;
             } else {
                 running = true;
             }
@@ -1261,6 +1418,7 @@ impl Inner {
         }
         self.flip = None;
         self.flip_pending = None;
+        self.glide = None;
         self.scale = scale;
         // Dashboard cao tối đa 60% vùng làm việc của màn hình chứa island; cửa sổ chừa thêm chỗ cho dải thumbnail.
         self.dash_max_px = dashboard_content_max_px(work_area_height(monitor), scale);
@@ -1463,10 +1621,14 @@ impl Inner {
         }
         // App đặt timer 400 ms (rê icon app → dải thumbnail) theo widget dưới con trỏ: báo mỗi lần đổi.
         // Chấm trang là id giả của island, không báo.
+        // Icon app ở cụm trái hàng 1 (pill giãn / mọi bảng) cũng báo như một widget: `cluster_id`. Dải thumbnail
+        // báo ở cả viên thuốc mở rộng để chuột đi từ icon xuống dải không làm dải biến mất.
         let widget = match hover {
-            Some(Hit::Panel(id)) if !is_dot(id) && matches!(self.state, PillState::Panel(_)) => Some(id),
+            Some(Hit::Panel(id)) if !is_dot(id) && (matches!(self.state, PillState::Panel(_)) || strip_cell_of(id).is_some()) => Some(id),
             _ => None,
         };
+        let cluster = ah.filter(|_| matches!(self.state, PillState::Expanded | PillState::Panel(_))).map(cluster_id);
+        let widget = widget.or(cluster);
         if widget != self.hover_sent {
             self.hover_sent = widget;
             self.outbox.push_back(Out::Hover(widget));
@@ -1476,7 +1638,7 @@ impl Inner {
     /// Hover theo vị trí chuột cuối (sau khi cuộn, đổi hàng, hết hiệu ứng).
     fn refresh_hover(&mut self) {
         if let Some((x, y)) = self.cursor {
-            if self.drag.is_none() {
+            if self.drag.is_none() && !self.tile_drag.is_some_and(|d| d.active) {
                 let hit = self.hit(x, y);
                 self.set_hover(hit);
             }
@@ -1499,6 +1661,34 @@ impl Inner {
                 self.outbox.push_back(Out::Input(PanelInput::Slide(id, v)));
             }
             return;
+        }
+        if let Some(from) = self.swipe {
+            // Đang vuốt trên đồng hồ: không đổi hover, không đếm giờ thu; đủ ngưỡng thì phát hiệu ứng.
+            if (x - from) as f32 >= SWIPE_DIP * self.scale {
+                self.swipe_play();
+            }
+            return;
+        }
+        if let Some(mut d) = self.tile_drag {
+            d.at = (x, y);
+            let (dx, dy) = ((x - d.from.0) as f32, (y - d.from.1) as f32);
+            if !d.active && dx.hypot(dy) > DRAG_DIP * self.scale {
+                d.active = true;
+                d.since = Instant::now();
+                self.pressed = None;
+                self.set_hover(Hit::Transparent);
+                self.disarm_leave();
+                self.set_timer(DRAG_TIMER, LIFT_TICK_MS);
+            }
+            self.tile_drag = Some(d);
+            if d.active {
+                if escape_down() {
+                    self.fly_back();
+                } else {
+                    self.redraw();
+                }
+                return;
+            }
         }
         let hit = self.hit(x, y);
         match self.state {
@@ -1552,7 +1742,7 @@ impl Inner {
 
     fn on_leave(&mut self) {
         self.tracking = false;
-        if self.drag.is_some() {
+        if self.drag.is_some() || self.swipe.is_some() || self.tile_drag.is_some() {
             // Đang kéo (đã capture): chuột vẫn thuộc island tới khi thả.
             return;
         }
@@ -1608,6 +1798,7 @@ impl Inner {
                 self.apply(cmds);
             }
             EDGE_TIMER => self.edge_tick(),
+            DRAG_TIMER => self.drag_tick(),
             _ => {}
         }
     }
@@ -1634,9 +1825,180 @@ impl Inner {
         if matches!(hit, Hit::Panel(_)) {
             self.redraw();
         }
+        if let Hit::Panel(id) = hit {
+            let draggable = button == MouseButton::Left
+                && matches!(self.state, PillState::Panel(_))
+                && self.panel.as_ref().is_some_and(|p| p.layout.drag_of(id).is_some());
+            if draggable {
+                unsafe {
+                    SetCapture(self.hwnd);
+                }
+                self.dropped = None;
+                self.tile_drag = Some(TileDrag { src: id, from: (x, y), at: (x, y), active: false, since: Instant::now() });
+            }
+        }
+        if button == MouseButton::Left && matches!(hit, Hit::Pill | Hit::PanelHead) && self.on_clock(x, y) {
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+            self.swipe = Some(x);
+            self.swipe_played = false;
+        }
+    }
+
+    /// Phát một lượt quét sáng cho cú vuốt đang giữ (mỗi cú một lần); vòng hiệu ứng tự chạy và tự tắt.
+    fn swipe_play(&mut self) {
+        if !std::mem::replace(&mut self.swipe_played, true) {
+            self.swipe_fx = Some(SwipeFx { start: Instant::now(), t: 0.0 });
+        }
+    }
+
+    /// Chuyển động bay từ con trỏ `at` (toạ độ khung) về ô `r` (toạ độ nội dung, đang cuộn `scroll`).
+    fn fly_from(&self, at: (i32, i32), r: Rect, scroll: i32) -> Motion {
+        let content = panel_content_rect(self.shape, self.scale);
+        let (x, y) = (at.0 - content.left, at.1 - content.top + scroll);
+        Motion::Slide(x - (r.left + r.right) / 2, y - (r.top + r.bottom) / 2)
+    }
+
+    /// Bỏ lượt kéo mà không thả vào đâu: món bay từ con trỏ về chỗ cũ.
+    fn fly_back(&mut self) {
+        let Some(d) = self.tile_drag.filter(|d| d.active) else {
+            self.cancel_tile_drag(true);
+            return;
+        };
+        let back = self.panel.as_ref().and_then(|p| p.layout.drag_of(d.src).map(|h| (h.rect, p.scroll)));
+        self.cancel_tile_drag(true);
+        if let Some((r, scroll)) = back {
+            let m = self.fly_from(d.at, r, scroll);
+            self.glide = Some(Glide { moves: vec![(d.src, m)], start: Instant::now(), p: 0.0 });
+        }
+    }
+
+    fn drag_spot(&self, d: &TileDrag) -> Option<DropSpot> {
+        let p = self.panel.as_ref()?;
+        let content = panel_content_rect(self.shape, self.scale);
+        p.layout.drop_at(d.at.0 - content.left, d.at.1 - content.top, p.scroll, d.src, self.scale)
+    }
+
+    /// Bỏ lượt kéo món (Esc, mất capture, hàng đổi, đổi trạng thái); `release`: còn đang giữ capture.
+    fn cancel_tile_drag(&mut self, release: bool) {
+        let Some(d) = self.tile_drag.take() else { return };
+        self.kill_timer(DRAG_TIMER);
+        if release {
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
+        if d.active {
+            self.pressed = None;
+            self.redraw();
+        }
+    }
+
+    /// Nhịp trong lúc kéo: Esc huỷ; con trỏ sát mép trên / dưới vùng trang thì cuộn.
+    fn drag_tick(&mut self) {
+        let Some(d) = self.tile_drag.filter(|d| d.active) else { return };
+        if escape_down() {
+            self.fly_back();
+            return;
+        }
+        let lifting = d.since.elapsed().as_secs_f64() < LIFT_S + 0.03;
+        if lifting {
+            self.redraw();
+        }
+        let content = panel_content_rect(self.shape, self.scale);
+        let scale = self.scale;
+        if let Some(p) = self.panel.as_mut() {
+            let y = (d.at.1 - content.top) as f32;
+            let top = p.layout.header_bottom().unwrap_or(0) as f32;
+            let bottom = p.layout.page_viewport_height() as f32;
+            let step = dip_to_px(DRAG_STEP_DIP, scale);
+            let dir = if y < top + DRAG_EDGE_DIP * scale {
+                -step
+            } else if y > bottom - DRAG_EDGE_DIP * scale {
+                step
+            } else {
+                0
+            };
+            let s = p.layout.clamp_scroll(p.scroll + dir);
+            if s != p.scroll {
+                p.scroll = s;
+                self.redraw();
+            }
+        }
+        self.set_timer(DRAG_TIMER, if lifting { LIFT_TICK_MS } else { DRAG_TICK_MS });
+    }
+
+    /// `x, y` (toạ độ khung) nằm trong vùng trang của lưới Tiện ích.
+    fn over_board(&self, x: i32, y: i32) -> bool {
+        let content = panel_content_rect(self.shape, self.scale);
+        self.panel.as_ref().is_some_and(|p| {
+            p.layout.has_board()
+                && content.contains(x, y)
+                && y - content.top >= p.layout.header_bottom().unwrap_or(0)
+                && y - content.top < p.layout.page_viewport_height()
+        })
+    }
+
+    /// `x, y` (toạ độ khung) nằm trên đồng hồ (nới thêm vài DIP, cao hết ô).
+    fn on_clock(&self, x: i32, y: i32) -> bool {
+        if self.state == PillState::Line {
+            return false;
+        }
+        let r = clock_rect_for(self.idle_shape(), self.shape, self.scale);
+        let (x, y, pad) = (x as f32, y as f32, 6.0 * self.scale);
+        x >= r.left - pad && x < r.right + pad && y >= r.top - pad && y < r.bottom + pad
     }
 
     fn on_up(&mut self, button: MouseButton, x: i32, y: i32) {
+        if button == MouseButton::Left {
+            if let Some(from) = self.swipe.take() {
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                let swiped = (x - from) as f32 >= SWIPE_DIP * self.scale;
+                if swiped {
+                    self.swipe_play();
+                }
+                if swiped || self.hit(x, y) == Hit::Transparent {
+                    self.pressed = None;
+                    if swiped {
+                        self.outbox.push_back(Out::ClockSwipe);
+                    }
+                    self.after_drag(x, y);
+                    return;
+                }
+            }
+        }
+        if button == MouseButton::Left {
+            if let Some(mut d) = self.tile_drag.take() {
+                self.kill_timer(DRAG_TIMER);
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                if d.active {
+                    d.at = (x, y);
+                    self.pressed = None;
+                    match self.drag_spot(&d) {
+                        Some(to) => {
+                            let key = self.panel.as_ref().and_then(|p| cell_key(&p.rows, &p.layout, d.src));
+                            self.dropped = key.map(|k| (k, d.at));
+                            self.outbox.push_back(Out::Input(PanelInput::Drop { src: d.src, to }));
+                        }
+                        // Thả ra ngoài: món bay về chỗ cũ.
+                        None => {
+                            self.tile_drag = Some(d);
+                            self.fly_back();
+                        }
+                    }
+                    self.redraw();
+                    self.after_drag(x, y);
+                    return;
+                }
+            }
+        } else if self.tile_drag.is_some_and(|d| d.active) {
+            return;
+        }
         if button == MouseButton::Left && self.drag.is_some() {
             self.end_drag();
             self.pressed = None;
@@ -1674,6 +2036,10 @@ impl Inner {
                 self.outbox.push_back(Out::Input(PanelInput::Secondary(id)));
             }
             Hit::Panel(_) => {}
+            // Vùng trống của lưới Tiện ích: menu "Nhóm mới".
+            Hit::PanelBody if button == MouseButton::Right && self.over_board(x, y) => {
+                self.outbox.push_back(Out::Input(PanelInput::Secondary(BOARD_BG)));
+            }
             // Thân viên thuốc (không phải icon hay widget): menu của island.
             Hit::Pill | Hit::PanelHead | Hit::PanelBody if button == MouseButton::Right => {
                 self.outbox.push_back(Out::ContextMenu(self.window.left + x, self.window.top + y));
@@ -1687,7 +2053,7 @@ impl Inner {
 
     /// `sx, sy`: toạ độ màn hình của `WM_MOUSEWHEEL`.
     fn on_wheel(&mut self, sx: i32, sy: i32, delta: i16) {
-        if self.state == PillState::Line {
+        if self.state == PillState::Line || self.tile_drag.is_some_and(|d| d.active) {
             return;
         }
         let (x, y) = self.to_frame(sx, sy);
@@ -1778,6 +2144,10 @@ impl Inner {
     }
 
     fn on_key(&mut self, vk: u16) {
+        if vk == VK_ESCAPE.0 && self.tile_drag.is_some_and(|d| d.active) {
+            self.cancel_tile_drag(true);
+            return;
+        }
         if !self.focus {
             return;
         }
@@ -1837,6 +2207,8 @@ impl Inner {
                 }
             }
             WinMsg::CaptureLost => {
+                self.swipe = None;
+                self.cancel_tile_drag(false);
                 if let Some(id) = self.drag.take() {
                     // Mất capture giữa chừng (Alt+Tab, hộp thoại…): kết thúc kéo.
                     self.outbox.push_back(Out::Input(PanelInput::SlideEnd(id)));
@@ -1868,6 +2240,10 @@ impl Inner {
             self.outbox.push_back(Out::Closed);
         }
         self.end_drag();
+        self.cancel_tile_drag(true);
+        self.swipe_fx = None;
+        self.glide = None;
+        self.dropped = None;
         self.disarm_hover();
         self.disarm_grace();
         self.disarm_leave();
@@ -1990,6 +2366,7 @@ impl Shared {
             Out::Wheel(hit, d) => invoke!(on_wheel, |f| f(hit, d)),
             Out::Focus(on) => invoke!(on_focus, |f| f(on)),
             Out::ContextMenu(x, y) => invoke!(on_context_menu, |f| f(x, y)),
+            Out::ClockSwipe => invoke!(on_clock_swipe, |f| f()),
             Out::Hover(id) => invoke!(on_hover, |f| f(id)),
             Out::ThumbsGone => invoke!(on_thumbs_gone, |f| f()),
         }
@@ -2134,6 +2511,12 @@ impl Island {
                     hover: None,
                     pressed: None,
                     drag: None,
+                    swipe: None,
+                    swipe_played: false,
+                    swipe_fx: None,
+                    tile_drag: None,
+                    glide: None,
+                    dropped: None,
                     cursor: None,
                     tracking: false,
                     hover_pending: false,
@@ -2575,6 +2958,11 @@ impl Island {
         self.shared.cbs.borrow_mut().on_context_menu = Some(f);
     }
 
+    /// Vuốt sang phải (từ 40 DIP) bắt đầu trên đồng hồ.
+    pub fn on_clock_swipe(&mut self, f: Box<dyn FnMut()>) {
+        self.shared.cbs.borrow_mut().on_clock_swipe = Some(f);
+    }
+
     pub fn relayout(&mut self, monitor: Rect, scale: f32) {
         if let Err(e) = self.run(|st| st.layout(monitor, scale)) {
             log::line(&format!("relayout_failed {e}"));
@@ -2811,7 +3199,7 @@ mod tests {
     #[test]
     fn strip_ids_map_to_cells() {
         use super::{is_dot, strip_cell_of, DOT_BASE};
-        use windypill_core::panel::dashboard::{thumb_close_id, thumb_id};
+        use windypill_core::panel::dashboard::{cluster_id, thumb_close_id, thumb_id};
         use windypill_core::panel::WidgetId;
         assert_eq!(strip_cell_of(thumb_id(4)), Some((4, false)));
         assert_eq!(strip_cell_of(thumb_close_id(2)), Some((2, true)));

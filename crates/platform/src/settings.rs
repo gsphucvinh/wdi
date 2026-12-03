@@ -3,6 +3,7 @@
 //! Module dashboard ở `HKCU\Software\WindyPill\Modules` (DWORD mỗi module, `Order` REG_SZ) và footer ở
 //! `HKCU\Software\WindyPill` (DWORD `Footer`, mặc định 1). Bản `_from` / `_to` nhận khoá con dưới HKCU (cho test).
 
+use windypill_core::module::ToolBoard;
 use windows::core::{w, HSTRING, PCWSTR};
 use windows::Win32::Foundation::ERROR_SUCCESS;
 use windows::Win32::System::Registry::{
@@ -203,6 +204,27 @@ pub fn save_footer_to(subkey: &str, on: bool) -> Result<(), String> {
     let result = write_values_at(subkey, &[(FOOTER, RegValue::Dword(on as u32))]);
     if let Err(e) = &result {
         log::line(&format!("save_footer_failed {e}"));
+    }
+    result
+}
+
+const TOOL_BOARD: &str = "ToolBoard";
+/// Chuỗi cụm của bản trước, chỉ đọc khi chưa có `ToolBoard`.
+const TOOL_GROUPS: &str = "ToolGroups";
+
+/// Lưới Tiện ích đã lưu (thiếu → rỗng, model tự xếp theo danh sách ô ghim).
+pub fn load_board() -> ToolBoard {
+    if let Some(s) = read_string_at(ROOT_KEY, TOOL_BOARD) {
+        return ToolBoard::parse(&s);
+    }
+    read_string_at(ROOT_KEY, TOOL_GROUPS).map(|s| ToolBoard::parse_legacy(&s)).unwrap_or_default()
+}
+
+/// Ghi lưới Tiện ích rồi flush. Lỗi được log và trả về.
+pub fn save_board(b: &ToolBoard) -> Result<(), String> {
+    let result = write_values_at(ROOT_KEY, &[(TOOL_BOARD, RegValue::Str(b.serialize()))]);
+    if let Err(e) = &result {
+        log::line(&format!("save_board_failed {e}"));
     }
     result
 }

@@ -25,7 +25,7 @@ fn tray_item_only_when_footer_off() {
     let off = items(MenuState { auto_hide: false, quick_customize: true, footer: false });
     let tray = off.iter().find(|i| i.0 == MenuCmd::Tray).expect("footer off: tray item present");
     assert!(tray.1 && !tray.2, "enabled, no tick");
-    // Đứng ngay sau Tuỳ chỉnh nhanh (nhóm thiết lập), trước Tự ẩn.
+    // Đứng ngay sau Tuỳ chỉnh nhanh (nhóm thiết lập), trước Cài đặt.
     let pos = |c: MenuCmd| off.iter().position(|i| i.0 == c).unwrap();
     assert_eq!(pos(MenuCmd::Tray), pos(MenuCmd::QuickCustomize) + 1);
     assert_eq!(MenuCmd::Tray.label(), "App chạy nền");
@@ -35,9 +35,9 @@ fn tray_item_only_when_footer_off() {
 fn labels_match_spec() {
     assert_eq!(MenuCmd::TaskManager.label(), "Mở Task Manager");
     assert_eq!(MenuCmd::QuickCustomize.label(), "Tuỳ chỉnh nhanh…");
-    assert_eq!(MenuCmd::AutoHide.label(), "Tự ẩn");
+    assert_eq!(MenuCmd::AutoHide.label(), "Tự động ẩn\tWin + `");
     assert_eq!(MenuCmd::Settings.label(), "Cài đặt WindyPill (sắp có)");
-    assert_eq!(MenuCmd::HideIsland.label(), "Ẩn island\t` + Space");
+    assert_eq!(MenuCmd::HideIsland.label(), "Ẩn\tAlt + `");
     assert_eq!(MenuCmd::Quit.label(), "Thoát và trả taskbar");
 }
 
@@ -47,7 +47,7 @@ fn auto_hide_tick_follows_state() {
         let it = items(MenuState { auto_hide: on, quick_customize: false, footer: true });
         let auto = it.iter().find(|i| i.0 == MenuCmd::AutoHide).unwrap();
         assert!(auto.1 && auto.2 == on);
-        assert!(it.iter().filter(|i| i.0 != MenuCmd::AutoHide).all(|i| !i.2), "only Tự ẩn has a tick");
+        assert!(it.iter().filter(|i| i.0 != MenuCmd::AutoHide).all(|i| !i.2), "only Tự động ẩn has a tick");
     }
 }
 

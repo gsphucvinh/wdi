@@ -2,7 +2,7 @@
 //! Hàng chiếm trọn bề ngang vùng nội dung (lề hai bên đã trừ ở `geometry::panel_content_rect`);
 //! vùng nhận chuột (`Hot`) nằm trong hàng.
 
-use super::widgets::{Button, Row};
+use super::widgets::{BoardCell, Button, Row};
 use super::WidgetId;
 use crate::geometry::{dip_to_px, Rect};
 
@@ -90,6 +90,11 @@ pub struct PanelLayout {
     tray: Option<Rect>,
     /// Đỉnh (toạ độ nội dung) và tổng cao của các hàng `Footer`: footer ghim ở đáy khung nhìn, không cuộn.
     footer: Option<(i32, i32)>,
+    /// Món kéo được (lưới Tiện ích, nhóm đang mở); món đứng trước thắng khi chồng nhau.
+    drags: Vec<DragHot>,
+    /// Hàng lưới kéo-thả (`Board`) và hot quay lại (nhóm đang mở).
+    board: Option<Rect>,
+    back: Option<Rect>,
     /// Đáy (toạ độ nội dung) của hàng `Search` đầu tiên: ghim ở đỉnh khung nhìn, không cuộn; hàng khác cuộn bên dưới.
     header: Option<i32>,
 }
@@ -139,6 +144,155 @@ fn app_cell_rect(r: Rect, index: usize, cols: usize, scale: f32) -> Rect {
     Rect { left, top, right: left + w, bottom: top + h }
 }
 
+/// Món chuyển động khi lưới đổi.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Motion {
+    /// Trượt từ chỗ cũ: độ lệch (px) so với chỗ mới.
+    Slide(i32, i32),
+    /// Món mới hiện ra (phóng to dần).
+    Pop,
+    /// Folder vừa nhận / bớt tiện ích: nảy nhẹ.
+    Pulse,
+}
+
+/// Ô của lưới kèm khoá ổn định qua lần đổi hàng (tên), và icon bên trong nếu là folder.
+fn keyed_cells<'a>(rows: &'a [Row], layout: &PanelLayout) -> Vec<(String, WidgetId, Rect, Option<&'a [String]>)> {
+    let mut out = Vec::new();
+    for row in rows {
+        let cells: Vec<(String, WidgetId, Option<&[String]>)> = match row {
+            Row::Board { cells, .. } => cells
+                .iter()
+                .map(|c| match c {
+                    BoardCell::Tool(t) => (t.title.clone(), t.id, None),
+                    BoardCell::Group(g) => (format!("\u{1}{}", g.name), g.id, Some(g.icons.as_slice())),
+                })
+                .collect(),
+            Row::TileGrid { tiles, .. } => tiles.iter().map(|t| (t.title.clone(), t.id, None)).collect(),
+            _ => continue,
+        };
+        out.extend(cells.into_iter().filter_map(|(k, id, icons)| layout.rect_of(id).map(|r| (k, id, r, icons))));
+    }
+    out
+}
+
+/// Khoá ổn định (tên) của ô lưới `id`, để tìm lại nó sau khi hàng đổi.
+pub fn cell_key(rows: &[Row], layout: &PanelLayout, id: WidgetId) -> Option<String> {
+    keyed_cells(rows, layout).into_iter().find(|c| c.1 == id).map(|c| c.0)
+}
+
+/// Ô lưới mang khoá `key` (xem `cell_key`) và hình của nó.
+pub fn cell_by_key(rows: &[Row], layout: &PanelLayout, key: &str) -> Option<(WidgetId, Rect)> {
+    keyed_cells(rows, layout).into_iter().find(|c| c.0 == key).map(|c| (c.1, c.2))
+}
+
+/// Tên folder đang mở (hàng tiêu đề của màn folder) — chỉ khi màn đó có hàng quay lại.
+fn sub_title(rows: &[Row]) -> Option<&str> {
+    if !rows.iter().any(|r| matches!(r, Row::Link { .. })) {
+        return None;
+    }
+    rows.iter().find_map(|r| match r {
+        Row::Header { title, .. } => Some(title.as_str()),
+        _ => None,
+    })
+}
+
+fn is_board(rows: &[Row]) -> bool {
+    rows.iter().any(|r| matches!(r, Row::Board { .. }))
+}
+
+/// Đổi giữa lưới Tiện ích và màn con của nó (folder, ô gõ tên…): (mở vào hay đóng ra, tâm phóng theo toạ độ khung
+/// nhìn). Tâm là folder cùng tên với màn con, không có thì giữa vùng trang. `None` = không phải kiểu đổi này.
+pub fn zoom_between(old: (&[Row], &PanelLayout, i32), new: (&[Row], &PanelLayout, i32)) -> Option<(bool, (i32, i32))> {
+    let opening = if is_board(old.0) && !is_board(new.0) && new.0.iter().any(|r| matches!(r, Row::Link { .. })) {
+        true
+    } else if is_board(new.0) && !is_board(old.0) && old.0.iter().any(|r| matches!(r, Row::Link { .. })) {
+        false
+    } else {
+        return None;
+    };
+    let ((rows, layout, scroll), sub) = if opening { (old, new.0) } else { (new, old.0) };
+    let name = sub_title(sub).map(|n| format!("\u{1}{n}"));
+    let folder = keyed_cells(rows, layout).into_iter().find(|c| Some(&c.0) == name.as_ref()).map(|c| c.2);
+    let (r, scroll) = match folder {
+        Some(r) => (r, scroll),
+        None => (layout.page_area(), 0),
+    };
+    let cy = if folder.is_some() { (r.top + r.bottom) / 2 - scroll } else { layout.page_viewport_height() / 2 };
+    Some((opening, ((r.left + r.right) / 2, cy)))
+}
+
+/// Chuyển động của các món khi lưới (hoặc folder đang mở) đổi hàng. Rỗng khi không có gì đổi chỗ hoặc đổi sang màn
+/// khác loại.
+pub fn board_motion(old: (&[Row], &PanelLayout), new: (&[Row], &PanelLayout)) -> Vec<(WidgetId, Motion)> {
+    if is_board(old.0) != is_board(new.0) || sub_title(old.0) != sub_title(new.0) {
+        return Vec::new();
+    }
+    let before = keyed_cells(old.0, old.1);
+    if before.is_empty() {
+        return Vec::new();
+    }
+    keyed_cells(new.0, new.1)
+        .into_iter()
+        .filter_map(|(key, id, r, icons)| match before.iter().find(|b| b.0 == key) {
+            None => Some((id, Motion::Pop)),
+            Some(b) if b.2.left != r.left || b.2.top != r.top => Some((id, Motion::Slide(b.2.left - r.left, b.2.top - r.top))),
+            Some(b) if b.3 != icons => Some((id, Motion::Pulse)),
+            Some(_) => None,
+        })
+        .collect()
+}
+
+/// Chỗ sẽ thả khi kéo một món, theo id widget.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropSpot {
+    Onto(WidgetId),
+    Before(WidgetId),
+    After(WidgetId),
+    /// Vùng trống của lưới.
+    End,
+    /// Nút quay lại của nhóm đang mở: đưa ra khỏi nhóm.
+    Out,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragKind {
+    /// Ô lẻ trên lưới.
+    Tool,
+    /// Ô trong folder đang mở.
+    Slot,
+    /// Folder.
+    Group,
+}
+
+/// Một món kéo được.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DragHot {
+    pub id: WidgetId,
+    pub rect: Rect,
+    pub kind: DragKind,
+}
+
+fn row_drags(row: &Row, r: Rect, scale: f32, out: &mut Vec<DragHot>) {
+    match row {
+        Row::Board { cells, plus } => {
+            let _ = plus;
+            for (i, cell) in cells.iter().enumerate() {
+                let (id, kind) = match cell {
+                    BoardCell::Tool(t) => (t.id, DragKind::Tool),
+                    BoardCell::Group(g) => (g.id, DragKind::Group),
+                };
+                out.push(DragHot { id, rect: tile_rect(r, i, scale), kind });
+            }
+        }
+        Row::TileGrid { tiles, .. } => {
+            for (i, t) in tiles.iter().enumerate() {
+                out.push(DragHot { id: t.id, rect: tile_rect(r, i, scale), kind: DragKind::Slot });
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Ô thứ `index` của lưới ô điều khiển nhanh trong hàng `r`: 5 cột rộng bằng nhau trong vùng trang.
 fn tile_rect(r: Rect, index: usize, scale: f32) -> Rect {
     let (h, gap) = (dip_to_px(TILE_DIP, scale), dip_to_px(TILE_GAP_DIP, scale));
@@ -172,6 +326,10 @@ fn row_px(row: &Row, width_px: i32, scale: f32, tray_count: usize) -> i32 {
             let cols = app_cols(page_width(width_px, scale) as f32 / scale);
             let lines = grid_lines(apps.len() + usize::from(more.is_some()), cols).min(APP_ROWS as i32);
             return lines * px(APP_CELL_DIP.1) + (lines - 1) * px(APP_GAP_DIP);
+        }
+        Row::Board { cells, plus } => {
+            let lines = grid_lines(cells.len() + usize::from(plus.is_some()), TILE_COLS);
+            return lines * px(TILE_DIP) + (lines - 1) * px(TILE_GAP_DIP);
         }
         Row::TileGrid { tiles, plus } => {
             let lines = grid_lines(tiles.len() + usize::from(plus.is_some()), TILE_COLS);
@@ -267,6 +425,15 @@ fn row_hots(row: &Row, r: Rect, scale: f32, hots: &mut Vec<Hot>) {
                 hots.push(Hot { id, rect: app_cell_rect(r, i, cols, scale) });
             }
         }
+        Row::Board { cells, plus } => {
+            let ids = cells.iter().map(|c| match c {
+                BoardCell::Tool(t) => t.id,
+                BoardCell::Group(g) => g.id,
+            });
+            for (i, id) in ids.chain(*plus).enumerate() {
+                hots.push(Hot { id, rect: tile_rect(r, i, scale) });
+            }
+        }
         Row::TileGrid { tiles, plus } => {
             for (i, id) in tiles.iter().map(|t| t.id).chain(*plus).enumerate() {
                 hots.push(Hot { id, rect: tile_rect(r, i, scale) });
@@ -325,6 +492,9 @@ fn layout_inner(
     let mut hots = Vec::new();
     let mut wheel = Vec::new();
     let mut tray = None;
+    let mut drags = Vec::new();
+    let mut board = None;
+    let mut back = None;
     let mut page: Option<Rect> = None;
     let mut footer: Option<(i32, i32)> = None;
     let mut top = 0;
@@ -333,6 +503,13 @@ fn layout_inner(
         let r = Rect { left: 0, top, right, bottom: top + row_px(row, width_px, scale, tray_count) };
         row_hots(row, r, scale, &mut hots);
         row_wheel(row, &mut wheel);
+        row_drags(row, r, scale, &mut drags);
+        if matches!(row, Row::Board { .. }) {
+            board = Some(r);
+        }
+        if matches!(row, Row::Link { .. }) {
+            back = Some(r);
+        }
         if matches!(row, Row::TrayGrid) && tray.is_none() {
             tray = Some(r);
         }
@@ -364,6 +541,9 @@ fn layout_inner(
         tray,
         footer,
         header,
+        drags,
+        board,
+        back,
     }
 }
 
@@ -452,6 +632,48 @@ impl PanelLayout {
     /// Thanh trượt nhận con lăn khi chuột trúng hot `id` (rãnh/núm hoặc icon bên trái); `None` = cuộn bảng.
     pub fn wheel_target(&self, id: WidgetId) -> Option<WidgetId> {
         self.wheel.iter().find(|(hot, _)| *hot == id).map(|&(_, slider)| slider)
+    }
+
+    /// Món kéo được ứng với `id`.
+    pub fn drag_of(&self, id: WidgetId) -> Option<DragHot> {
+        self.drags.iter().copied().find(|d| d.id == id)
+    }
+
+    /// Có lưới Tiện ích (chuột phải vùng trống mở menu "Nhóm mới").
+    #[must_use]
+    pub fn has_board(&self) -> bool {
+        self.board.is_some()
+    }
+
+    /// Kéo `src` tới `x, y` (toạ độ khung nhìn) thì thả được vào đâu; `None` = thả là huỷ.
+    pub fn drop_at(&self, x: i32, y: i32, scroll: i32, src: WidgetId, scale: f32) -> Option<DropSpot> {
+        let source = self.drag_of(src)?;
+        if y < self.header.unwrap_or(0) || y >= self.page_viewport_height() {
+            return None;
+        }
+        let y = y + scroll;
+        if self.board.is_none() && source.kind == DragKind::Slot && self.back.is_some_and(|r| r.contains(x, y)) {
+            return Some(DropSpot::Out);
+        }
+        // Nới mỗi món nửa khe để thả vào khe không nhảy về cuối lưới.
+        let half = dip_to_px(TILE_GAP_DIP, scale) / 2;
+        let near = |r: Rect| Rect { left: r.left - half, top: r.top - half, right: r.right + half, bottom: r.bottom + half };
+        let hit = self.drags.iter().find(|d| d.rect.contains(x, y)).or_else(|| self.drags.iter().find(|d| near(d.rect).contains(x, y)));
+        if let Some(d) = hit {
+            // Thả lên chính mình: không làm gì.
+            if d.id == src {
+                return None;
+            }
+            let at = (x - d.rect.left) as f32 / d.rect.width().max(1) as f32;
+            // Ô lẻ thả vào giữa món khác: vào folder / tạo folder. Folder và ô trong folder chỉ đổi chỗ.
+            let onto = source.kind == DragKind::Tool && (0.25..=0.75).contains(&at);
+            return Some(match () {
+                _ if onto => DropSpot::Onto(d.id),
+                _ if at < 0.5 => DropSpot::Before(d.id),
+                _ => DropSpot::After(d.id),
+            });
+        }
+        (self.board.is_some() && self.page.contains(x, y.min(self.page.bottom - 1))).then_some(DropSpot::End)
     }
 
     pub fn rect_of(&self, id: WidgetId) -> Option<Rect> {

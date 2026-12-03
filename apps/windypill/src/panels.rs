@@ -10,6 +10,7 @@ use windypill_core::panel::widgets::Row;
 use windypill_core::panel::back::WithBack;
 use windypill_core::panel::battery::{self, BatteryModel};
 use windypill_core::panel::bluetooth::{self as bt, BluetoothModel};
+use windypill_core::panel::brightness::BrightnessModel;
 use windypill_core::panel::volume::{self, VolumeModel};
 use windypill_core::panel::wifi::{self, classify_reason, merge_networks, ConnectOutcome, WifiModel, WifiUpdate};
 use windypill_core::panel::{Action, EditKey, PanelInput, PanelKind, PanelModel};
@@ -84,6 +85,7 @@ pub enum SysPanel {
     Battery,
     Network,
     Bluetooth,
+    Brightness,
 }
 
 impl SysPanel {
@@ -93,6 +95,7 @@ impl SysPanel {
             SysPanel::Battery => PanelKind::Battery,
             SysPanel::Network => PanelKind::Network,
             SysPanel::Bluetooth => PanelKind::Bluetooth,
+            SysPanel::Brightness => PanelKind::Brightness,
         }
     }
 }
@@ -288,6 +291,7 @@ pub fn system_opener(hwnd: isize) -> OpenFn {
         SysPanel::Battery => open_battery(hwnd, gen),
         SysPanel::Network => open_wifi(hwnd, gen),
         SysPanel::Bluetooth => open_bluetooth(hwnd, gen),
+        SysPanel::Brightness => Opened::model(Box::new(BrightnessModel::new(windypill_platform::brightness::read()))),
     })
 }
 
@@ -837,6 +841,9 @@ impl Panels {
                 | Action::SetVolume(_)
                 | Action::SetMute(_)
                 | Action::SetDefaultOutput(_)
+                | Action::SetBrightness(_)
+                | Action::SwitchDevice(_)
+                | Action::Screenshot
                 | Action::SetPowerMode(_)
                 // Dashboard (1b): Task 9 xử lý ở lớp app; tới lúc đó chỉ xếp hàng.
                 | Action::LoadApps
@@ -844,6 +851,9 @@ impl Panels {
                 | Action::OpenPanel(_)
                 | Action::OpenDashboard
                 | Action::TileMenu { .. }
+                | Action::GroupMenu
+                | Action::BoardMenu
+                | Action::SaveBoard(_)
                 | Action::AppMenu { .. }
                 | Action::SaveModules(_)
                 | Action::Quick(_)
@@ -861,8 +871,7 @@ impl Panels {
                 | Action::SetTimer(_)
                 | Action::SetMic(_)
                 | Action::SetAwake(_)
-                | Action::SetPin(_)
-                | Action::PlainClipboard
+                | Action::TransformClipboard(_)
                 | Action::ReadFill
                 | Action::SavePrefs(_)
                 | Action::SaveFooter(_)) => self.actions.push(a),
@@ -970,6 +979,7 @@ mod tests {
     use windypill_core::appearance::{Appearance, PillColor};
     use windypill_core::glyphs::settings_svg;
     use windypill_core::panel::customize::{self, CustomizeModel};
+    use windypill_core::panel::widgets::BoardCell;
     use windypill_core::panel::widgets::Tone;
     use windypill_core::panel::WidgetId;
 
@@ -980,6 +990,7 @@ mod tests {
             SysPanel::Battery => "ms-settings:batterysaver",
             SysPanel::Network => "ms-settings:network-wifi",
             SysPanel::Bluetooth => "ms-settings:bluetooth",
+            SysPanel::Brightness => "ms-settings:display",
         }
     }
 
@@ -990,6 +1001,7 @@ mod tests {
             SysPanel::Battery => ("Pin", "Cài đặt pin"),
             SysPanel::Network => ("Wi-Fi", "Cài đặt Wi-Fi"),
             SysPanel::Bluetooth => ("Bluetooth", "Cài đặt Bluetooth"),
+            SysPanel::Brightness => ("Độ sáng", "Cài đặt màn hình"),
         }
     }
 
@@ -2013,8 +2025,12 @@ mod tests {
     /// Dòng phụ của ô Wi-Fi trên trang 2.
     fn wifi_subtitle(p: &Panels) -> String {
         for r in p.model.as_ref().unwrap().rows() {
-            if let Row::TileGrid { tiles, .. } = r {
-                return tiles.iter().find(|t| t.title == "Wi-Fi").map(|t| t.subtitle.clone()).unwrap_or_default();
+            if let Row::Board { cells, .. } = r {
+                let wifi = cells.iter().find_map(|c| match c {
+                    BoardCell::Tool(t) if t.title == "Wi-Fi" => Some(t.subtitle.clone()),
+                    _ => None,
+                });
+                return wifi.unwrap_or_default();
             }
         }
         String::new()

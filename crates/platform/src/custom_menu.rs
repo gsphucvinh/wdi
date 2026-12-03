@@ -4,6 +4,7 @@
 //! Vòng lặp modal riêng: chuột được capture để bấm ra ngoài thì đóng; phím ↑ ↓ Enter Esc lấy từ message của luồng
 //! (island đang là foreground). Message của cửa sổ khác vẫn được dispatch như menu native.
 
+use std::borrow::Cow;
 use windows::core::{w, Interface, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{
@@ -38,10 +39,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windypill_core::log;
 
 /// Một mục của menu: id 0 dành cho "không chọn gì". `text` có thể chứa `\t` tách phần phím tắt căn phải.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub enum MenuItem {
     Separator,
-    Text { id: u32, text: &'static str, enabled: bool, checked: bool },
+    Text { id: u32, text: Cow<'static, str>, enabled: bool, checked: bool },
 }
 
 const ITEM_DIP: f32 = 30.0;
@@ -121,7 +122,7 @@ fn layout(items: &[MenuItem], dwrite: &IDWriteFactory, f: &IDWriteTextFormat, k:
     let mut y = PAD_DIP * k;
     let mut widest = 0.0f32;
     for it in items {
-        let (label, hint, h) = match *it {
+        let (label, hint, h) = match it {
             MenuItem::Separator => (String::new(), String::new(), SEP_DIP * k),
             MenuItem::Text { text, .. } => {
                 let (l, r) = text.split_once('\t').unwrap_or((text, ""));
@@ -130,7 +131,7 @@ fn layout(items: &[MenuItem], dwrite: &IDWriteFactory, f: &IDWriteTextFormat, k:
                 (l.to_owned(), r.to_owned(), ITEM_DIP * k)
             }
         };
-        rows.push(Row { item: *it, label, hint, top: y, h });
+        rows.push(Row { item: it.clone(), label, hint, top: y, h });
         y += h;
     }
     let w = ((SIDE_DIP * 2.0 + CHECK_COL_DIP + TEXT_PAD_DIP * 2.0) * k + widest).max(MIN_W_DIP * k).ceil();
@@ -231,12 +232,12 @@ fn paint(
             None,
         );
         for (i, r) in l.rows.iter().enumerate() {
-            match r.item {
+            match &r.item {
                 MenuItem::Separator => {
                     let y = (r.top + r.h / 2.0).round() + 0.5;
                     rt.FillRectangle(&rect(SIDE_DIP * k + 6.0 * k, y - 0.5, w - SIDE_DIP * k - 6.0 * k, y + 0.5), &sep);
                 }
-                MenuItem::Text { enabled, checked, .. } => {
+                &MenuItem::Text { enabled, checked, .. } => {
                     let area = rect(SIDE_DIP * k, r.top, w - SIDE_DIP * k, r.top + r.h);
                     if hover == Some(i) {
                         let rr = 9.0 * k;

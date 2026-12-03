@@ -143,11 +143,20 @@ fn friendly_name(d: &IMMDevice) -> Option<String> {
 
 /// Loa ra đang hoạt động (theo thứ tự của Windows), đánh dấu loa mặc định (vai trò Console). Lỗi → rỗng.
 pub fn outputs() -> Vec<OutputDevice> {
+    devices(eRender)
+}
+
+/// Micro đang hoạt động, như `outputs`.
+pub fn inputs() -> Vec<OutputDevice> {
+    devices(eCapture)
+}
+
+fn devices(flow: EDataFlow) -> Vec<OutputDevice> {
     let read = || -> Result<Vec<OutputDevice>> {
         unsafe {
             let en = enumerator()?;
-            let default = en.GetDefaultAudioEndpoint(eRender, eConsole).ok().and_then(|d| device_id(&d));
-            let col = en.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+            let default = en.GetDefaultAudioEndpoint(flow, eConsole).ok().and_then(|d| device_id(&d));
+            let col = en.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
             let mut out = Vec::new();
             for i in 0..col.GetCount()? {
                 let Ok(d) = col.Item(i) else { continue };

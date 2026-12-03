@@ -9,7 +9,7 @@ use windows::Win32::UI::WindowsAndMessaging::DestroyIcon;
 use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windypill_core::app_list::AppEntry;
 use windypill_core::module::search::InstalledApp;
-use windypill_core::module::{ClipState, Cmd, PinInfo, SnapshotFill, SysSnapshot, TimerInfo};
+use windypill_core::module::{ClipState, Cmd, SnapshotFill, SysSnapshot, TimerInfo};
 use windypill_core::panel::battery::ModeState;
 use windypill_core::panel::bluetooth::{BtDevice, BtKind};
 use windypill_core::panel::dashboard::icon_key;
@@ -22,13 +22,12 @@ use crate::log::log_line;
 
 /// Phần trạng thái đọc rẻ, đồng bộ ở luồng giao diện lúc mở dashboard: pin và ngày. Phần còn lại (radio, mạng,
 /// thiết bị, âm lượng, chế độ pin) hiện `…` tới khi `read_fill` về.
-pub fn initial_snapshot(bt_present: bool, timer: Option<TimerInfo>, pin: Option<PinInfo>) -> SysSnapshot {
+pub fn initial_snapshot(bt_present: bool, timer: Option<TimerInfo>) -> SysSnapshot {
     let t = unsafe { GetLocalTime() };
     SysSnapshot {
         bt_present,
         timer,
-        pin,
-        plain: if windypill_platform::plain_text::has_text() { ClipState::Ready } else { ClipState::NoText },
+        clip: if windypill_platform::plain_text::has_text() { ClipState::Ready } else { ClipState::NoText },
         awake: windypill_platform::awake::is_on(),
         battery: sysstatus::battery(),
         date: (t.wDayOfWeek as u8, t.wDay as u8, t.wMonth as u8),
@@ -60,6 +59,10 @@ pub fn read_fill() -> SnapshotFill {
         bt_device,
         volume: audio::master().map(|(level, muted)| (percent(level), muted)),
         mic_muted: audio::mic_muted(),
+        // Không đổi được thiết bị mặc định (`IPolicyConfig`): ô hiện "Không có thiết bị".
+        outputs: if audio::can_switch_output() { audio::outputs() } else { Vec::new() },
+        inputs: if audio::can_switch_output() { audio::inputs() } else { Vec::new() },
+        brightness: windypill_platform::brightness::read(),
         power_mode: match power::power_mode() {
             ModeState::Mode(m) => Some(m),
             _ => None,
@@ -75,7 +78,9 @@ pub fn run_quick(cmd: Cmd) -> bool {
         Cmd::Mute(m) => audio::set_mute(m),
         Cmd::Power(mode) => power::set_power_mode(mode),
         // Nhạc và hẹn giờ chạy qua `Action::Media` / `Action::SetTimer`, không qua đường lệnh nhanh.
-        Cmd::Open(_) | Cmd::Media(_) | Cmd::Timer(_) | Cmd::MicMute(_) | Cmd::Awake(_) | Cmd::Pin(_) | Cmd::PlainText => return false,
+        Cmd::Open(_) | Cmd::Media(_) | Cmd::Timer(_) | Cmd::MicMute(_) | Cmd::Awake(_) | Cmd::Text(_) | Cmd::Output(_) | Cmd::Input(_) => {
+            return false
+        }
     };
     match r {
         Ok(()) => true,

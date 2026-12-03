@@ -1,6 +1,7 @@
 //! Menu chuột phải của island (menu Win32 `TrackPopupMenuEx`, giao diện tối nếu uxtheme cho), mở Task Manager,
 //! và theo dõi menu của app khay (khi nào menu đó đóng) để island không thu về vạch trong lúc nó mở.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 
 use windows::core::{w, PCSTR, PCWSTR};
@@ -17,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windypill_core::context_menu::{island_menu, MenuCmd, MenuEntry, MenuState};
 use windypill_core::log;
-use windypill_core::module::TileCmd;
+use windypill_core::module::{GroupCmd, TileCmd};
 
 use crate::custom_menu::{self, MenuItem};
 use crate::session::{sleep_allowed, PowerCmd};
@@ -66,7 +67,7 @@ pub fn show_island_menu(owner: HWND, x: i32, y: i32, state: MenuState) -> Option
         .into_iter()
         .map(|e| match e {
             MenuEntry::Separator => Item::Separator,
-            MenuEntry::Item { cmd, enabled, checked } => Item::Text { id: cmd.id(), text: cmd.label(), enabled, checked },
+            MenuEntry::Item { cmd, enabled, checked } => Item::Text { id: cmd.id(), text: cmd.label().into(), enabled, checked },
         })
         .collect();
     let cmd = MenuCmd::from_id(popup(owner, x, y, &items));
@@ -77,23 +78,56 @@ pub fn show_island_menu(owner: HWND, x: i32, y: i32, state: MenuState) -> Option
 /// Một mục của menu Win32 (id 0 dành cho "không chọn gì").
 enum Item {
     Separator,
-    Text { id: u32, text: &'static str, enabled: bool, checked: bool },
+    Text { id: u32, text: Cow<'static, str>, enabled: bool, checked: bool },
 }
 
 fn item(id: u32, text: &'static str, enabled: bool) -> Item {
-    Item::Text { id, text, enabled, checked: false }
+    Item::Text { id, text: text.into(), enabled, checked: false }
 }
 
-/// Menu chuột phải của ô trang Điều khiển nhanh. `left` / `right`: dời được sang trái / phải (không thì xám).
-pub fn show_tile_menu(owner: HWND, x: i32, y: i32, left: bool, right: bool) -> Option<TileCmd> {
-    let items = [item(1, "Bỏ ghim", true), item(2, "Dời sang trái", left), item(3, "Dời sang phải", right)];
+/// Menu chuột phải của ô trang Tiện ích. Mục nhóm nằm phẳng (một cú bấm): `groups` là tên các nhóm, `member` là
+/// nhóm đang chứa ô.
+pub fn show_tile_menu(owner: HWND, x: i32, y: i32, groups: &[String], member: Option<u8>) -> Option<TileCmd> {
+    const GROUP_ID: u32 = 100;
+    let mut items = vec![item(4, "Nhóm mới", true)];
+    for (i, name) in groups.iter().enumerate() {
+        if member != Some(i as u8) {
+            // `&` trong menu Win32 là phím tắt: nhân đôi để hiện đúng tên.
+            let text = format!("Chuyển vào: {}", name.replace('&', "&&"));
+            items.push(Item::Text { id: GROUP_ID + i as u32, text: text.into(), enabled: true, checked: false });
+        }
+    }
+    if member.is_some() {
+        items.push(item(5, "Đưa ra ngoài", true));
+    }
+    items.extend([Item::Separator, item(1, "Bỏ ghim", true)]);
     let cmd = match popup(owner, x, y, &items) {
         1 => Some(TileCmd::Unpin),
-        2 => Some(TileCmd::MoveLeft),
-        3 => Some(TileCmd::MoveRight),
+        4 => Some(TileCmd::NewGroup),
+        5 => Some(TileCmd::Ungroup),
+        n if n >= GROUP_ID => Some(TileCmd::Group((n - GROUP_ID) as u8)),
         _ => None,
     };
     log::line(&format!("tile_menu_closed cmd={cmd:?}"));
+    cmd
+}
+
+/// Menu chuột phải của folder: đổi tên, giải tán.
+pub fn show_group_menu(owner: HWND, x: i32, y: i32) -> Option<GroupCmd> {
+    let items = [item(1, "Đổi tên", true), item(2, "Giải tán nhóm", true)];
+    let cmd = match popup(owner, x, y, &items) {
+        1 => Some(GroupCmd::Rename),
+        2 => Some(GroupCmd::Delete),
+        _ => None,
+    };
+    log::line(&format!("group_menu_closed cmd={cmd:?}"));
+    cmd
+}
+
+/// Menu chuột phải vùng trống của trang Tiện ích.
+pub fn show_board_menu(owner: HWND, x: i32, y: i32) -> Option<GroupCmd> {
+    let cmd = (popup(owner, x, y, &[item(1, "Nhóm mới", true)]) == 1).then_some(GroupCmd::New);
+    log::line(&format!("board_menu_closed cmd={cmd:?}"));
     cmd
 }
 
@@ -151,19 +185,19 @@ fn popup(owner: HWND, x: i32, y: i32, items: &[Item]) -> u32 {
         // Chuỗi UTF-16 phải sống tới khi `TrackPopupMenuEx` xong.
         let mut texts: Vec<Vec<u16>> = Vec::new();
         for e in items {
-            let ok = match *e {
+            let ok = match e {
                 Item::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
                 Item::Text { id, text, enabled, checked } => {
                     let mut flags: MENU_ITEM_FLAGS = MF_STRING;
-                    if !enabled {
+                    if !*enabled {
                         flags |= MF_GRAYED;
                     }
-                    if checked {
+                    if *checked {
                         flags |= MF_CHECKED;
                     }
                     texts.push(text.encode_utf16().chain(Some(0)).collect());
                     let text = texts.last().map_or(PCWSTR::null(), |t| PCWSTR(t.as_ptr()));
-                    AppendMenuW(menu, flags, id as usize, text)
+                    AppendMenuW(menu, flags, *id as usize, text)
                 }
             };
             if let Err(e) = ok {
@@ -188,9 +222,9 @@ fn popup(owner: HWND, x: i32, y: i32, items: &[Item]) -> u32 {
         // Menu vẽ tay đồng bộ với viên thuốc; dựng đồ hoạ lỗi thì rơi về menu Win32.
         let custom: Vec<MenuItem> = items
             .iter()
-            .map(|e| match *e {
+            .map(|e| match e {
                 Item::Separator => MenuItem::Separator,
-                Item::Text { id, text, enabled, checked } => MenuItem::Text { id, text, enabled, checked },
+                &Item::Text { id, ref text, enabled, checked } => MenuItem::Text { id, text: text.clone(), enabled, checked },
             })
             .collect();
         let picked_id = match custom_menu::run(owner, x, y, &custom) {

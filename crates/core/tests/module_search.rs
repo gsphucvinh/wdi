@@ -112,7 +112,11 @@ fn commands_follow_state() {
     for id in CORE {
         let list = commands(id, &s);
         assert_eq!(list[0].cmd, Cmd::Open(id));
-        assert_eq!(list[0].title, format!("Mở {}", title(id)));
+        let open = match id.0 {
+            "screenshot" => title(id).to_string(),
+            _ => format!("Mở {}", title(id)),
+        };
+        assert_eq!(list[0].title, open);
         assert!(list.iter().all(|c| c.module_title == title(id)));
     }
     assert_eq!(
@@ -181,6 +185,7 @@ fn snapshot_apply_replaces_filled_fields() {
         power_mode: Some(PowerMode::Saver),
         media: None,
         mic_muted: Some(false),
+        ..Default::default()
     });
     assert_eq!(s.wifi_radio, Some(true));
     assert_eq!(s.ssid, None);

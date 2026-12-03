@@ -257,6 +257,7 @@ impl Model {
             ],
             // Chỉ để xem bố cục; thao tác không đổi gì (model thật nằm ở app).
             PanelKind::Customize => CustomizeModel::new(Appearance::default()).rows(),
+            PanelKind::Brightness => windypill_core::panel::brightness::BrightnessModel::new(Some(70)).rows(),
             // Dashboard 1b: demo chưa có (Task 8 vẽ hàng mới).
             PanelKind::Dashboard => Vec::new(),
         }

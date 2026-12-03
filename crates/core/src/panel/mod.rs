@@ -4,6 +4,7 @@
 pub mod back;
 pub mod battery;
 pub mod bluetooth;
+pub mod brightness;
 pub mod customize;
 pub mod dashboard;
 pub mod layout;
@@ -20,7 +21,7 @@ use std::fmt;
 use crate::app_list::{AppEntry, SwitchCmd, Wid};
 use crate::appearance::Appearance;
 use crate::module::search::{FileHit, InstalledApp};
-use crate::module::{Cmd, ModuleId, ModuleLayout, TileCmd};
+use crate::module::{Cmd, GroupCmd, ModuleId, ModuleLayout, TileCmd, ToolBoard};
 use widgets::Row;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -29,6 +30,8 @@ pub enum PanelKind {
     Battery,
     Network,
     Bluetooth,
+    /// Độ sáng màn hình laptop (mở từ dashboard).
+    Brightness,
     /// Bảng Tuỳ chỉnh nhanh (mở từ menu chuột phải).
     Customize,
     /// Dashboard nhiều trang (1b): rộng `geometry::DASHBOARD_WIDTH_DIP`, mở bằng bấm viên thuốc hoặc Alt+Space.
@@ -76,6 +79,12 @@ pub enum PanelInput {
     Hover(Option<WidgetId>),
     /// Lệnh được chọn trong menu chuột phải của ô.
     TileMenuPick(TileCmd),
+    /// Lệnh được chọn trong menu chuột phải của khối nhóm (hoặc "Nhóm mới" ở vùng trống).
+    GroupMenuPick(GroupCmd),
+    /// Kéo món `src` rồi thả vào `to` (trang Tiện ích).
+    Drop { src: WidgetId, to: layout::DropSpot },
+    /// Nhảy thẳng tới trang Tiện ích (Alt+Shift+Space, vuốt trên đồng hồ).
+    ShowTools,
     /// Danh sách app đang mở đổi.
     Windows(Vec<AppEntry>),
     /// Danh sách app đã cài vừa đọc xong (luồng phụ).
@@ -99,6 +108,9 @@ impl fmt::Debug for PanelInput {
             Self::Page(d) => f.debug_tuple("Page").field(d).finish(),
             Self::Hover(id) => f.debug_tuple("Hover").field(id).finish(),
             Self::TileMenuPick(c) => f.debug_tuple("TileMenuPick").field(c).finish(),
+            Self::GroupMenuPick(c) => f.debug_tuple("GroupMenuPick").field(c).finish(),
+            Self::Drop { src, to } => f.debug_struct("Drop").field("src", src).field("to", to).finish(),
+            Self::ShowTools => f.write_str("ShowTools"),
             // Tiêu đề cửa sổ, tên app và đường dẫn file là riêng tư: chỉ in số lượng.
             Self::Windows(a) => f.debug_tuple("Windows").field(&a.len()).finish(),
             Self::InstalledApps(a) => f.debug_tuple("InstalledApps").field(&a.len()).finish(),
@@ -150,6 +162,12 @@ pub enum Action {
     SetVolume(f32),
     SetMute(bool),
     SetDefaultOutput(String),
+    /// Đặt độ sáng màn hình (phần trăm).
+    SetBrightness(u8),
+    /// Đặt thiết bị âm thanh `id` (loa ra hoặc micro) làm mặc định rồi đọc lại trạng thái cho dashboard.
+    SwitchDevice(String),
+    /// Mở công cụ chụp của Windows, island không lọt vào ảnh.
+    Screenshot,
     SetPowerMode(PowerMode),
     WifiSetRadio(bool),
     WifiScan,
@@ -191,8 +209,14 @@ pub enum Action {
     OpenPanel(PanelKind),
     /// Mở lại dashboard (từ hàng `← Dashboard`).
     OpenDashboard,
-    /// Hiện menu chuột phải của ô: `left`/`right` = còn dời được sang trái/phải.
-    TileMenu { module: ModuleId, left: bool, right: bool },
+    /// Hiện menu chuột phải của ô; `groups`: tên các nhóm, `member`: nhóm đang chứa ô.
+    TileMenu { module: ModuleId, groups: Vec<String>, member: Option<u8> },
+    /// Menu chuột phải của folder (`Đổi tên` · `Giải tán nhóm`).
+    GroupMenu,
+    /// Menu chuột phải vùng trống của trang Tiện ích (`Nhóm mới`).
+    BoardMenu,
+    /// Lưu lưới Tiện ích (thứ tự, nhóm).
+    SaveBoard(ToolBoard),
     /// Hiện menu chuột phải của app (`Mở cửa sổ mới` · `Đóng tất cả cửa sổ`).
     AppMenu { app_key: String },
     /// Lưu thứ tự và mức module (`HKCU\Software\WindyPill\Modules`).
@@ -230,10 +254,8 @@ pub enum Action {
     SetMic(bool),
     /// Bật/tắt giữ máy thức.
     SetAwake(bool),
-    /// Ghim (`true`) / bỏ ghim cửa sổ đích (app nhớ cửa sổ dùng trước khi mở dashboard).
-    SetPin(bool),
-    /// Ghi lại clipboard chỉ còn chữ.
-    PlainClipboard,
+    /// Đổi kiểu chữ của clipboard (Text Transform); app báo TAG_TEXT_EMPTY nếu clipboard không có chữ.
+    TransformClipboard(crate::module::TextCase),
     /// Đọc lại phần trạng thái hệ thống ở luồng phụ (kết quả dashboard::TAG_FILL).
     ReadFill,
     /// Lưu tuỳ chọn hiện ngày và thứ tự trang (HKCU\Software\WindyPill).
@@ -253,6 +275,9 @@ impl fmt::Debug for Action {
             Self::SetVolume(v) => f.debug_tuple("SetVolume").field(v).finish(),
             Self::SetMute(m) => f.debug_tuple("SetMute").field(m).finish(),
             Self::SetDefaultOutput(id) => f.debug_tuple("SetDefaultOutput").field(id).finish(),
+            Self::SetBrightness(p) => f.debug_tuple("SetBrightness").field(p).finish(),
+            Self::SwitchDevice(id) => f.debug_tuple("SwitchDevice").field(id).finish(),
+            Self::Screenshot => f.write_str("Screenshot"),
             Self::SetPowerMode(m) => f.debug_tuple("SetPowerMode").field(m).finish(),
             Self::WifiSetRadio(on) => f.debug_tuple("WifiSetRadio").field(on).finish(),
             Self::WifiScan => f.write_str("WifiScan"),
@@ -288,9 +313,11 @@ impl fmt::Debug for Action {
             Self::OpenUrl(_) => f.write_str("OpenUrl(<redacted>)"),
             Self::OpenPanel(k) => f.debug_tuple("OpenPanel").field(k).finish(),
             Self::OpenDashboard => f.write_str("OpenDashboard"),
-            Self::TileMenu { module, left, right } => {
-                f.debug_struct("TileMenu").field("module", module).field("left", left).field("right", right).finish()
-            }
+            Self::TileMenu { module, .. } => f.debug_struct("TileMenu").field("module", module).finish(),
+            Self::GroupMenu => f.write_str("GroupMenu"),
+            Self::BoardMenu => f.write_str("BoardMenu"),
+            // Tên nhóm do người dùng gõ: chỉ in số món.
+            Self::SaveBoard(b) => f.debug_tuple("SaveBoard").field(&b.items().len()).finish(),
             Self::AppMenu { app_key } => f.debug_struct("AppMenu").field("app_key", app_key).finish(),
             Self::SaveModules(l) => f.debug_tuple("SaveModules").field(l).finish(),
             Self::Quick(c) => f.debug_tuple("Quick").field(c).finish(),
@@ -310,8 +337,7 @@ impl fmt::Debug for Action {
             Self::SetTimer(n) => f.debug_tuple("SetTimer").field(n).finish(),
             Self::SetMic(m) => f.debug_tuple("SetMic").field(m).finish(),
             Self::SetAwake(a) => f.debug_tuple("SetAwake").field(a).finish(),
-            Self::SetPin(a) => f.debug_tuple("SetPin").field(a).finish(),
-            Self::PlainClipboard => f.write_str("PlainClipboard"),
+            Self::TransformClipboard(c) => f.debug_tuple("TransformClipboard").field(c).finish(),
             Self::ReadFill => f.write_str("ReadFill"),
             Self::SavePrefs(p) => f.debug_tuple("SavePrefs").field(p).finish(),
         }

@@ -71,6 +71,9 @@ impl TextField {
             | PanelInput::Page(_)
             | PanelInput::Hover(_)
             | PanelInput::TileMenuPick(_)
+            | PanelInput::GroupMenuPick(_)
+            | PanelInput::Drop { .. }
+            | PanelInput::ShowTools
             | PanelInput::Windows(_)
             | PanelInput::InstalledApps(_)
             | PanelInput::Files { .. } => FieldEvent::Ignored,

@@ -1,4 +1,4 @@
-//! Dán chữ thuần (thay Paste as Plain Text của PowerToys): đọc `CF_UNICODETEXT` rồi ghi lại chỉ chữ, bỏ mọi
+//! Text Transform: đọc `CF_UNICODETEXT`, đổi chữ bằng hàm do bên gọi đưa vào rồi ghi lại chỉ chữ, bỏ mọi
 //! định dạng khác (HTML, RTF, ảnh đi kèm). Không đọc lịch sử clipboard, không ghi ra đĩa, không log nội dung.
 
 use std::time::Duration;
@@ -27,12 +27,12 @@ fn open() -> bool {
     false
 }
 
-/// Ghi lại clipboard chỉ còn chữ. `false` khi không có chữ hoặc clipboard bận.
-pub fn to_plain() -> bool {
+/// Đổi chữ trong clipboard bằng `f`, ghi lại chỉ còn chữ. `false` khi không có chữ hoặc clipboard bận.
+pub fn transform(f: impl Fn(&str) -> String) -> bool {
     if !has_text() || !open() {
         return false;
     }
-    let ok = unsafe { rewrite() };
+    let ok = unsafe { rewrite(&f) };
     unsafe {
         let _ = CloseClipboard();
     }
@@ -40,7 +40,7 @@ pub fn to_plain() -> bool {
 }
 
 /// Gọi khi clipboard đã mở.
-unsafe fn rewrite() -> bool {
+unsafe fn rewrite(f: &dyn Fn(&str) -> String) -> bool {
     let Ok(h) = GetClipboardData(CF_UNICODETEXT) else { return false };
     let src = GlobalLock(HGLOBAL(h.0));
     if src.is_null() {
@@ -51,8 +51,10 @@ unsafe fn rewrite() -> bool {
     while *src.add(n) != 0 {
         n += 1;
     }
-    let text: Vec<u16> = std::slice::from_raw_parts(src, n + 1).to_vec();
+    let original = String::from_utf16_lossy(std::slice::from_raw_parts(src, n));
     let _ = GlobalUnlock(HGLOBAL(h.0));
+    let mut text: Vec<u16> = f(&original).encode_utf16().collect();
+    text.push(0);
 
     let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, text.len() * 2) else { return false };
     let dst = GlobalLock(mem);

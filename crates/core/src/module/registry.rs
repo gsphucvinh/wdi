@@ -14,11 +14,15 @@ pub const MEDIA: ModuleId = ModuleId("media");
 pub const TIMER: ModuleId = ModuleId("timer");
 pub const MIC: ModuleId = ModuleId("mic");
 pub const AWAKE: ModuleId = ModuleId("awake");
-pub const PIN: ModuleId = ModuleId("pin");
-pub const PLAIN: ModuleId = ModuleId("plain");
+pub const TEXTFX: ModuleId = ModuleId("textfx");
+pub const SCREENSHOT: ModuleId = ModuleId("screenshot");
+pub const BRIGHTNESS: ModuleId = ModuleId("brightness");
+pub const AUDIO_OUT: ModuleId = ModuleId("audioout");
+pub const AUDIO_IN: ModuleId = ModuleId("audioin");
 
 /// Module nhóm Lõi, theo thứ tự mặc định. Lõi chỉ có Ẩn / Ghim.
-pub const CORE: [ModuleId; 11] = [WIFI, BLUETOOTH, VOLUME, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE, PIN, PLAIN];
+pub const CORE: [ModuleId; 14] =
+    [WIFI, BLUETOOTH, VOLUME, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE, TEXTFX, SCREENSHOT, BRIGHTNESS, AUDIO_OUT, AUDIO_IN];
 
 fn is_core(id: ModuleId) -> bool {
     CORE.contains(&id)
@@ -55,8 +59,12 @@ impl ModuleLevel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TileCmd {
     Unpin,
-    MoveLeft,
-    MoveRight,
+    /// Vào nhóm thứ `n`.
+    Group(u8),
+    /// Tạo nhóm mới chứa ô này.
+    NewGroup,
+    /// Ra khỏi nhóm đang chứa.
+    Ungroup,
 }
 
 /// Thứ tự và mức của mọi module đã biết. Ô hiện trên trang là các module Ghim theo thứ tự `order`.

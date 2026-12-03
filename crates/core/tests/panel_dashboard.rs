@@ -1,8 +1,10 @@
 use std::any::Any;
 
+use windypill_core::panel::layout::DropSpot;
+use windypill_core::panel::widgets::BoardCell;
 use windypill_core::app_list::{AppEntry, SwitchCmd, WinView};
 use windypill_core::module::search::{FileHit, InstalledApp};
-use windypill_core::module::{Cmd, MediaCmd, ModuleLayout, SnapshotFill, SysSnapshot, TileCmd, BATTERY, BLUETOOTH, CLOCK, WIFI};
+use windypill_core::module::{Cmd, MediaCmd, ModuleLayout, SnapshotFill, SysSnapshot, TileCmd, BLUETOOTH, CLOCK, WIFI};
 use windypill_core::panel::back::{WithBack, BACK_ID};
 use windypill_core::panel::customize::CustomizeModel;
 use windypill_core::panel::dashboard::*;
@@ -65,8 +67,18 @@ fn strip(m: &DashboardModel) -> (Vec<windypill_core::panel::widgets::AppCell>, O
 fn tiles(m: &DashboardModel) -> (Vec<windypill_core::panel::widgets::Tile>, Option<WidgetId>) {
     m.rows()
         .into_iter()
-        .find_map(|r| if let Row::TileGrid { tiles, plus } = r { Some((tiles, plus)) } else { None })
-        .expect("no TileGrid")
+        .find_map(|r| match r {
+            Row::TileGrid { tiles, plus } => Some((tiles, plus)),
+            Row::Board { cells, plus } => {
+                let tiles = cells.into_iter().flat_map(|c| match c {
+                    BoardCell::Tool(t) => vec![t],
+                    BoardCell::Group(_) => vec![],
+                });
+                Some((tiles.collect(), plus))
+            }
+            _ => None,
+        })
+        .expect("no tools grid")
 }
 
 fn headers(m: &DashboardModel) -> Vec<String> {
@@ -137,7 +149,7 @@ fn page_wheel_bounds() {
     assert_eq!(m.page(), 0);
     m.input(PanelInput::Page(1));
     assert_eq!(m.page(), 1);
-    assert!(tiles(&m).0.len() == 10);
+    assert!(tiles(&m).0.len() == 13);
     // Trang 3 = Thông báo: vào trang thì xin đọc thông báo; lăn tiếp thì về trang đầu.
     assert_eq!(m.input(PanelInput::Page(1)), vec![Action::ReadFill]);
     assert_eq!(m.page(), 2);
@@ -509,8 +521,11 @@ fn tile_click_opens_panel() {
             ("Nhạc", "Không có nhạc"),
             ("Hẹn giờ", "Chạm để đặt 25 phút"),
             ("Giữ máy thức", "Chạm để giữ thức"),
-            ("Ghim cửa sổ", "Không có cửa sổ"),
-            ("Chữ thuần", "Bỏ định dạng"),
+            ("Text Transform", "Clipboard"),
+            ("Chụp màn hình", "Chọn vùng"),
+            ("Độ sáng", "…"),
+            ("Audio out", "…"),
+            ("Audio in", "…"),
         ]
     );
     assert_eq!(m.input(PanelInput::Click(tile_id(0))), vec![Action::OpenPanel(PanelKind::Network)]);
@@ -567,33 +582,30 @@ fn secondary_tile_menu_and_unpin_saves() {
     m.input(PanelInput::Page(1));
     assert_eq!(
         m.input(PanelInput::Secondary(tile_id(0))),
-        vec![Action::TileMenu { module: WIFI, left: false, right: true }]
+        vec![Action::TileMenu { module: WIFI, groups: vec![], member: None }]
     );
     assert_eq!(
         m.input(PanelInput::Secondary(tile_id(4))),
-        vec![Action::TileMenu { module: CLOCK, left: true, right: true }]
+        vec![Action::TileMenu { module: CLOCK, groups: vec![], member: None }]
     );
-    // Dời Pin sang trái.
-    m.input(PanelInput::Secondary(tile_id(3)));
-    let a = m.input(PanelInput::TileMenuPick(TileCmd::MoveLeft));
+    // Kéo Pin tới trước Âm lượng.
+    let a = m.input(PanelInput::Drop { src: tile_id(3), to: DropSpot::Before(tile_id(2)) });
+    assert!(matches!(a.as_slice(), [Action::SaveBoard(_)]));
+    assert_eq!(tiles(&m).0.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Wi-Fi", "Bluetooth", "Pin", "Âm lượng", "Đồng hồ", "Nhạc", "Hẹn giờ", "Giữ máy thức", "Text Transform", "Chụp màn hình", "Độ sáng", "Audio out", "Audio in"]);
     let mut expect = ModuleLayout::default_core();
-    expect.move_left(BATTERY);
-    assert_eq!(a, vec![Action::SaveModules(expect.clone())]);
-    assert_eq!(tiles(&m).0.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Wi-Fi", "Bluetooth", "Pin", "Âm lượng", "Đồng hồ", "Nhạc", "Hẹn giờ", "Giữ máy thức", "Ghim cửa sổ", "Chữ thuần"]);
     // Bỏ ghim Bluetooth: ô biến mất, ô `+` hiện.
     m.input(PanelInput::Secondary(tile_id(1)));
     let a = m.input(PanelInput::TileMenuPick(TileCmd::Unpin));
     expect.unpin(BLUETOOTH);
-    assert_eq!(a, vec![Action::SaveModules(expect)]);
+    assert!(matches!(a.as_slice(), [Action::SaveModules(l), Action::SaveBoard(_)] if *l == expect));
     let (t, plus) = tiles(&m);
-    assert_eq!(t.len(), 9);
+    assert_eq!(t.len(), 12);
     assert_eq!(plus, Some(PLUS));
-    // Không dời ra ngoài rìa: không có gì để lưu.
-    m.input(PanelInput::Secondary(tile_id(0)));
-    assert!(m.input(PanelInput::TileMenuPick(TileCmd::MoveLeft)).is_empty());
+    // Thả lên chính mình: không có gì để lưu.
+    assert!(m.input(PanelInput::Drop { src: tile_id(0), to: DropSpot::Onto(tile_id(0)) }).is_empty());
     // Chọn menu khi không có ô đích (menu đã dùng): bỏ qua.
     assert!(m.input(PanelInput::TileMenuPick(TileCmd::Unpin)).is_empty());
-    assert_eq!(tiles(&m).0.len(), 9);
+    assert_eq!(tiles(&m).0.len(), 12);
 }
 
 #[test]
@@ -614,7 +626,7 @@ fn add_tiles_screen_pins_hidden() {
     assert_eq!(items, vec![(add_id(0), "Bluetooth".to_owned())]);
     let a = m.input(PanelInput::Click(add_id(0)));
     layout.pin(BLUETOOTH);
-    assert_eq!(a, vec![Action::SaveModules(layout)]);
+    assert!(matches!(a.as_slice(), [Action::SaveModules(l), Action::SaveBoard(_)] if *l == layout));
     assert_eq!(m.screen(), Screen::Page);
     assert_eq!(m.page(), 1);
     let (t, plus) = tiles(&m);
@@ -997,27 +1009,249 @@ fn timer_countdown_reaches_the_tile() {
 }
 
 #[test]
-fn plain_done_and_pin_failure_flash_then_recover() {
-    use windypill_core::module::PinInfo;
-    let snap = SysSnapshot { pin: Some(PinInfo { on: false, name: "Chrome".into(), failed: false }), ..snapshot() };
-    let mut m = DashboardModel::new(snap, ModuleLayout::default_core(), three_apps(), true, true, false);
+fn text_transform_sheet_applies_case_and_flashes_done() {
+    use windypill_core::module::TextCase;
+    let mut m = model();
     m.input(PanelInput::Page(1));
-    let sub = |m: &DashboardModel, title: &str| tiles(m).0.iter().find(|t| t.title == title).unwrap().subtitle.clone();
-    // Chữ thuần: bấm → "Đã xong", hết 1,5 s thì về "Bỏ định dạng".
-    assert_eq!(sub(&m, "Ghim cửa sổ"), "Ghim · Chrome");
-    m.input(PanelInput::Click(tile_id(9)));
-    assert_eq!(sub(&m, "Chữ thuần"), "Đã xong");
+    let sub = |m: &DashboardModel| tiles(m).0.iter().find(|t| t.title == "Text Transform").unwrap().subtitle.clone();
+    let idx = tiles(&m).0.iter().position(|t| t.title == "Text Transform").unwrap();
+    // Bấm ô: mở màn ba nút, chưa làm gì với clipboard.
+    assert!(m.input(PanelInput::Click(tile_id(idx))).is_empty());
+    assert_eq!(m.screen(), Screen::TextFx);
+    let btns = m.rows().into_iter().find_map(|r| if let Row::Actions(b) = r { Some(b) } else { None }).unwrap();
+    assert_eq!(btns.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), vec!["ABC", "abc", "Abc Abc", "Abc."]);
+    assert!(btns.iter().all(|b| b.enabled));
+    // Chọn kiểu: gửi hành động, về trang ô, ô báo "Đã xong" rồi tự về "Clipboard" sau 1,5 s.
+    assert_eq!(m.input(PanelInput::Click(TF_UPPER)), vec![Action::TransformClipboard(TextCase::Upper)]);
+    assert_eq!(m.screen(), Screen::Page);
+    assert_eq!(sub(&m), "Đã xong");
     m.arm(1000);
     assert_eq!(m.deadline(), Some(2500));
     m.tick(2500);
-    assert_eq!(sub(&m, "Chữ thuần"), "Bỏ định dạng");
-    // Ghim: bấm → "Đã ghim"; Windows từ chối → hoàn tác + "Không ghim được", rồi trở lại.
-    m.input(PanelInput::Click(tile_id(8)));
-    assert_eq!(sub(&m, "Ghim cửa sổ"), "Đã ghim · Chrome");
-    post(&mut m, TAG_PIN_FAIL, ());
-    assert_eq!(sub(&m, "Ghim cửa sổ"), "Không ghim được");
-    m.arm(5000);
-    m.tick(6500);
-    assert_eq!(sub(&m, "Ghim cửa sổ"), "Ghim · Chrome");
-    assert_eq!(m.deadline(), None);
+    assert_eq!(sub(&m), "Clipboard");
+    // Clipboard thật ra trống: ô về "Clipboard trống"; mở lại thì nút mờ kèm dòng báo.
+    post(&mut m, TAG_TEXT_EMPTY, ());
+    assert_eq!(sub(&m), "Clipboard trống");
+    m.input(PanelInput::Click(tile_id(idx)));
+    let rows = m.rows();
+    assert!(rows.iter().any(|r| matches!(r, Row::Status { text, .. } if text.contains("không có chữ"))));
+    assert!(m.input(PanelInput::Click(TF_LOWER)).is_empty());
+    assert_eq!(m.screen(), Screen::TextFx);
+}
+
+#[test]
+fn text_case_handles_vietnamese_and_words() {
+    use windypill_core::module::TextCase;
+    assert_eq!(TextCase::Upper.apply("xin chào ơn"), "XIN CHÀO ƠN");
+    assert_eq!(TextCase::Lower.apply("XIN CHÀO"), "xin chào");
+    assert_eq!(TextCase::Title.apply("hELLO wORLD, don't đi nhé"), "Hello World, Don't Đi Nhé");
+    assert_eq!(TextCase::Title.apply("3rd place"), "3rd Place");
+    assert_eq!(TextCase::Sentence.apply("tôi là a. tôi 10 tuổi"), "Tôi là a. Tôi 10 tuổi");
+    assert_eq!(TextCase::Sentence.apply("xin chào! bạn khoẻ không? ok\ndòng mới, giữ NGUYÊN 3.5 nhé"), "Xin chào! Bạn khoẻ không? Ok\nDòng mới, giữ NGUYÊN 3.5 nhé");
+}
+#[test]
+fn dashboard_tags_are_distinct() {
+    let tags = [TAG_FILL, TAG_QUICK, TAG_APPS, TAG_FILES, TAG_NOTIFS, TAG_TIMER, TAG_TEXT_EMPTY];
+    for (i, a) in tags.iter().enumerate() {
+        assert!(!tags[i + 1..].contains(a), "tag trùng: {a:#x}");
+    }
+}
+#[test]
+fn pill_cluster_hover_shows_thumbs_on_any_page() {
+    let mut m = model();
+    m.input(PanelInput::Page(1));
+    assert_eq!(m.page_kind(), PageKind::Tiles);
+    // Icon app thứ 2 ở cụm trái hàng 1: dải thumbnail các cửa sổ của Chrome, dù đang ở trang Tiện ích.
+    assert_eq!(m.input(PanelInput::Hover(Some(cluster_id(1)))), vec![Action::ShowThumbs(vec![2, 3])]);
+    assert!(m.input(PanelInput::Hover(Some(thumb_id(0)))).is_empty(), "rê xuống dải thì giữ");
+    assert_eq!(m.input(PanelInput::Hover(None)), vec![Action::HideThumbs]);
+}
+
+#[test]
+fn screenshot_brightness_and_audio_tiles() {
+    use windypill_core::module::SnapshotFill;
+    use windypill_core::panel::dashboard::device_row_id;
+    use windypill_core::panel::volume::OutputDevice;
+    let mut m = model();
+    m.input(PanelInput::Page(1));
+    let at = |m: &DashboardModel, name: &str| tiles(m).0.iter().position(|t| t.title == name).unwrap();
+    let sub = |m: &DashboardModel, name: &str| tiles(m).0[at(m, name)].subtitle.clone();
+    let click = |m: &mut DashboardModel, name: &str| {
+        let i = at(m, name);
+        m.input(PanelInput::Click(tile_id(i)))
+    };
+    // Chụp: mở công cụ rồi thu dashboard.
+    assert_eq!(click(&mut m, "Chụp màn hình"), vec![Action::Screenshot, Action::Close]);
+    // Chưa đọc xong: ô độ sáng và đầu ra không làm gì.
+    assert!(click(&mut m, "Độ sáng").is_empty());
+    assert!(click(&mut m, "Audio out").is_empty());
+    let dev = |id: &str, is_default| OutputDevice { id: id.into(), name: id.to_uppercase(), is_default };
+    m.posted(
+        windypill_core::panel::dashboard::TAG_FILL,
+        Box::new(SnapshotFill {
+            outputs: vec![dev("a", false), dev("b", true)],
+            inputs: vec![dev("mic", true)],
+            brightness: Some(70),
+            ..Default::default()
+        }),
+    );
+    assert_eq!(sub(&m, "Độ sáng"), "70%");
+    assert_eq!(click(&mut m, "Độ sáng"), vec![Action::OpenPanel(PanelKind::Brightness)]);
+    // Bấm ô: mở danh sách, thiết bị đang dùng được đánh dấu; chọn cái khác thì đổi và về trang ô.
+    assert!(click(&mut m, "Audio out").is_empty());
+    assert_eq!(m.screen(), Screen::Devices(false));
+    let marks: Vec<(String, bool)> = m
+        .rows()
+        .into_iter()
+        .filter_map(|r| if let Row::Item { title, selected, .. } = r { Some((title, selected)) } else { None })
+        .collect();
+    assert_eq!(marks, vec![("A".to_string(), false), ("B".to_string(), true)]);
+    assert_eq!(m.input(PanelInput::Click(device_row_id(0))), vec![Action::SwitchDevice("a".into())]);
+    assert_eq!(m.screen(), Screen::Page);
+    assert_eq!(sub(&m, "Audio out"), "A");
+    // Một micro: vẫn mở được danh sách; bấm cái đang dùng chỉ quay về.
+    click(&mut m, "Audio in");
+    assert_eq!(m.screen(), Screen::Devices(true));
+    assert!(m.input(PanelInput::Click(device_row_id(0))).is_empty());
+    assert_eq!(m.screen(), Screen::Page);
+    assert_eq!(sub(&m, "Audio in"), "MIC");
+}
+#[test]
+fn brightness_panel_slider_and_wheel() {
+    use windypill_core::panel::brightness::{BrightnessModel, ICON, SLIDER};
+    use windypill_core::panel::PanelModel;
+    let mut m = BrightnessModel::new(Some(50));
+    assert_eq!(m.input(PanelInput::Slide(SLIDER, 0.8)), vec![Action::SetBrightness(80)]);
+    assert_eq!(m.input(PanelInput::Wheel(ICON, -120)), vec![Action::SetBrightness(78)]);
+    // Delta nhỏ của touchpad cộng dồn.
+    assert!(m.input(PanelInput::Wheel(SLIDER, 12)).is_empty());
+    assert_eq!(m.input(PanelInput::Wheel(SLIDER, 24)), vec![Action::SetBrightness(79)]);
+    assert!(BrightnessModel::new(None).input(PanelInput::Slide(SLIDER, 0.5)).is_empty());
+}
+
+#[test]
+fn folders_create_open_menu_and_drag() {
+    use windypill_core::module::{GroupCmd, TileCmd};
+    use windypill_core::panel::dashboard::{group_id, GROUP_NAME};
+    use windypill_core::panel::widgets::BOARD_BG;
+    let mut m = model();
+    m.input(PanelInput::Page(1));
+    let folders = |m: &DashboardModel| {
+        m.rows()
+            .into_iter()
+            .find_map(|r| match r {
+                Row::Board { cells, .. } => Some(cells),
+                _ => None,
+            })
+            .unwrap()
+            .into_iter()
+            .filter_map(|c| match c {
+                BoardCell::Group(g) => Some(g),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let total = tiles(&m).0.len();
+    // Thả Bluetooth lên giữa Wi-Fi: folder mới tại chỗ đó, mở ô gõ tên; Esc giữ tên mặc định.
+    let a = m.input(PanelInput::Drop { src: tile_id(1), to: DropSpot::Onto(tile_id(0)) });
+    assert!(matches!(a.as_slice(), [Action::SaveBoard(_)]));
+    assert_eq!(m.focused_input(), Some(GROUP_NAME));
+    m.input(PanelInput::Key(EditKey::Escape));
+    let g = &folders(&m)[0];
+    assert_eq!((g.name.as_str(), g.icons.len()), ("Nhóm 1", 2));
+    assert_eq!(tiles(&m).0.len(), total - 2);
+    for _ in 0..3 {
+        m.input(PanelInput::Drop { src: tile_id(0), to: DropSpot::Onto(group_id(0)) });
+    }
+    // Năm tiện ích bên trong, folder chỉ vẽ bốn icon.
+    assert_eq!((folders(&m)[0].icons.len(), tiles(&m).0.len()), (4, total - 5));
+    assert_eq!(m.input(PanelInput::Secondary(group_id(0))), vec![Action::GroupMenu]);
+    // Mở folder: đủ 5 ô; kéo một ô lên nút quay lại = ra khỏi folder.
+    m.input(PanelInput::Click(group_id(0)));
+    assert_eq!(m.screen(), Screen::Group(0));
+    assert_eq!(tiles(&m).0.len(), 5);
+    m.input(PanelInput::Drop { src: tile_id(0), to: DropSpot::Out });
+    assert_eq!(tiles(&m).0.len(), 4);
+    m.input(PanelInput::Click(PAGE_BACK));
+    // Chuột phải vùng trống: folder rỗng mới, đặt tên.
+    assert_eq!(m.input(PanelInput::Secondary(BOARD_BG)), vec![Action::BoardMenu]);
+    m.input(PanelInput::GroupMenuPick(GroupCmd::New));
+    m.input(PanelInput::Paste("Marketing".into()));
+    m.input(PanelInput::Key(EditKey::Enter));
+    assert_eq!(folders(&m).iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["Nhóm 1", "Marketing"]);
+    // Ô lẻ chuyển vào folder qua menu, rồi giải tán: ô về lưới.
+    let loose = tiles(&m).0.len();
+    m.input(PanelInput::Secondary(tile_id(loose - 1)));
+    m.input(PanelInput::TileMenuPick(TileCmd::Group(1)));
+    assert_eq!(folders(&m)[1].icons.len(), 1);
+    m.input(PanelInput::Secondary(group_id(1)));
+    m.input(PanelInput::GroupMenuPick(GroupCmd::Delete));
+    assert_eq!(folders(&m).len(), 1);
+    assert_eq!(tiles(&m).0.len(), loose);
+}
+
+#[test]
+fn tool_board_store_and_sync() {
+    use windypill_core::module::{ToolBoard, AUDIO_IN, AUDIO_OUT, BATTERY, WIFI};
+    // Bản có cỡ nhóm (`Tên=W=ids`) vẫn đọc được.
+    let b = ToolBoard::parse("wifi;zzz;A=W=audioout,zzz,audioin;A=battery;wifi;=pin;Trống=S=");
+    assert_eq!(b.serialize(), "wifi;A=audioout,audioin;Trống=");
+    assert_eq!(ToolBoard::parse(&b.serialize()), b);
+    // Bản `ToolGroups` cũ: ô lẻ đứng trước nhóm; ô bỏ ghim rời nhóm, không trùng.
+    let mut old = ToolBoard::parse_legacy("Audio=audioout,audioin");
+    old.sync(&[WIFI, AUDIO_OUT, BATTERY]);
+    assert_eq!(old.serialize(), "wifi;battery;Audio=audioout");
+    old.sync(&[WIFI, AUDIO_OUT, BATTERY, AUDIO_IN]);
+    assert_eq!(old.serialize(), "wifi;battery;Audio=audioout;audioin");
+}
+
+#[test]
+fn board_grid_drop_spots_and_motion() {
+    use windypill_core::geometry::Rect;
+    use windypill_core::panel::layout::{board_motion, layout_dashboard, zoom_between, Motion, PanelLayout};
+    use windypill_core::panel::widgets::{GroupCell, Tile, Tone};
+    let t = |n: usize, name: &str| BoardCell::Tool(Tile { id: tile_id(n), icon: String::new(), title: name.into(), subtitle: String::new() });
+    let folder = |id: u32, name: &str, n: usize| {
+        BoardCell::Group(GroupCell { id: WidgetId(id), name: name.into(), icons: vec!["x".into(); n] })
+    };
+    let board = |cells: Vec<BoardCell>| {
+        let rows = vec![Row::Board { cells, plus: None }];
+        let l = layout_dashboard(&rows, 520, 1.0, 0, 320);
+        (rows, l)
+    };
+    let old = board(vec![folder(900, "A", 1), t(0, "b"), t(1, "c")]);
+    let rect = |l: &PanelLayout, id| l.rect_of(id).unwrap();
+    let (a, b, c) = (rect(&old.1, WidgetId(900)), rect(&old.1, tile_id(0)), rect(&old.1, tile_id(1)));
+    // Folder cũng chỉ một ô như tiện ích.
+    assert_eq!((a.height(), a.top), (b.height(), b.top));
+    assert!((a.width() - b.width()).abs() <= 1);
+    let mid = |r: Rect| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    let drop = |p: (i32, i32), src| old.1.drop_at(p.0, p.1, 0, src, 1.0);
+    assert_eq!(drop(mid(c), tile_id(0)), Some(DropSpot::Onto(tile_id(1))));
+    assert_eq!(drop(mid(a), tile_id(0)), Some(DropSpot::Onto(WidgetId(900))));
+    assert_eq!(drop((a.left + 2, mid(a).1), tile_id(0)), Some(DropSpot::Before(WidgetId(900))));
+    assert_eq!(drop((c.right - 2, mid(c).1), tile_id(0)), Some(DropSpot::After(tile_id(1))));
+    // Folder chỉ đổi chỗ, không lồng vào đâu.
+    assert_eq!(drop((mid(c).0 + 5, mid(c).1), WidgetId(900)), Some(DropSpot::After(tile_id(1))));
+    assert_eq!(drop(mid(a), WidgetId(900)), None);
+    assert_eq!(drop((450, mid(c).1), tile_id(0)), Some(DropSpot::End));
+    assert_eq!(drop((10, 400), tile_id(0)), None);
+    // "b" vào folder: folder nảy, "c" trượt sang chỗ của "b", folder mới hiện ra.
+    let new = board(vec![folder(900, "A", 2), t(0, "c"), folder(901, "B", 0)]);
+    assert_eq!(
+        board_motion((&old.0, &old.1), (&new.0, &new.1)),
+        vec![(WidgetId(900), Motion::Pulse), (tile_id(0), Motion::Slide(c.left - b.left, 0)), (WidgetId(901), Motion::Pop)]
+    );
+    assert!(board_motion((&old.0, &old.1), (&old.0, &old.1)).is_empty());
+    // Mở / đóng folder: phóng quanh tâm folder đó; không tính là ô đổi chỗ.
+    let sub = vec![
+        Row::Link { id: PAGE_BACK, icon: String::new(), title: "Tiện ích".into() },
+        Row::Header { title: "A".into(), toggle: None },
+        Row::Status { text: "x".into(), tone: Tone::Normal },
+    ];
+    let sl = layout_dashboard(&sub, 520, 1.0, 0, 320);
+    assert_eq!(zoom_between((&old.0, &old.1, 0), (&sub, &sl, 0)), Some((true, mid(a))));
+    assert_eq!(zoom_between((&sub, &sl, 0), (&old.0, &old.1, 0)), Some((false, mid(a))));
+    assert_eq!(zoom_between((&old.0, &old.1, 0), (&new.0, &new.1, 0)), None);
+    assert!(board_motion((&old.0, &old.1), (&sub, &sl)).is_empty());
 }

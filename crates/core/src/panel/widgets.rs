@@ -44,8 +44,28 @@ pub struct Tile {
     pub subtitle: String,
 }
 
+/// Id giả: chuột phải vùng trống của trang Tiện ích (không có hot, island tự gửi).
+pub const BOARD_BG: WidgetId = WidgetId(0xE_0000);
+
+/// Một món trên lưới Tiện ích.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BoardCell {
+    Tool(Tile),
+    Group(GroupCell),
+}
+
+/// Folder (nhóm) một ô: `icons` là tối đa bốn icon nhỏ bên trong, bấm cả ô để mở.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupCell {
+    pub id: WidgetId,
+    pub name: String,
+    pub icons: Vec<String>,
+}
+
 #[derive(Clone, PartialEq)]
 pub enum Row {
+    /// Lưới trang Tiện ích 5 cột: ô lẻ và folder, mỗi món một ô; `plus` = ô `+` cuối.
+    Board { cells: Vec<BoardCell>, plus: Option<WidgetId> },
     /// Tiêu đề bảng, có thể kèm nút gạt (id, đang bật).
     Header { title: String, toggle: Option<(WidgetId, bool)> },
     /// Tiêu đề kèm một nút nhỏ sát phải (ví dụ "Xoá tất cả" của trang Thông báo).
@@ -153,6 +173,7 @@ impl fmt::Debug for Row {
                 .field("focused", focused)
                 .finish(),
             Self::AppStrip { apps, more } => f.debug_struct("AppStrip").field("apps", apps).field("more", more).finish(),
+            Self::Board { cells, plus } => f.debug_struct("Board").field("cells", &cells.len()).field("plus", plus).finish(),
             Self::TileGrid { tiles, plus } => f.debug_struct("TileGrid").field("tiles", tiles).field("plus", plus).finish(),
             Self::Result { id, icon, title, secondary, selected } => f
                 .debug_struct("Result")

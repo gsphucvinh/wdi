@@ -306,7 +306,12 @@ pub fn shape_dashboard(content_dip: f32) -> Shape {
 pub fn shape_for_panel(kind: PanelKind, content_dip: f32) -> Shape {
     match kind {
         PanelKind::Dashboard => shape_dashboard(content_dip),
-        PanelKind::Volume | PanelKind::Battery | PanelKind::Network | PanelKind::Bluetooth | PanelKind::Customize => {
+        PanelKind::Volume
+        | PanelKind::Battery
+        | PanelKind::Network
+        | PanelKind::Bluetooth
+        | PanelKind::Brightness
+        | PanelKind::Customize => {
             shape_panel(content_dip)
         }
     }

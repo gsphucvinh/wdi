@@ -40,7 +40,7 @@ use windypill_platform::search_sources::{icon_for, installed_apps, launch_app, o
 use windypill_platform::windows_watch::{self, WindowWatch};
 use windypill_platform::{
     load_footer, load_modules, load_prefs, save_prefs, open_start, register_dashboard_hotkey, run_power, save_footer, save_modules, switch_language,
-    show_app_menu, show_power_menu, show_tile_menu, unregister_dashboard_hotkey, AppMenuCmd, DASHBOARD_HOTKEY_ID, WAKE_HOTKEY_ID,
+    show_app_menu, show_board_menu, show_power_menu, show_tile_menu, unregister_dashboard_hotkey, AppMenuCmd, AUTOHIDE_HOTKEY_ID, DASHBOARD_HOTKEY_ID, HIDE_HOTKEY_ID, WAKE_HOTKEY_ID,
 };
 use windypill_core::geometry::{tray_icon_px, Hit, Rect};
 use windypill_core::glyphs::{battery_svg, bluetooth_svg, network_svg, volume_svg, BtGlyph, Net};
@@ -70,7 +70,7 @@ use windypill_render::{IconImage, Island};
 
 const WM_APPBAR: u32 = WM_APP + 1;
 // WM_APP + 2: WM_WORKER (kết quả việc nền, windypill_platform::worker).
-/// Luồng hook bàn phím post khi ` + Space bắn.
+/// Luồng hook bàn phím post (chord ` + Space đã bỏ; giữ để dùng lại nếu cần).
 const WM_APP_HOTKEY: u32 = WM_APP + 3;
 const CLOCK_TIMER: usize = 100;
 const PANIC_TIMER: usize = 101;
@@ -107,6 +107,14 @@ enum Ev {
     ToastShown,
     /// Hết hạn chờ sau toast: đọc lại huy hiệu một lần.
     ToastTick,
+    /// Win+`: bật / tắt tự động ẩn.
+    AutoHideKey,
+    /// Alt+Shift+Space (`WM_HOTKEY`): trang Tiện ích.
+    ToolsKey,
+    /// Vuốt sang phải trên đồng hồ của viên thuốc.
+    ClockSwipe,
+    /// Máy thức dậy từ ngủ: hiện lại island đang bị người dùng ẩn.
+    Resume,
     Rebroadcast,
     AppBar(AppBarNotify),
     Hotkey,
@@ -239,7 +247,7 @@ struct App {
     /// Người dùng bật island (phím tắt); toàn màn hình chỉ ẩn tạm.
     user_visible: bool,
     fullscreen: bool,
-    /// Island đang nhận phím: phím tắt ` + Space tắt để ` gõ vào ô nhập không bị nuốt.
+    /// Island đang nhận phím (ô nhập có focus).
     text_focus: bool,
     logged_icon_count: usize,
     reshown_count: u32,
@@ -291,6 +299,12 @@ struct App {
     /// Rê: mục tiêu đang đếm 400 ms (`Some(None)` = rời đi), và mục tiêu model đã nhận gần nhất.
     hover_pending: Option<Option<WidgetId>>,
     hover_sent: Option<WidgetId>,
+    /// Cửa sổ của dải thumbnail đang hiện từ icon app trên pill (khi dashboard không mở).
+    pill_thumbs: Vec<Wid>,
+    /// Cụm tiện ích (đã lưu).
+    board: windypill_core::module::ToolBoard,
+    /// Island đang bị loại khỏi ảnh chụp (ô Chụp màn hình), từ lúc nào.
+    capture_hidden: Option<std::time::Instant>,
     /// Lượt tìm file chờ hết 150 ms.
     files_pending: Option<(u32, String)>,
     /// Icon app của dashboard.
@@ -305,7 +319,6 @@ struct App {
     /// một lần; không đặt thì không timer.
     user_timer: Option<windypill_core::module::TimerInfo>,
     /// Cửa sổ app dùng gần nhất (đích của ô Ghim cửa sổ); island nhận focus không xoá nó.
-    pin_target: Option<Wid>,
     /// Hiện ngày cạnh giờ và thứ tự trang dashboard (đọc lúc khởi động; Tuỳ chỉnh nhanh ghi).
     prefs: windypill_core::panel::dashboard::UiPrefs,
     /// Mốc giờ xong của Hẹn giờ đang chạy (nguồn của đếm ngược).
@@ -631,16 +644,32 @@ impl App {
         }
     }
 
-    /// Phím tắt ` + Space chỉ bật khi không có app toàn màn hình và island không nhận phím.
+    /// Chord ` + Space đã bỏ: hook bàn phím luôn tắt chord, chỉ còn bắt phím cho ô nhập.
     fn sync_chord(&self) {
         if let Some(chord) = &self.chord {
-            let on = !self.fullscreen && !self.text_focus;
-            log_line(&format!("chord_enabled={on} fullscreen={} text_focus={}", self.fullscreen, self.text_focus));
-            chord.set_enabled(on);
+            // Chord ` + Space đã bỏ (ẩn island = Alt+`, `RegisterHotKey`): hook chỉ còn để bắt phím cho ô nhập.
+            chord.set_enabled(false);
         }
     }
 
-    /// Phím tắt ` + Space (và mục "Ẩn island" của menu): bật/tắt island.
+    /// Cho island lọt vào ảnh chụp trở lại, ở lần rê/mở kế tiếp sau khi lớp chụp đã đóng băng màn hình (vài giây).
+    fn end_capture(&mut self, now: bool) {
+        if self.capture_hidden.is_some_and(|t| now || t.elapsed() > std::time::Duration::from_secs(3)) {
+            self.capture_hidden = None;
+            windypill_platform::screenshot::exclude_from_capture(self.island.hwnd(), false);
+        }
+    }
+
+    /// Bật / tắt tự động ẩn (menu và Win+`).
+    fn toggle_auto_hide(&mut self) {
+        self.look.auto_hide = !self.look.auto_hide;
+        log_line(&format!("auto_hide={}", self.look.auto_hide));
+        // Lỗi ghi đã được log; vẫn áp cho phiên này.
+        let _ = save_appearance(&self.look);
+        self.island.set_auto_hide(self.look.auto_hide);
+    }
+
+    /// Phím tắt Alt+` (và mục "Ẩn" của menu): bật/tắt island.
     fn toggle_visible(&mut self) {
         self.user_visible = !self.user_visible;
         log_line(&format!("hotkey user_visible={} fullscreen={}", self.user_visible, self.fullscreen));
@@ -648,6 +677,8 @@ impl App {
             self.register_appbar();
             self.island.show(true);
         } else {
+            // Người dùng có thể ẩn nhầm: báo cách hiện lại.
+            windypill_platform::toast::show("WindyPill đã ẩn", "Nhấn Alt+` hoặc Alt+Space để hiện lại");
             self.end_tray_menu();
             self.island.show(false);
             if let Some(bar) = &mut self.appbar {
@@ -685,13 +716,7 @@ impl App {
         self.island.set_menu_open(false);
         match cmd {
             Some(MenuCmd::TaskManager) => open_task_manager(),
-            Some(MenuCmd::AutoHide) => {
-                self.look.auto_hide = !self.look.auto_hide;
-                log_line(&format!("menu auto_hide={}", self.look.auto_hide));
-                // Lỗi ghi đã được log; vẫn áp cho phiên này.
-                let _ = save_appearance(&self.look);
-                self.island.set_auto_hide(self.look.auto_hide);
-            }
+            Some(MenuCmd::AutoHide) => self.toggle_auto_hide(),
             Some(MenuCmd::HideIsland) => self.toggle_visible(),
             Some(MenuCmd::Quit) => {
                 // Cùng đường với event Quit: thoát vòng lặp, dọn AppBar/island/khay, guard trả taskbar.
@@ -759,6 +784,29 @@ impl App {
                         audio::set_default_output(&id).map_err(|e| e.to_string())
                     });
                 }
+                Action::SetBrightness(percent) => {
+                    if let Err(e) = windypill_platform::brightness::set(percent) {
+                        log_line(&format!("brightness_set_failed {e}"));
+                    }
+                }
+                Action::SwitchDevice(id) => {
+                    // Gọi dịch vụ âm thanh ở luồng phụ, rồi đọc lại để ô hiện đúng điều Windows nhận.
+                    log_line("audio_switch_device");
+                    run_in_background(hwnd, self.panels.tag(dash::TAG_FILL), move || {
+                        if let Err(e) = audio::set_default_output(&id) {
+                            windypill_core::log::line(&format!("audio_switch_failed {e}"));
+                        }
+                        dashboard::read_fill()
+                    });
+                }
+                Action::Screenshot => {
+                    windypill_platform::screenshot::exclude_from_capture(self.island.hwnd(), true);
+                    self.capture_hidden = Some(std::time::Instant::now());
+                    if !windypill_platform::screenshot::open_snip() {
+                        self.end_capture(true);
+                        windypill_platform::toast::show("Chụp màn hình", "Không mở được công cụ chụp");
+                    }
+                }
                 Action::SetPowerMode(mode) => {
                     // Gọi dịch vụ nguồn: luồng phụ. Đọc lại chế độ sau khi đặt để bảng hiện đúng điều Windows nhận.
                     log_line(&format!("power_set_mode {mode:?}"));
@@ -808,17 +856,13 @@ impl App {
                         log_line("awake_failed");
                     }
                 }
-                Action::SetPin(on) => {
-                    let ok = self.pin_target.is_some_and(|w| windypill_platform::pinwin::set_pinned(w, on));
-                    if !ok {
-                        log_line("pin_failed");
-                        // Báo ô Ghim hoàn tác và hiện "Không ghim được" (việc nền rỗng chỉ để gửi tin về model).
-                        run_in_background(hwnd, self.panels.tag(dash::TAG_PIN_FAIL), || ());
-                    }
-                }
-                Action::PlainClipboard => {
-                    if !windypill_platform::plain_text::to_plain() {
-                        log_line("plain_text_failed");
+                Action::TransformClipboard(case) => {
+                    if windypill_platform::plain_text::transform(|s| case.apply(s)) {
+                        windypill_platform::toast::show("Text Transform", "Đã copy vào clipboard");
+                    } else {
+                        log_line("text_transform_failed");
+                        // Báo ô về "Clipboard trống" (việc nền rỗng chỉ để gửi tin về model).
+                        run_in_background(hwnd, self.panels.tag(dash::TAG_TEXT_EMPTY), || ());
                     }
                 }
                 Action::SetMic(m) => {
@@ -898,10 +942,34 @@ impl App {
                         }
                     });
                 }
-                Action::TileMenu { left, right, .. } => {
+                Action::SaveBoard(board) => {
+                    if let Err(e) = windypill_platform::save_board(&board) {
+                        log_line(&format!("board_save_failed {e}"));
+                    }
+                    self.board = board;
+                }
+                Action::GroupMenu => {
                     let (x, y) = cursor_pos();
                     self.island.set_menu_open(true);
-                    let cmd = show_tile_menu(self.island.hwnd(), x, y, left, right);
+                    let cmd = windypill_platform::show_group_menu(self.island.hwnd(), x, y);
+                    self.island.set_menu_open(false);
+                    if let Some(cmd) = cmd {
+                        self.panels.input(PanelInput::GroupMenuPick(cmd), &mut self.island);
+                    }
+                }
+                Action::BoardMenu => {
+                    let (x, y) = cursor_pos();
+                    self.island.set_menu_open(true);
+                    let cmd = show_board_menu(self.island.hwnd(), x, y);
+                    self.island.set_menu_open(false);
+                    if let Some(cmd) = cmd {
+                        self.panels.input(PanelInput::GroupMenuPick(cmd), &mut self.island);
+                    }
+                }
+                Action::TileMenu { groups, member, .. } => {
+                    let (x, y) = cursor_pos();
+                    self.island.set_menu_open(true);
+                    let cmd = show_tile_menu(self.island.hwnd(), x, y, &groups, member);
                     self.island.set_menu_open(false);
                     if let Some(cmd) = cmd {
                         self.panels.input(PanelInput::TileMenuPick(cmd), &mut self.island);
@@ -1004,10 +1072,28 @@ impl App {
         self.open_dashboard(focus_search, false);
     }
 
+    /// Alt+Shift+Space / vuốt trên đồng hồ: vào thẳng trang Tiện ích. `hotkey`: bấm lại khi đang ở đó thì thu.
+    fn show_tools(&mut self, hotkey: bool) {
+        if self.panels.open_kind() != Some(PanelKind::Dashboard) {
+            self.open_dashboard(hotkey, false);
+        } else if hotkey && self.panels.current_rows().iter().any(|r| matches!(r, windypill_core::panel::widgets::Row::TileGrid { .. })) {
+            self.panels.dismiss(&mut self.island);
+            return;
+        }
+        if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+            self.panels.input(PanelInput::ShowTools, &mut self.island);
+        }
+    }
+
     /// Mở dashboard (thay bảng đang mở nếu có). `tray`: mở thẳng màn `App chạy nền`.
     fn open_dashboard(&mut self, focus_search: bool, tray: bool) {
-        if !self.user_visible || self.fullscreen {
-            log_line(&format!("dashboard_skipped user_visible={} fullscreen={}", self.user_visible, self.fullscreen));
+        self.end_capture(false);
+        // Island đang bị ẩn: Alt+Space hiện lại (phím người dùng quen nhất), rồi mở dashboard như thường.
+        if !self.user_visible {
+            self.toggle_visible();
+        }
+        if self.fullscreen {
+            log_line("dashboard_skipped fullscreen");
             return;
         }
         // Đang mở (vd. mục `App chạy nền` của menu chuột phải): đóng rồi dựng lại ở màn mới; `toggle_with` sẽ đóng.
@@ -1024,17 +1110,18 @@ impl App {
         // Cờ thu nhỏ có thể cũ (shell hook không báo thu nhỏ): đọc lại một lượt khi mở.
         self.refresh_minimized();
         let (snapshot, layout, apps, footer) =
-            (dashboard::initial_snapshot(self.bt_present, self.user_timer, self.pin_info()), self.modules.clone(), self.list.apps(), self.footer);
+            (dashboard::initial_snapshot(self.bt_present, self.user_timer), self.modules.clone(), self.list.apps(), self.footer);
         let page_order = self.prefs.page_order.clone();
         self.hover_pending = None;
         self.hover_sent = None;
+        let board = self.board.clone();
         self.panels.toggle_with(
             PanelKind::Dashboard,
             move || {
                 let usage = windypill_core::usage::Usage::parse(&windypill_platform::usage_file::load());
                 let m = DashboardModel::new(snapshot, layout, apps, footer, focus_search, hotkey_failed)
                     .with_usage(usage)
-                    .with_page_order(&page_order);
+                    .with_board(board).with_page_order(&page_order);
                 Box::new(if tray { m.start_on_tray() } else { m })
             },
             &mut self.island,
@@ -1100,9 +1187,6 @@ impl App {
             self.list.apply(WinEvent::Minimized(wid, iconic));
         }
         let active = windows_watch::active_window();
-        if active.is_some() {
-            self.pin_target = active;
-        }
         self.list.apply(WinEvent::Activated(active));
         self.seeded_once = true;
         self.windows_dirty = true;
@@ -1115,7 +1199,6 @@ impl App {
         let mut active = None;
         if let WinEvent::Activated(Some(w)) = &e {
             active = Some(*w);
-            self.pin_target = Some(*w);
             // Cửa sổ lạ nhận focus (đổi desktop ảo, cửa sổ hiện muộn không bắt được): liệt kê lại.
             reseed = !self.list.windows().iter().any(|(x, _, _)| x == w);
         }
@@ -1229,8 +1312,8 @@ impl App {
     /// Rê widget của bảng (thô): mục tiêu mới phải đứng yên 400 ms mới tới model; `None` (rời đi, khe giữa thẻ,
     /// dải chết 3 DIP) đếm cùng timer nên dải thumbnail không biến mất khi chuột đi qua khe.
     fn hover_raw(&mut self, w: Option<WidgetId>) {
-        if self.panels.open_kind() != Some(PanelKind::Dashboard) {
-            return;
+        if w.is_some() {
+            self.end_capture(false);
         }
         let hwnd = self.island.hwnd();
         if w == self.hover_sent {
@@ -1251,11 +1334,41 @@ impl App {
 
     fn hover_tick(&mut self) {
         let Some(w) = self.hover_pending.take() else { return };
-        if self.panels.open_kind() != Some(PanelKind::Dashboard) {
-            return;
-        }
         self.hover_sent = w;
-        self.panels.input(PanelInput::Hover(w), &mut self.island);
+        if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+            self.panels.input(PanelInput::Hover(w), &mut self.island);
+        } else {
+            self.pill_hover(w);
+        }
+    }
+
+    /// Rê icon app ở cụm trái pill (viên thuốc giãn / bảng hệ thống, không phải dashboard): dải thumbnail các cửa sổ
+    /// của app đó, như ở dashboard. Rê xuống dải (thumbnail / `×`) thì giữ; ra ngoài thì bỏ.
+    fn pill_hover(&mut self, w: Option<WidgetId>) {
+        match w {
+            Some(id) if dash::thumb_index(id).is_some() => {}
+            Some(id) => {
+                let app = dash::cluster_index(id)
+                    .and_then(|i| self.cluster_keys.get(i).cloned())
+                    .and_then(|k| self.list.apps().into_iter().find(|a| a.app_key == k));
+                match app.filter(|a| !a.windows.is_empty()) {
+                    Some(a) => {
+                        self.pill_thumbs = a.windows.iter().map(|v| v.wid).collect();
+                        self.island.set_thumb_icon(Some(icon_key(&a.app_key)));
+                        self.island.show_thumbs(&self.pill_thumbs);
+                    }
+                    None => self.hide_pill_thumbs(),
+                }
+            }
+            None => self.hide_pill_thumbs(),
+        }
+    }
+
+    fn hide_pill_thumbs(&mut self) {
+        if !self.pill_thumbs.is_empty() {
+            self.pill_thumbs.clear();
+            self.island.hide_thumbs();
+        }
     }
 
     /// Island tự bỏ dải thumbnail: model coi như dải chưa hiện (ngay, không đợi timer).
@@ -1265,6 +1378,7 @@ impl App {
         }
         self.hover_pending = None;
         self.hover_sent = None;
+        self.pill_thumbs.clear();
         if self.panels.open_kind() == Some(PanelKind::Dashboard) {
             self.panels.input(PanelInput::Hover(None), &mut self.island);
         }
@@ -1304,17 +1418,6 @@ impl App {
     }
 
     /// Đặt (`Some(phút)`) hoặc huỷ hẹn giờ của người dùng.
-    /// Đích của ô Ghim cửa sổ: cửa sổ app dùng gần nhất còn sống (đã mất thì bỏ), đang ghim chưa, tên app.
-    fn pin_info(&mut self) -> Option<windypill_core::module::PinInfo> {
-        let w = self.pin_target?;
-        let Some(on) = windypill_platform::pinwin::is_pinned(w) else {
-            self.pin_target = None;
-            return None;
-        };
-        let name = self.list.windows().into_iter().find(|(x, _, _)| *x == w).map(|(_, _, app)| app)?;
-        Some(windypill_core::module::PinInfo { on, name, failed: false })
-    }
-
     fn set_user_timer(&mut self, minutes: Option<u32>) {
         let hwnd = self.island.hwnd();
         match minutes.filter(|m| *m > 0) {
@@ -1444,6 +1547,15 @@ impl App {
             Ev::Hit(..) => {}
             Ev::DashboardKey => self.toggle_dashboard(true),
             Ev::WakeKey => self.island.wake(),
+            Ev::AutoHideKey => self.toggle_auto_hide(),
+            Ev::ToolsKey => self.show_tools(true),
+            Ev::ClockSwipe => self.show_tools(false),
+            Ev::Resume => {
+                if !self.user_visible {
+                    log_line("resume_unhide");
+                    self.toggle_visible();
+                }
+            }
             Ev::WindowEvent(e) => self.window_event(e),
             Ev::ThumbHover(w) => self.hover_raw(w),
             Ev::ThumbsGone => self.thumbs_gone(),
@@ -1543,6 +1655,21 @@ impl App {
                     chord.set_text_capture(capture.then(|| self.island.hwnd()));
                 }
                 self.panels.on_keyboard_focus(on, &mut self.island);
+            }
+            // Bấm thumbnail / `×` của dải rê từ icon app trên pill (không có dashboard): chuyển tới / đóng cửa sổ.
+            Ev::Panel(PanelInput::Click(id)) if self.panels.open_kind() != Some(PanelKind::Dashboard) && dash::thumb_index(id).is_some() => {
+                if let Some((i, close)) = dash::thumb_index(id) {
+                    if let Some(wid) = self.pill_thumbs.get(i).copied() {
+                        if close {
+                            if !windows_watch::close_window(wid) {
+                                log_line(&format!("close_window_failed wid={wid:#x}"));
+                            }
+                        } else {
+                            self.switch_window(SwitchCmd::Activate(wid));
+                            self.hide_pill_thumbs();
+                        }
+                    }
+                }
             }
             Ev::Panel(i) => self.panels.input(i, &mut self.island),
             Ev::Posted(TAG_BT_PRESENT, payload) => {
@@ -1690,6 +1817,7 @@ fn sys_panel_of(kind: PanelKind) -> Option<SysPanel> {
         PanelKind::Battery => Some(SysPanel::Battery),
         PanelKind::Network => Some(SysPanel::Network),
         PanelKind::Bluetooth => Some(SysPanel::Bluetooth),
+        PanelKind::Brightness => Some(SysPanel::Brightness),
         PanelKind::Customize | PanelKind::Dashboard => None,
     }
 }
@@ -1839,6 +1967,7 @@ fn run(
     island.on_keyboard_focus(Box::new(|on| push(Ev::KeyboardFocus(on))));
     island.on_context_menu(Box::new(|x, y| push(Ev::ContextMenu(x, y))));
     island.on_panel_input(Box::new(|i| push(Ev::Panel(i))));
+    island.on_clock_swipe(Box::new(|| push(Ev::ClockSwipe)));
     island.on_panel_closed(Box::new(|| push(Ev::PanelClosed)));
     island.on_wheel(Box::new(|hit, delta| push(Ev::Wheel(hit, delta))));
     island.on_panel_hover(Box::new(|id| push(Ev::ThumbHover(id))));
@@ -1868,6 +1997,18 @@ fn run(
             }
             WM_HOTKEY if wparam.0 as i32 == DASHBOARD_HOTKEY_ID => {
                 push(Ev::DashboardKey);
+                handled
+            }
+            WM_HOTKEY if wparam.0 as i32 == windypill_platform::TOOLS_HOTKEY_ID => {
+                push(Ev::ToolsKey);
+                handled
+            }
+            WM_HOTKEY if wparam.0 as i32 == AUTOHIDE_HOTKEY_ID => {
+                push(Ev::AutoHideKey);
+                handled
+            }
+            WM_HOTKEY if wparam.0 as i32 == HIDE_HOTKEY_ID => {
+                push(Ev::Hotkey);
                 handled
             }
             WM_HOTKEY if wparam.0 as i32 == WAKE_HOTKEY_ID => {
@@ -1960,6 +2101,8 @@ fn run(
             }
             WM_POWERBROADCAST if matches!(wparam.0 as u32, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) => {
                 push(Ev::ClockTick);
+                // Máy thức dậy: island luôn hiện lại dù trước đó bị ẩn (quên phím tắt vẫn lấy lại được).
+                push(Ev::Resume);
                 None
             }
             // Hết phiên (đăng xuất/tắt máy/Restart Manager): tiến trình có thể bị dừng ngay sau khi
@@ -2015,7 +2158,7 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new(), toast_pending: false, user_timer: None, pin_target: None, prefs: load_prefs(), user_deadline: None, cluster_keys: Vec::new() };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, pill_thumbs: Vec::new(), capture_hidden: None, board: windypill_platform::load_board(), files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new(), toast_pending: false, user_timer: None, prefs: load_prefs(), user_deadline: None, cluster_keys: Vec::new() };
     app.refresh_tray();
     app.refresh_system();
     // Icon Bluetooth hiện khi luồng phụ báo có adapter và đọc xong trạng thái (WinRT chặn, không làm chậm khởi động).
@@ -2024,7 +2167,7 @@ fn run(
     log_line(&format!("ready_ms={}", ms_since_process_creation()));
     unsafe { SetTimer(Some(hwnd), REBROADCAST_TIMER, REBROADCAST_AFTER_MS, None) };
 
-    // 6. Phím tắt ` + Space: hook bàn phím trên luồng riêng, post WM_APP_HOTKEY về island
+    // 6. Hook bàn phím trên luồng riêng (bắt phím cho ô nhập; chord ` + Space đã tắt)
     //    (sống tới hết vòng lặp; Drop dừng và chờ luồng).
     let chord = match ChordHook::install(hwnd, WM_APP_HOTKEY) {
         Ok(h) => {

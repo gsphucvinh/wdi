@@ -3,7 +3,7 @@
 //! giao diện đã lưu. `auto_hide` không thuộc bảng này (menu chuột phải giữ nó; app ghi đè khi áp).
 
 use super::dashboard::{normalize_page_order, UiPrefs};
-use super::widgets::{Button, Row};
+use super::widgets::{Button, Row, Tone};
 use super::{Action, PanelInput, PanelKind, PanelModel, WidgetId};
 use crate::appearance::{
     Appearance, PillColor, LINE_THICKNESS_RANGE, LINE_WIDTH_RANGE, OPACITY_RANGE, PILL_HEIGHT_RANGE, PILL_WIDTH_RANGE,
@@ -217,6 +217,8 @@ impl PanelModel for CustomizeModel {
                 enabled: true,
             });
         }
+        // Phím tắt luôn hiện ở đây: lỡ ẩn island vẫn tra được cách hiện lại.
+        rows.push(Row::Status { text: "Phím tắt: Alt+Space mở dashboard · Alt+Shift+Space mở Tiện ích · Alt+` ẩn island · Win+` tự động ẩn".to_owned(), tone: Tone::Normal });
         rows.push(Row::Actions(vec![
             Button { id: REVERT, label: "Hoàn tác".to_owned(), enabled: self.dirty() },
             Button { id: APPLY, label: "Áp dụng".to_owned(), enabled: self.dirty() },

@@ -5,6 +5,10 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, VIRTUAL_KEY,
+    VK_MEDIA_NEXT_TRACK, VK_MEDIA_PREV_TRACK,
+};
 use windypill_core::log;
 use windypill_core::module::{MediaCmd, MediaInfo};
 
@@ -52,13 +56,30 @@ pub fn send(cmd: MediaCmd) -> bool {
             MediaCmd::Prev => session.TrySkipPreviousAsync()?.join(),
         }
     };
-    match inner() {
+    let ok = match inner() {
         Ok(ok) => ok,
         Err(e) => {
             log::line(&format!("media_send_failed {cmd:?} {e}"));
             false
         }
+    };
+    // Nhiều app (trình duyệt, vài trình phát) không nhận lệnh bài sau / trước qua phiên SMTC: gửi phím media như
+    // phím trên bàn phím, Windows chuyển cho phiên hiện tại.
+    if !ok && cmd != MediaCmd::PlayPause {
+        log::line(&format!("media_{cmd:?}_smtc_refused: media key fallback"));
+        return press_media_key(if cmd == MediaCmd::Next { VK_MEDIA_NEXT_TRACK } else { VK_MEDIA_PREV_TRACK });
     }
+    ok
+}
+
+/// Nhấn rồi thả một phím media.
+fn press_media_key(vk: VIRTUAL_KEY) -> bool {
+    let key = |flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
+    };
+    let inputs = [key(KEYBD_EVENT_FLAGS(0)), key(KEYEVENTF_KEYUP)];
+    unsafe { SendInput(&inputs, std::mem::size_of::<INPUT>() as i32) == inputs.len() as u32 }
 }
 
 /// Thử tay: `WINDYPILL_FAKE_MEDIA=1` giả một bài đang phát (không gọi Windows).

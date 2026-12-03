@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateDevice, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1DeviceContext5, ID2D1RenderTarget, ID2D1Image, ID2D1SolidColorBrush,
-    ID2D1SvgDocument, CLSID_D2D1Shadow, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    ID2D1SvgDocument, CLSID_D2D1Shadow, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
     D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_PRIMITIVE_BLEND_COPY, D2D1_PRIMITIVE_BLEND_SOURCE_OVER,
@@ -97,6 +97,8 @@ pub struct Frame<'a> {
     pub apps_hover: Option<usize>,
     /// Đếm ngược Hẹn giờ cạnh đồng hồ ("" = không có).
     pub countdown: &'a str,
+    /// Dải sáng khi vuốt trên đồng hồ: thời gian đã chạy 0..1.
+    pub swipe: Option<f32>,
 }
 
 const CLOCK_FONT_DIP: f32 = 13.5;
@@ -205,6 +207,8 @@ pub(crate) struct Brushes {
     /// Trắng 8% (nền ô điều khiển nhanh).
     pub(crate) tile: ID2D1SolidColorBrush,
     pub(crate) orange: ID2D1SolidColorBrush,
+    /// Cam 22% (nền badge đếm ngược Hẹn giờ).
+    pub(crate) orange_soft: ID2D1SolidColorBrush,
     /// Đỏ của huy hiệu thông báo (như taskbar).
     pub(crate) red: ID2D1SolidColorBrush,
     /// Màu nhấn 38% (hàng kết quả đang chọn).
@@ -444,6 +448,7 @@ impl Gfx {
                 sep: make(color(1.0, 1.0, 1.0, SEPARATOR_ALPHA))?,
                 tile: make(color(1.0, 1.0, 1.0, TILE_ALPHA))?,
                 orange: make(color(FLASH_ORANGE.0, FLASH_ORANGE.1, FLASH_ORANGE.2, 1.0))?,
+                orange_soft: make(color(FLASH_ORANGE.0, FLASH_ORANGE.1, FLASH_ORANGE.2, 0.22))?,
                 red: make(color(232.0 / 255.0, 17.0 / 255.0, 35.0 / 255.0, 1.0))?,
                 accent_soft: make(color(ACCENT.0, ACCENT.1, ACCENT.2, SELECTED_ALPHA))?,
                 tip: make(color(0.0, 0.0, 0.0, TIP_ALPHA))?,
@@ -654,7 +659,9 @@ impl Gfx {
         // Mọi thứ có thể lỗi được tạo trước BeginDraw; giữa BeginDraw và EndDraw không có `?`.
         self.brushes()?;
         let sys_docs: Vec<Option<ID2D1SvgDocument>> = f.sys.iter().map(|s| self.svg(s)).collect();
-        let timer_doc: Option<ID2D1SvgDocument> = if f.countdown.is_empty() { None } else { self.svg(windypill_core::module::TIMER_SVG) };
+        // Icon đồng hồ cát của badge đếm ngược: nét cam (cùng màu chữ), không phải trắng như đồng hồ.
+        let timer_doc: Option<ID2D1SvgDocument> =
+            if f.countdown.is_empty() { None } else { self.svg(&windypill_core::module::TIMER_SVG.replace("#fff", "#FF9F0A")) };
         // Icon SVG của các hàng bảng (cả bảng đang mờ đi), nạp/lấy từ bộ đệm trước BeginDraw.
         let mut panel_docs: HashMap<&str, ID2D1SvgDocument> = HashMap::new();
         for p in f.fading.iter().chain(f.flip_old.iter()).chain(f.panel.iter()) {
@@ -720,6 +727,33 @@ impl Gfx {
                     brushes.hair.SetOpacity(1.0);
                 }
 
+                // Hiệu ứng vuốt: một dải sáng cam mềm quét một lượt từ trái sang phải trong hàng đồng hồ rồi tắt hẳn.
+                if let Some(t) = f.swipe.filter(|t| (0.0..1.0).contains(t)) {
+                    let eased = t * t * (3.0 - 2.0 * t);
+                    let band = pill.width() * 0.6;
+                    let start = pill.left - band + (pill.width() + band) * eased;
+                    let envelope = (t / 0.15).min((1.0 - t) / 0.25).clamp(0.0, 1.0);
+                    // Dải ghép từ các lát dọc đậm dần vào giữa (mép mềm).
+                    const SLICES: usize = 24;
+                    for i in 0..SLICES {
+                        let k = (std::f32::consts::PI * (i as f32 + 0.5) / SLICES as f32).sin();
+                        let clip = D2D_RECT_F {
+                            left: (start + band * i as f32 / SLICES as f32).round().max(pill.left),
+                            top: pill.top,
+                            right: (start + band * (i + 1) as f32 / SLICES as f32).round().min(pill.right),
+                            bottom: pill.bottom.min(pill.top + f.idle.h * f.scale),
+                        };
+                        if clip.right <= clip.left {
+                            continue;
+                        }
+                        dc.PushAxisAlignedClip(&clip, D2D1_ANTIALIAS_MODE_ALIASED);
+                        brushes.orange.SetOpacity(0.46 * k * k * envelope);
+                        dc.FillRoundedRectangle(&rr, &brushes.orange);
+                        dc.PopAxisAlignedClip();
+                    }
+                    brushes.orange.SetOpacity(1.0);
+                }
+
                 let clock_a = clock_alpha(f.shape);
                 if clock_a >= 1.0 {
                     self.draw_text(f.clock, &fonts.clock, clock_rect_for(f.idle, f.shape, f.scale), &brushes.white);
@@ -730,19 +764,24 @@ impl Gfx {
                     dc.PopLayer();
                 }
 
-                // Đếm ngược Hẹn giờ: biểu tượng + `mm:ss` ngay phải chữ giờ (idle, giãn, bảng).
+                // Đếm ngược Hẹn giờ: badge viên thuốc nền cam nhạt (nhỏ hơn đồng hồ, khác màu để không lẫn với giờ)
+                // gồm icon đồng hồ cát + `mm:ss` cam, ngay phải chữ giờ (idle, giãn, bảng).
                 if !f.countdown.is_empty() && clock_a >= 1.0 {
                     let rect = countdown_rect(f.idle, f.shape, f.scale);
-                    let size = 12.0 * f.scale;
                     let mid = (rect.top + rect.bottom) / 2.0;
+                    let h = 16.0 * f.scale;
+                    let badge = RectF { left: rect.left, top: mid - h / 2.0, right: rect.right, bottom: mid + h / 2.0 };
+                    let pillr = D2D1_ROUNDED_RECT { rect: rf(badge), radiusX: h / 2.0, radiusY: h / 2.0 };
+                    dc.FillRoundedRectangle(&pillr, &brushes.orange_soft);
+                    let size = 10.0 * f.scale;
                     if let Some(doc) = &timer_doc {
                         let k = size / 24.0;
-                        dc.SetTransform(&(matrix(k, k, rect.left, mid - size / 2.0) * base));
+                        dc.SetTransform(&(matrix(k, k, badge.left + 6.0 * f.scale, mid - size / 2.0) * base));
                         dc.DrawSvgDocument(doc);
                         dc.SetTransform(&base);
                     }
-                    let text = RectF { left: rect.left + size + 4.0 * f.scale, ..rect };
-                    self.draw_text(f.countdown, &fonts.date, text, &brushes.white);
+                    let text = RectF { left: badge.left + (6.0 + 10.0 + 3.0) * f.scale, top: rect.top, right: badge.right, bottom: rect.bottom };
+                    self.draw_text(f.countdown, &fonts.date, text, &brushes.orange);
                 }
 
                 // Huy hiệu thông báo: vạch ngăn + icon app + số. Ở idle nằm vùng phải viên thuốc (mờ dần khi giãn);

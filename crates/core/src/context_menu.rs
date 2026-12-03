@@ -19,9 +19,9 @@ impl MenuCmd {
         MenuCmd::TaskManager,
         MenuCmd::QuickCustomize,
         MenuCmd::Tray,
-        MenuCmd::AutoHide,
         MenuCmd::Settings,
         MenuCmd::HideIsland,
+        MenuCmd::AutoHide,
         MenuCmd::Quit,
     ];
 
@@ -47,9 +47,9 @@ impl MenuCmd {
             MenuCmd::TaskManager => "Mở Task Manager",
             MenuCmd::QuickCustomize => "Tuỳ chỉnh nhanh…",
             MenuCmd::Tray => "App chạy nền",
-            MenuCmd::AutoHide => "Tự ẩn",
+            MenuCmd::AutoHide => "Tự động ẩn\tWin + `",
             MenuCmd::Settings => "Cài đặt WindyPill (sắp có)",
-            MenuCmd::HideIsland => "Ẩn island\t` + Space",
+            MenuCmd::HideIsland => "Ẩn\tAlt + `",
             MenuCmd::Quit => "Thoát và trả taskbar",
         }
     }
@@ -72,7 +72,7 @@ pub struct MenuState {
 }
 
 /// Sáu mục theo spec (bảy khi footer tắt: thêm App chạy nền), nhóm bằng đường kẻ:
-/// Task Manager | Tuỳ chỉnh, [App chạy nền], Tự ẩn, Cài đặt | Ẩn | Thoát.
+/// Task Manager | Tuỳ chỉnh, [App chạy nền], Cài đặt | Ẩn, Tự động ẩn | Thoát.
 pub fn island_menu(s: MenuState) -> Vec<MenuEntry> {
     let item = |cmd, enabled, checked| MenuEntry::Item { cmd, enabled, checked };
     let mut m = vec![
@@ -84,10 +84,10 @@ pub fn island_menu(s: MenuState) -> Vec<MenuEntry> {
         m.push(item(MenuCmd::Tray, true, false));
     }
     m.extend([
-        item(MenuCmd::AutoHide, true, s.auto_hide),
         item(MenuCmd::Settings, false, false),
         MenuEntry::Separator,
         item(MenuCmd::HideIsland, true, false),
+        item(MenuCmd::AutoHide, true, s.auto_hide),
         MenuEntry::Separator,
         item(MenuCmd::Quit, true, false),
     ]);
