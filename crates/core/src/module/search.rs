@@ -121,11 +121,45 @@ pub fn web_url(e: WebEngine, q: &str) -> String {
     format!("{base}{}", percent_encode(q))
 }
 
+/// Đuôi tên miền được nhận là địa chỉ web (danh sách hẹp để tên file như `a.txt`, `readme.md` không bị nhầm).
+const DOMAIN_ENDS: &[&str] =
+    &["com", "vn", "net", "org", "io", "dev", "ai", "app", "co", "jp", "edu", "gov", "info", "me", "xyz", "uk", "de", "fr", "cn", "kr"];
+
+/// URL để mở nếu cả chuỗi gõ là một địa chỉ web (`github.com/x`, `localhost:3000`, `https://…`).
+pub fn as_url(query: &str) -> Option<String> {
+    let q = query.trim();
+    if q.is_empty() || q.contains(char::is_whitespace) {
+        return None;
+    }
+    if crate::panel::bookmarks::is_web(q) {
+        return Some(q.to_owned());
+    }
+    let host = q.split(['/', '?', '#']).next()?;
+    let (name, port) = match host.split_once(':') {
+        Some((n, p)) if !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()) => (n, true),
+        Some(_) => return None,
+        None => (host, false),
+    };
+    if port && name.eq_ignore_ascii_case("localhost") {
+        return Some(format!("http://{q}"));
+    }
+    let labels: Vec<&str> = name.split('.').collect();
+    let plain = |l: &&str| !l.is_empty() && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    let end = labels.last()?.to_ascii_lowercase();
+    (labels.len() >= 2 && labels.iter().all(plain) && DOMAIN_ENDS.contains(&end.as_str())).then(|| format!("https://{q}"))
+}
+
 /// Nhóm kết quả, theo thứ tự hiển thị.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Group {
+    /// Kết quả phép tính, đứng đầu.
+    Calc,
     Windows,
     Apps,
+    /// Dấu trang khớp chữ gõ (dashboard chèn vào).
+    Bookmarks,
+    /// Chữ gõ là địa chỉ web.
+    Address,
     Settings,
     Commands,
     Files,
@@ -146,6 +180,10 @@ pub enum Target {
     /// Mở `search-ms:` trong Explorer (Windows Search tắt / lỗi).
     FilesFallback,
     Web(WebEngine),
+    /// Kết quả phép tính: chọn thì copy.
+    Calc(String),
+    /// Địa chỉ web mở thẳng.
+    Url(String),
     /// Hàng `Đang tìm…` của nhóm File: không chọn được, ↑/↓ bỏ qua.
     Pending,
 }
@@ -353,6 +391,12 @@ pub fn build_results_with_usage(
         }
     };
 
+    if let Some(n) = crate::calc::evaluate(query) {
+        push(
+            Group::Calc,
+            vec![SearchItem { target: Target::Calc(n.clone()), title: format!("= {n}"), secondary: "Enter để copy".to_owned() }],
+        );
+    }
     push(
         Group::Windows,
         ranked(query, &q, windows, |w| (w.1.clone(), w.2.clone()), 5, true, |w| usage.count(&w.2))
@@ -371,6 +415,12 @@ pub fn build_results_with_usage(
             })
             .collect(),
     );
+    if let Some(url) = as_url(query) {
+        push(
+            Group::Address,
+            vec![SearchItem { title: format!("Mở {}", query.trim()), secondary: String::new(), target: Target::Url(url) }],
+        );
+    }
     push(
         Group::Settings,
         ranked(query, &q, SETTINGS, |p| (p.title.to_owned(), p.keywords.to_owned()), 3, false, |_| 0)
@@ -384,7 +434,7 @@ pub fn build_results_with_usage(
     );
     push(
         Group::Commands,
-        ranked(query, &q, commands, |c| (c.title.clone(), c.module_title.to_owned()), 3, false, |_| 0)
+        ranked(query, &q, commands, |c| (c.title.clone(), format!("{}, {}", c.module_title, c.keywords)), 3, false, |_| 0)
             .into_iter()
             .map(|(c, _)| SearchItem {
                 target: Target::Command(c.cmd),

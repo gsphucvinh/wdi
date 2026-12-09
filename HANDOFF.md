@@ -1,13 +1,14 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-04 01:37
+Updated: 2026-12-10 01:58
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-1a đã merge `main`; 1b ở `feat/dashboard-modules`, 1c + 1d ở `feat/1c-modules` (commit cuối 6e04f25).
-Đợt A, folder tiện ích 1×1, kéo-thả, hoạt ảnh, hiệu ứng vuốt: đã build, test pass, đang chạy từ `target-1e`; **chưa commit**, Bill chưa thử bản mới nhất (kéo-thả bản trước đã ổn).
+1a đã merge `main`; 1b ở `feat/dashboard-modules`; đang đứng ở `feat/1c-modules` (commit f18cabe), mọi thứ sau đó chưa commit.
+Tối 12-08 thêm: ghi âm, máy tính + địa chỉ web trong ô tìm, dấu trang, đổi cỡ ảnh, quay màn hình, lịch sử clipboard, bấm giờ, Claude (token + context), thước đo, lịch, tải xuống, âm lượng từng app, ảnh bìa, ↑/↓ cuộn — Bill chưa thử.
+12-09: trang AI xong; đã sửa 17 lỗi UI/UX (đợt 1), rút gọn chữ và thêm gợi ý khi rê (đợt 2); 700 test xanh, release mới ở `target-1e`; đã xem ảnh trang Tiện ích và gợi ý khi rê trên app thật, đúng chỗ. Bill chưa thử.
 
 ## Decisions
 **Sản phẩm**
@@ -17,57 +18,62 @@ Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thư
 - Bluetooth không ghép đôi trong island (`BluetoothSetServiceState` từng làm tai nghe mất âm); mật khẩu Wi-Fi lấy phím qua hook (vượt EVKey)
 
 **Pill và dashboard**
-- Idle 128×26; rê 300 ms chỉ kéo dài; bấm hoặc Alt+Space mới mở dashboard 540 DIP; thu khi click ngoài, rời ra, ESC; app toàn màn hình thì thành vạch
-- Cụm trái = icon mọi app đang mở (tối đa 5, lăn/rê mép để cuộn), chấm đỏ số thông báo, bấm = xoá thông báo + chuyển cửa sổ, rê = thumbnail
-- Trang: Tìm + app, Tiện ích, Thông báo, Nhạc; lăn/chấm/mũi tên để lật; thứ tự đổi trong Cài đặt; cột thông báo và cột chấm tách vùng chuột
-- Tiện ích: mọi món một ô 1×1, kéo-thả (not cỡ 2×1/2×2: Bill bỏ); folder hình thư mục có tag tên, chuột phải vùng trống = "Nhóm mới" (spec `2026-12-04-group-folders-design.md`)
-- Alt+Shift+Space hoặc vuốt phải trên đồng hồ mở Tiện ích; hiệu ứng vuốt là lượt quét "giả" chậm rồi tắt (not bám theo tay); mở folder, kéo-thả phải có hoạt ảnh êm
-- Ẩn = Alt+`, Tự động ẩn = Win+`; phím tắt trong menu sát phải màu nhạt (`\t` trong nhãn, not ngoặc tròn); ẩn có toast, Alt+Space / thức dậy / chạy lại app hiện lại
-- Hẹn giờ: đếm ngược badge cam nhạt trên pill (cả lúc nghỉ) và trên ô; định dạng giờ chọn trong Settings
+- Idle 128×26; rê 300 ms chỉ kéo dài; bấm hoặc Alt+Space mới mở dashboard 540 DIP; thu khi click ngoài, rời ra, ESC; toàn màn hình thì thành vạch
+- Pill đóng: icon app có thông báo (≤ 3) bên trái đồng hồ; pill mở: đồng hồ đúng tâm, app mép trái (≤ 5), icon hệ thống mép phải
+- Chuột phải icon app = menu của app; chỗ trống = menu pill; "Thoát" hỏi lại (mặc định Huỷ)
+- "Kính mờ" = mẫu B "giọt kính" + lớp tối dưới mặt kính (`appearance.rs::glass_fill`, vẽ ở `gfx.rs`); không nhoè nền trên Win10
+- Bảng mở đậm hơn pill (giữ 1/4 độ trong, `panel_alpha`) để chữ phía sau không đọc lẫn
+- Thanh "Độ sáng" cho mọi theme: nền sáng thì chữ, icon đổi mực tối (`appearance.rs::dark_ink`); SVG phải viết màu đúng `#fff`; badge tool nền đặc
+- Ngày cạnh giờ dạng `09/12 | 01:20` (not thứ trong tuần: Bill bỏ); đổi bề rộng hàng 1 phải bố cục lại bảng đang mở (`refit_width`)
+- BẮT BUỘC: mở tool làm bảng đổi cỡ khiến chuột lọt ra ngoài thì không tự thu; chỉ thu khi click ngoài, ESC, hoặc chuột đã vào lại bảng rồi rê ra
+- Mỗi tool có icon riêng và pill đang chạy riêng, nhìn là biết tool nào; bấm đồng hồ đếm trên pill mở bảng của tool đang chạy; ô đang chạy ngầm đập viền hai nhịp rồi nghỉ (`widgets::heartbeat`)
+- Mọi icon của app dùng Lucide 1.89.0, nét 1.8 (`glyphs.rs`, `core_modules.rs`); đẹp, cân, không đè nét; đóng gói kèm `THIRD-PARTY-NOTICES.md`
+- "Chỉnh ảnh" theo spec đã duyệt: cửa sổ riêng ở tiến trình con `--edit` / `--pick`, lưu luôn tạo file mới (ảnh clipboard vào `Pictures\WindyPill`); đợt 1 xong (kèm hoàn tác), đợt 2 là ghi chú và che
+- Trang: Tìm + app, Tiện ích, Thông báo, Nhạc, AI; Tiện ích mọi món một ô 1×1, kéo-thả (not cỡ 2×1/2×2: Bill bỏ), chuột phải vùng trống = "Nhóm mới"
+- Alt+Shift+Space / vuốt phải trên đồng hồ mở Tiện ích; Ẩn = Alt+`, Tự động ẩn = Win+`; hẹn giờ đếm ngược cam trên pill
+- Chữ trên màn hình chỉ là tên, trạng thái, nút; giải thích vào gợi ý khi rê 0,5 giây (`panel/tips.rs`, ≤ 60 ký tự, không lặp tên); chữ về hậu quả (tắt máy, đang ghi, xoá) luôn hiện; mã lỗi Windows chỉ vào log (`platform::plain_error`)
+- Tuỳ chỉnh tự lưu, giữ "Hoàn tác" (not nút Áp dụng); tên tiếng Anh của ô giữ nguyên
 
 **Module**
-- Ô lõi: Wi-Fi, Bluetooth, Âm lượng, Pin, Đồng hồ, Nhạc, Hẹn giờ, Micro, Giữ máy thức, Text Transform (4 kiểu chữ, toast "Đã copy vào clipboard"), Chụp màn hình (`ms-screenclip:`, island loại khỏi ảnh), Độ sáng (màn laptop), Audio out / in (bấm mở danh sách, not xoay vòng)
-- Bỏ hẳn Ghim cửa sổ; nút trang Nhạc chỉ icon; chụp cuộn web là tính năng riêng cần spec; chụp thường dùng Snip (not tự làm công cụ sửa ảnh)
-- Thời tiết: icon + nhiệt độ bên phải đồng hồ pill nhỏ (nguồn dữ liệu xem Open)
-
-**Cách làm**
-- Trước khi build tính năng có UI viết hành vi cho Bill duyệt; spec không trả lời mà đổi thứ được build thì hỏi
-- Build release một lần, Bill thử tay ≤ 16 điểm; chỉ commit khi Bill bảo
-- UI clean nhất (ít chữ, icon, hiệu ứng, tự giải thích); thao tác càng ít càng tốt
+- Image to text: Tesseract (vie+eng) trong tiến trình con `--ocr`, thư mục `ocr\` cạnh exe (not OCR Windows: không đọc tiếng Việt); kết quả mở cửa sổ soạn chữ, không tự ghi clipboard; lấy màu: copy HEX không `#`, lịch sử 10 màu trong RAM; phím `Win+Shift+T/C/M` bắt bằng hook, không `RegisterHotKey`
+- Hẹn tắt máy: `InitiateSystemShutdownExW` không ép đóng app, bấm lại ô để huỷ
+- Bỏ hẳn Ghim cửa sổ và đổi tên file hàng loạt; chụp thường dùng Snip; chụp cuộn web cần spec riêng; thời tiết: icon + nhiệt độ phải đồng hồ (nguồn xem Open)
+- Trang AI vẽ từ `core::ai::AiSnapshot` (thêm AI mới = viết bộ đọc ở `platform`); % hạn mức tính bằng đơn vị quy đổi (`Tokens::units`) + "Hiệu chỉnh"; chip pill từ 80%, theo dõi log không timer (not status line: app desktop không chạy; not gọi API: cần mạng)
+- Trước khi build tính năng có UI viết hành vi cho Bill duyệt (đợt 12-08 Bill cho làm không hỏi); build release một lần, Bill thử tay ≤ 16 điểm; chỉ commit khi Bill bảo
 
 ## Roadmap
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn thử tay 7–15 của Task 11, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn; 1a · Bảng hệ thống
-3. [~] 1b · Dashboard + chuyển app + tìm + badge — còn đo RAM, merge
-4. [~] 1c + 1d · ô lõi, app trên pill, đếm ngược, trang Nhạc, đợt A, folder + kéo-thả — còn Bill thử, commit, đo, merge; ảnh bìa Nhạc, ↑/↓ cuộn Thông báo
-5. [ ] Module mới: chụp cuộn trang web, thời tiết, các mục trong `WDI — Overall Plan.md`
-6. [ ] Giai đoạn 2 · Thay taskbar
-7. [ ] Giai đoạn 3 · Tiện ích Windows; 4 · Online; 5 · Công cụ dev; 6 · Nâng cao và phát hành
+3. [~] 1b + 1c + 1d · dashboard, ô lõi, app trên pill, folder — còn Bill thử, merge
+4. [~] Module đã viết (OCR, lấy màu, hẹn tắt máy, đợt 12-08, trang AI) — còn test tổng thể, commit
+5. [ ] "Chỉnh ảnh" đợt 2 (bút, mũi tên, khung, tô sáng, chữ, số, che) — spec `docs/superpowers/specs/2026-12-09-chinh-anh-design.md`
+6. [ ] Còn trong `WDI — Overall Plan.md`: kệ file, status line Claude, chụp cuộn web, tải media, thời tiết
+7. [ ] Giai đoạn 2 · Thay taskbar
+8. [ ] Phát hành · plan UI/UX: đợt 1, 2 xong code, còn đợt 3 (chưa duyệt) và 8 cổng test · trang cài đặt, đóng gói (kèm `ocr\`, `VCRUNTIME140*.dll`, `MSVCP140.dll`), thử máy sạch
 
 ## Next session
-1. Phát triển module mới: đọc "Danh mục module" trong `WDI — Overall Plan.md`, chốt module với Bill (ứng viên đã hẹn: chụp cuộn trang web), viết spec cho Bill duyệt trước khi build
-2. Nhận kết quả Bill thử folder / hoạt ảnh / vuốt / menu trên `target-1e\release\windypill.exe`, sửa nếu có
-3. Khi Bill bảo: commit thay đổi trên `feat/1c-modules`
-4. Đo `tools/perf/measure.ps1` rồi merge 1b, 1c
+1. Chờ Bill thử 16 điểm trong `docs/spike/test-tong-the.md`, sửa lỗi Bill báo (viết test trước)
+2. Chạy cổng test 1–4 của `docs/superpowers/plans/2026-12-09-ui-ux-truoc-dong-goi.md` (mục "Plan test")
+3. Commit khi Bill bảo, rồi merge 1b, 1c
+4. Hỏi Bill có làm đợt 3 không (lần đầu mở, icon và phiên bản exe, tương phản, phím)
 
 ## Open
-- Thời tiết cần mạng, trái "0 request mạng": nguồn nào, cập nhật bao lâu, vị trí lấy từ đâu? Pill nhỏ chật khi có app + đếm ngược + thời tiết: ưu tiên gì? Chặn thời tiết.
-- Bỏ qua quảng cáo YouTube: đề xuất spike UI Automation (SMTC không làm được), Bill chưa trả lời, chưa nói trình duyệt. Không chặn gì.
+- Phát hành thương mại thì có ký số không? (quyết định đang có: cá nhân, không ký). Chặn phát hành.
+- Thời tiết cần mạng, trái "0 request mạng": nguồn nào, cập nhật bao lâu, vị trí từ đâu? Chặn thời tiết.
 - Khay thiếu app không đăng ký lại sau TaskbarCreated: đề xuất đọc toolbar khay Explorer — chờ duyệt. Chặn giai đoạn 2.
-- Giữ máy thức có hẹn tự tắt không; > 6 cửa sổ hiện thế nào; UI khi mở app lỗi. Không chặn gì.
+- PowerToys trên máy còn bật FancyZones, Peek, Find My Mouse: cần cái nào trước khi gỡ? (Image Resizer đã có bản thay; PowerRename không còn.)
 
 ## Watch out
-- Git Bash hỏng fork: dùng PowerShell; file nguồn CRLF (riêng `plain_text.rs` LF); commit message ghi file UTF-8 không BOM rồi `git commit -F`
-- Không `Stop-Process` WindyPill: set event `Local\WindyPill.Quit`; kẹt taskbar thì `windypill.exe --restore`; build `--target-dir target-1e` (thoát app trước); không `cargo clean`
-- Warning test có sẵn: `cluster_id` (test `island.rs`), `TIMER` (`modules_store.rs`)
-- Không dùng `f32::clamp` với cận tính ra (panic trong wndproc); callback hệ thống bọc `worker::guard_callback`
-- windows-rs 0.62: `CreateBitmap`/`DrawText` trùng tên — ép `&ID2D1DeviceContext` / `&ID2D1RenderTarget`; `GlobalFree` ở `Win32::Foundation`
-- `TAG_*` trong `panel/dashboard.rs` không được trùng (test `dashboard_tags_are_distinct`); timer island mới phải khác 1–6, 8
-- PowerShell `-replace` không phân biệt hoa thường (dùng `[regex]::Replace`); phím mũi tên chỉ tới model khi ô tìm có focus
-- Giả lập: `WINDYPILL_FAKE_NOTIFS=30`, `WINDYPILL_FAKE_MEDIA=1`
+- Test và agent không bao giờ gọi lệnh tắt máy thật, không tự thu micro của người dùng
+- Transcript Claude chỉ ghi hạn mức (`quotaLimits`) khi bị chặn; hiệu chỉnh lưu ở `%LOCALAPPDATA%\WindyPill\ai-limits.txt`; số thật của gói để đối chiếu: tool `get_usage` của app Claude
+- Tự thử UI: computer-use không cấp quyền cho exe chưa cài; `PostMessage` tới cửa sổ lớp `WindyPillIsland` (`WM_HOTKEY` id 0x5750, `WM_KEYDOWN`, `WM_CHAR`) rồi chụp đúng vùng cửa sổ đó bằng `CopyFromScreen` (`PrintWindow` ra đen); hotkey giả chỉ giành được focus ở lần mở đầu sau khi khởi động app; chuột giả làm bảng tự đóng khi rời màn gõ chữ: không phải lỗi app
+- Git Bash hỏng fork: dùng PowerShell; file nguồn CRLF (file mới đợt này LF); commit message ghi file UTF-8 không BOM rồi `git commit -F`; trong chuỗi nháy kép PowerShell backtick bị ăn, chèn mã phải nhân đôi
+- Không `Stop-Process` WindyPill: set event `Local\WindyPill.Quit`; build `--target-dir target-1e` (thoát app trước); không `cargo clean`; release vào thư mục mới phải chạy `tools\ocr\fetch.ps1 -Out <thư mục exe>\ocr` (tải ~10 MB)
+- Hook LL: PowerToys khởi động sau có thể giành phím; phím tiêm cho qua nên không tự test được phím tắt hook; Ctrl+Alt+Space bị app khác giữ
+- Không dùng `f32::clamp` với cận tính ra; callback hệ thống bọc `worker::guard_callback`; timer island mới phải khác 1–6, 8–10 và thêm vào bộ lọc `WM_TIMER` của `wndproc` (từng sót 6 và 8); `TAG_*` không trùng nhau giữa `panel/*.rs` (0x0F10–0x0F90 đã dùng); `Clipboard` WinRT phải gọi từ luồng STA (MTA trả 0x8000001D)
+- Thêm ô mới: sửa `registry.rs`, `core_modules.rs`, `dashboard.rs`, `PanelKind` + `geometry.rs` + `main.rs`, `Action` mới thêm vào danh sách chuyển tiếp ở `panels.rs`; 4 file test liệt kê ô; thêm trang: 3 file test đếm số trang (cả `panels.rs`); ô gõ trong bảng ngoài dashboard dùng `Row::Search` (bảng phải đủ ngắn để không cuộn)
 
 ## Pointers
-- `docs/superpowers/specs/` — spec 1b, 1d, đợt A, folder; `docs/spike/manual-test-1c.md` — điểm thử tay
-- `crates/core/src/module/{core_modules,registry,groups,search}.rs` — ô, folder, tìm; `crates/core/src/panel/{dashboard,layout}.rs` — model, lưới, chuyển động
-- `crates/render/src/{island,gfx,panel_draw}.rs` — vẽ, hoạt ảnh (`Flip`, `Glide`, `SwipeFx`); `apps/windypill/src/{main,dashboard,panels}.rs`
-- `WDI — Overall Plan.md` (gốc repo, chưa commit) — kế hoạch tổng; `tools/perf/measure.ps1` — đo RAM/CPU
+- `docs/spike/manual-test-*.md` — điểm thử tay (`-1c`, `-2026-12-08`, `-pill-polish`, `-editor-pill`, `-ocr-color`, `-ai-page` chưa có kết quả theo số điểm); `docs/superpowers/specs|plans/` — spec và plan; `refs/backup/pre-2026-12-08-evening`, `refs/backup/pre-ai-page`, `refs/backup/pre-ui-ux` — ảnh chụp cây làm việc trước đợt 12-08 / trước khi gỡ đổi tên / trước đợt sửa UI/UX
+- `crates/core/src/` — logic, model; `crates/platform/src/` — Win32; `crates/render/src/` — vẽ; `apps/windypill/src/` — nối dây
+- `WDI — Overall Plan.md` (gốc repo, chưa commit) — kế hoạch tổng

@@ -19,10 +19,22 @@ pub const SCREENSHOT: ModuleId = ModuleId("screenshot");
 pub const BRIGHTNESS: ModuleId = ModuleId("brightness");
 pub const AUDIO_OUT: ModuleId = ModuleId("audioout");
 pub const AUDIO_IN: ModuleId = ModuleId("audioin");
+pub const OCR: ModuleId = ModuleId("ocr");
+pub const PICKCOLOR: ModuleId = ModuleId("pickcolor");
+pub const SHUTDOWN: ModuleId = ModuleId("shutdown");
+pub const RULER: ModuleId = ModuleId("ruler");
+pub const DOWNLOADS: ModuleId = ModuleId("downloads");
+pub const CLAUDE: ModuleId = ModuleId("claude");
+pub const BOOKMARKS: ModuleId = ModuleId("bookmarks");
+pub const STOPWATCH: ModuleId = ModuleId("stopwatch");
+pub const RECORDER: ModuleId = ModuleId("recorder");
+pub const RESIZE: ModuleId = ModuleId("resize");
+pub const SCREENREC: ModuleId = ModuleId("screenrec");
+pub const CLIPHIST: ModuleId = ModuleId("cliphist");
 
 /// Module nhóm Lõi, theo thứ tự mặc định. Lõi chỉ có Ẩn / Ghim.
-pub const CORE: [ModuleId; 14] =
-    [WIFI, BLUETOOTH, VOLUME, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE, TEXTFX, SCREENSHOT, BRIGHTNESS, AUDIO_OUT, AUDIO_IN];
+pub const CORE: [ModuleId; 26] =
+    [WIFI, BLUETOOTH, VOLUME, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE, TEXTFX, SCREENSHOT, BRIGHTNESS, AUDIO_OUT, AUDIO_IN, OCR, PICKCOLOR, SHUTDOWN, RULER, DOWNLOADS, CLAUDE, BOOKMARKS, STOPWATCH, RECORDER, RESIZE, SCREENREC, CLIPHIST];
 
 fn is_core(id: ModuleId) -> bool {
     CORE.contains(&id)

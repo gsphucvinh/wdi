@@ -2,8 +2,8 @@
 //! không dấu dùng chung cho tìm kiếm đa năng.
 
 use super::registry::{
-    ModuleId, AUDIO_IN, AUDIO_OUT, AWAKE, BATTERY, BLUETOOTH, BRIGHTNESS, CLOCK, MEDIA, MIC, SCREENSHOT, TEXTFX, TIMER, VOLUME,
-    WIFI,
+    ModuleId, AUDIO_IN, AUDIO_OUT, AWAKE, BATTERY, BLUETOOTH, BRIGHTNESS, CLOCK, MEDIA, MIC, SCREENSHOT, SHUTDOWN, TEXTFX, TIMER, VOLUME,
+    WIFI, OCR, PICKCOLOR, RULER, DOWNLOADS, CLAUDE, BOOKMARKS, STOPWATCH, RECORDER, RESIZE, SCREENREC, CLIPHIST,
 };
 use crate::glyphs::{battery_svg, bluetooth_svg, volume_svg, wifi_svg, BtGlyph};
 use crate::panel::volume::OutputDevice;
@@ -45,6 +45,27 @@ pub struct SysSnapshot {
     pub inputs: Option<Vec<OutputDevice>>,
     /// Độ sáng màn hình laptop.
     pub brightness: Brightness,
+    /// Đủ file OCR cạnh exe (ô Trích chữ).
+    pub ocr_ready: bool,
+    /// Giờ (giờ, phút cục bộ) máy sẽ tắt theo lịch đã hẹn; `None` = không hẹn.
+    pub shutdown_at: Option<(u8, u8)>,
+    /// Đang bấm giờ / ghi âm / quay màn hình (trạng thái của chính WindyPill).
+    pub stopwatch_on: bool,
+    pub recording: bool,
+    pub screen_recording: bool,
+}
+
+/// Tool này đang chạy ngầm không.
+pub fn is_running(id: ModuleId, s: &SysSnapshot) -> bool {
+    match id {
+        TIMER => s.timer.is_some(),
+        SHUTDOWN => s.shutdown_at.is_some(),
+        STOPWATCH => s.stopwatch_on,
+        RECORDER => s.recording,
+        SCREENREC => s.screen_recording,
+        AWAKE => s.awake,
+        _ => false,
+    }
 }
 
 /// Độ sáng màn hình laptop.
@@ -65,8 +86,6 @@ pub enum ClipState {
     /// Clipboard có chữ, chưa chuyển.
     #[default]
     Ready,
-    /// Vừa chuyển xong.
-    Done,
     /// Clipboard không có chữ (ảnh, tệp, trống).
     NoText,
 }
@@ -77,6 +96,8 @@ pub struct MediaInfo {
     pub title: String,
     pub artist: String,
     pub playing: bool,
+    /// Khoá ảnh bìa trong cache icon của island; `None` = phiên không có ảnh.
+    pub art: Option<u64>,
 }
 
 /// Lệnh điều khiển nhạc.
@@ -100,6 +121,24 @@ pub struct TimerInfo {
 pub fn countdown_text(secs: u32) -> String {
     let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
     if h > 0 { format!("{h}:{m:02}:{s:02}") } else { format!("{m:02}:{s:02}") }
+}
+
+/// Số phút gõ vào ô hẹn tắt máy: số nguyên 1..=1440 (tối đa một ngày), bỏ khoảng trắng hai đầu.
+pub fn shutdown_minutes(text: &str) -> Option<u32> {
+    text.trim().parse::<u32>().ok().filter(|m| (1..=24 * 60).contains(m))
+}
+
+/// Lịch tắt đã lưu còn hiệu lực không (giây Unix): chưa tới giờ `at`, và máy chưa khởi động lại từ lúc đặt
+/// `set_at` (`boot` = lúc khởi động). Tắt máy kiểu Fast Startup giữ nguyên đồng hồ khởi động, nên còn cần
+/// `same_logon`: vẫn đúng phiên đăng nhập lúc đặt.
+pub fn pending_shutdown(at: u64, set_at: u64, now: u64, boot: u64, same_logon: bool) -> Option<u64> {
+    (same_logon && at > now && set_at >= boot).then_some(at)
+}
+
+/// Sau khi huỷ, có xoá lịch đã lưu không: chỉ khi Windows huỷ được (`None`) hoặc báo không có lịch nào
+/// (1116 `ERROR_NO_SHUTDOWN_IN_PROGRESS`). Lỗi khác thì máy vẫn sẽ tắt, ô phải còn báo.
+pub fn cancel_clears_plan(win32_error: Option<u32>) -> bool {
+    matches!(win32_error, None | Some(1116))
 }
 
 /// Số phút của hẹn giờ bấm ô (không chọn): kiểu Pomodoro ngắn.
@@ -159,15 +198,19 @@ pub enum Cmd {
     Media(MediaCmd),
     /// Đặt hẹn giờ `n` phút; `None` = huỷ.
     Timer(Option<u32>),
-    /// Tắt (	rue) / bật (alse) tiếng micro.
+    /// Tắt (`true`) / bật (`false`) tiếng micro.
     MicMute(bool),
-    /// Bật (	rue) / tắt giữ máy thức.
+    /// Bật (`true`) / tắt giữ máy thức.
     Awake(bool),
     /// Đổi kiểu chữ của clipboard (chỉ còn chữ thuần).
     Text(TextCase),
     /// Chọn loa ra / micro thứ `n` trong snapshot làm mặc định.
     Output(u8),
     Input(u8),
+    /// Lấy màu trên màn hình.
+    PickColor,
+    /// Hẹn tắt máy sau `n` phút; `None` = huỷ lịch.
+    Shutdown(Option<u32>),
 }
 
 /// Kiểu chữ của Text Transform.
@@ -245,6 +288,8 @@ pub struct CommandSpec {
     pub title: String,
     /// Tên module (dòng phụ của hàng lệnh, cũng dùng để khớp).
     pub module_title: &'static str,
+    /// Từ khác để tìm ra lệnh (tên cũ, tiếng Anh), không hiện.
+    pub keywords: &'static str,
 }
 
 /// Tên hiển thị của module.
@@ -264,39 +309,97 @@ pub fn title(id: ModuleId) -> &'static str {
         BRIGHTNESS => "Độ sáng",
         AUDIO_OUT => "Audio out",
         AUDIO_IN => "Audio in",
+        OCR => "Image to text",
+        PICKCOLOR => "Lấy màu",
+        SHUTDOWN => "Hẹn tắt máy",
+        RULER => "Thước đo",
+        DOWNLOADS => "Tải xuống",
+        CLAUDE => "Claude",
+        BOOKMARKS => "Dấu trang",
+        STOPWATCH => "Bấm giờ",
+        RECORDER => "Ghi âm",
+        RESIZE => "Chỉnh ảnh",
+        SCREENREC => "Quay màn hình",
+        CLIPHIST => "Clipboard",
         ModuleId(other) => other,
     }
 }
 
-const CLOCK_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>"##;
+/// Icon Lucide 1.89.0 (ISC, xem `THIRD-PARTY-NOTICES.md`): chỉ chép phần thân, nét 1.8 như các glyph khác.
+macro_rules! lucide {
+    ($body:literal) => {
+        concat!(r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"##, $body, "</svg>")
+    };
+}
 
-const NOTE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg>"##;
+/// Như `lucide!` nhưng mờ (ô không bấm được).
+macro_rules! lucide_dim {
+    ($body:literal) => {
+        concat!(r##"<svg opacity="0.4" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">"##, $body, "</svg>")
+    };
+}
 
-pub const TIMER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h12M6 21h12M7 3c0 5 5 6 5 9s-5 4-5 9M17 3c0 5-5 6-5 9s5 4 5 9"/></svg>"##;
+const CLOCK_SVG: &str = lucide!(r##"<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>"##);
 
-const MIC_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>"##;
+const NOTE_SVG: &str = lucide!(r##"<path d="M21 16V3a1 1 0 0 0-1.28-.96l-10 2.917a1 1 0 0 0-.72.96V19"/><circle cx="18" cy="16" r="3"/><circle cx="6" cy="19" r="3"/>"##);
 
-const MIC_OFF_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M3 3l18 18"/></svg>"##;
+pub const TIMER_SVG: &str = lucide!(r##"<path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/>"##);
 
-const AWAKE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 17h10a4 4 0 0 0 .5-8 5.5 5.5 0 0 0-10.7 1A3.6 3.6 0 0 0 7 17z"/></svg>"##;
+const MIC_SVG: &str = lucide!(r##"<path d="M12 19v3"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><rect x="9" y="2" width="6" height="13" rx="3"/>"##);
+
+const MIC_OFF_SVG: &str = lucide!(r##"<path d="M12 19v3"/><path d="M15 9.34V5a3 3 0 0 0-5.68-1.33"/><path d="M16.95 16.95A7 7 0 0 1 5 12v-2"/><path d="M18.89 13.23A7 7 0 0 0 19 12v-2"/><path d="m2 2 20 20"/><path d="M9 9v3a3 3 0 0 0 5.12 2.12"/>"##);
+
+const AWAKE_SVG: &str = lucide!(r##"<path d="M10 2v2"/><path d="M14 2v2"/><path d="M16 8a1 1 0 0 1 1 1v8a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4V9a1 1 0 0 1 1-1h14a4 4 0 1 1 0 8h-1"/><path d="M6 2v2"/>"##);
 
 
 /// Text Transform: chữ "Aa".
-const TEXT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18L8 6l5 12M4.8 14h6.4"/><path d="M15 18v-6.5a2.5 2.5 0 0 1 5 0V18M15 15h5"/></svg>"##;
-
-/// Vừa đổi xong: dấu tích.
-const TEXT_DONE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>"##;
+const TEXT_SVG: &str = lucide!(r##"<path d="m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16"/><path d="M22 9v7"/><path d="M3.304 13h6.392"/><circle cx="18.5" cy="12.5" r="3.5"/>"##);
 
 /// Clipboard không có chữ: "Aa" mờ.
-const TEXT_OFF_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity="0.4"><path d="M3 18L8 6l5 12M4.8 14h6.4"/><path d="M15 18v-6.5a2.5 2.5 0 0 1 5 0V18M15 15h5"/></svg>"##;
-const SHOT_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16"/><circle cx="12" cy="12" r="3.2"/></svg>"##;
+const TEXT_OFF_SVG: &str = lucide_dim!(r##"<path d="m2 16 4.039-9.69a.5.5 0 0 1 .923 0L11 16"/><path d="M22 9v7"/><path d="M3.304 13h6.392"/><circle cx="18.5" cy="12.5" r="3.5"/>"##);
+const SHOT_SVG: &str = lucide!(r##"<path d="M13.997 4a2 2 0 0 1 1.76 1.05l.486.9A2 2 0 0 0 18.003 7H20a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2h1.997a2 2 0 0 0 1.759-1.048l.489-.904A2 2 0 0 1 10.004 4z"/><circle cx="12" cy="13" r="3"/>"##);
 
-pub const SUN_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5V5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3L7 7M17 17l1.7 1.7M18.7 5.3L17 7M7 17l-1.7 1.7"/></svg>"##;
+pub const SUN_SVG: &str = lucide!(r##"<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>"##);
 
-const HEADPHONE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18v-6a8 8 0 0 1 16 0v6"/><rect x="4" y="14" width="4" height="6" rx="1.5"/><rect x="16" y="14" width="4" height="6" rx="1.5"/></svg>"##;
+const HEADPHONE_SVG: &str = lucide!(r##"<path d="M3 14h3a2 2 0 0 1 2 2v3a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7a9 9 0 0 1 18 0v7a2 2 0 0 1-2 2h-1a2 2 0 0 1-2-2v-3a2 2 0 0 1 2-2h3"/>"##);
 
-/// Ô đầu vào: micro kèm mũi tên đổi (phân biệt với ô tắt/bật Micro).
-const MIC_SWAP_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="6" height="11" rx="3"/><path d="M2.5 11a5.5 5.5 0 0 0 11 0M8 16.5V21M15 8h6l-2-2M21 13h-6l2 2"/></svg>"##;
+/// Ô đầu vào: micro cầm tay (phân biệt với ô tắt/bật Micro).
+const MIC_SWAP_SVG: &str = lucide!(r##"<path d="m11 7.601-5.994 8.19a1 1 0 0 0 .1 1.298l.817.818a1 1 0 0 0 1.314.087L15.09 12"/><path d="M16.5 21.174C15.5 20.5 14.372 20 13 20c-2.058 0-3.928 2.356-6 2s-2.775-3.369-1.5-4.5"/><circle cx="16" cy="7" r="5"/>"##);
+
+/// Trích chữ: khung quét quanh các dòng chữ.
+const OCR_SVG: &str = lucide!(r##"<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8h8"/><path d="M7 12h10"/><path d="M7 16h6"/>"##);
+
+/// Lấy màu: ống hút.
+const PICK_SVG: &str = lucide!(r##"<path d="m12 9-8.414 8.414A2 2 0 0 0 3 18.828v1.344a2 2 0 0 1-.586 1.414A2 2 0 0 1 3.828 21h1.344a2 2 0 0 0 1.414-.586L15 12"/><path d="m18 9 .4.4a1 1 0 1 1-3 3l-3.8-3.8a1 1 0 1 1 3-3l.4.4 3.4-3.4a1 1 0 1 1 3 3z"/><path d="m2 22 .414-.414"/>"##);
+
+/// Hẹn tắt máy: biểu tượng nguồn.
+pub(crate) const SHUTDOWN_SVG: &str = lucide!(r##"<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>"##);
+
+/// Thước đo: thước kẻ chéo có vạch.
+const RULER_SVG: &str = lucide!(r##"<path d="M21.3 15.3a2.4 2.4 0 0 1 0 3.4l-2.6 2.6a2.4 2.4 0 0 1-3.4 0L2.7 8.7a2.41 2.41 0 0 1 0-3.4l2.6-2.6a2.41 2.41 0 0 1 3.4 0Z"/><path d="m14.5 12.5 2-2"/><path d="m11.5 9.5 2-2"/><path d="m8.5 6.5 2-2"/><path d="m17.5 15.5 2-2"/>"##);
+
+/// Tải xuống: mũi tên xuống khay.
+const DOWNLOAD_SVG: &str = lucide!(r##"<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>"##);
+
+/// Claude: tia lấp lánh.
+pub(crate) const CLAUDE_SVG: &str = lucide!(r##"<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/>"##);
+
+/// Dấu trang: dải đánh dấu.
+const BOOKMARK_SVG: &str = lucide!(r##"<path d="M17 3a2 2 0 0 1 2 2v15a1 1 0 0 1-1.496.868l-4.512-2.578a2 2 0 0 0-1.984 0l-4.512 2.578A1 1 0 0 1 5 20V5a2 2 0 0 1 2-2z"/>"##);
+
+/// Bấm giờ: đồng hồ bấm tay.
+pub(crate) const STOPWATCH_SVG: &str = lucide!(r##"<line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/>"##);
+
+/// Ghi âm: sóng âm.
+pub(crate) const RECORDER_SVG: &str = lucide!(r##"<path d="M2 10v3"/><path d="M6 6v11"/><path d="M10 3v18"/><path d="M14 8v7"/><path d="M18 5v13"/><path d="M22 10v3"/>"##);
+
+/// Chỉnh ảnh: khung cắt.
+const RESIZE_SVG: &str = lucide!(r##"<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/>"##);
+
+pub(crate) const SCREENREC_SVG: &str = lucide!(r##"<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>"##);
+
+
+const CLIPHIST_SVG: &str = lucide!(r##"<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/>"##);
 
 /// Làm mờ icon (ô không bấm được).
 fn dim(svg: &str) -> String {
@@ -365,7 +468,7 @@ pub fn tile(id: ModuleId, s: &SysSnapshot) -> Option<TileSpec> {
         }
         TIMER => {
             let sub = match s.timer {
-                None => format!("Chạm để đặt {TIMER_DEFAULT_MIN} phút"),
+                None => String::new(),
                 Some(TimerInfo { remaining_secs: Some(s), .. }) => format!("Còn {}", countdown_text(s)),
                 Some(TimerInfo { ends_at: Some((h, m)), .. }) => format!("Xong lúc {h:02}:{m:02}"),
                 Some(TimerInfo { minutes, .. }) => format!("Đã đặt {minutes} phút"),
@@ -378,15 +481,14 @@ pub fn tile(id: ModuleId, s: &SysSnapshot) -> Option<TileSpec> {
             Some(false) => (MIC_SVG.to_owned(), "Đang bật".to_owned()),
         },
         AWAKE => {
-            let sub = if s.awake { "Đang giữ thức" } else { "Chạm để giữ thức" };
+            let sub = if s.awake { "Bật" } else { "" };
             (AWAKE_SVG.to_owned(), sub.to_owned())
         }
         TEXTFX => match s.clip {
-            ClipState::Ready => (TEXT_SVG.to_owned(), "Clipboard".to_owned()),
-            ClipState::Done => (TEXT_DONE_SVG.to_owned(), "Đã xong".to_owned()),
-            ClipState::NoText => (TEXT_OFF_SVG.to_owned(), "Clipboard trống".to_owned()),
+            ClipState::Ready => (TEXT_SVG.to_owned(), String::new()),
+            ClipState::NoText => (TEXT_OFF_SVG.to_owned(), "Không có chữ".to_owned()),
         },
-        SCREENSHOT => (SHOT_SVG.to_owned(), "Chọn vùng".to_owned()),
+        SCREENSHOT => (SHOT_SVG.to_owned(), String::new()),
         BRIGHTNESS => match s.brightness {
             Brightness::Pending => (SUN_SVG.to_owned(), PENDING.to_owned()),
             Brightness::Unsupported => (dim(SUN_SVG), "Không chỉnh được".to_owned()),
@@ -394,6 +496,25 @@ pub fn tile(id: ModuleId, s: &SysSnapshot) -> Option<TileSpec> {
         },
         AUDIO_OUT => device_tile(HEADPHONE_SVG, &s.outputs),
         AUDIO_IN => device_tile(MIC_SWAP_SVG, &s.inputs),
+        OCR if s.ocr_ready => (OCR_SVG.to_owned(), String::new()),
+        OCR => (dim(OCR_SVG), "Thiếu bộ OCR".to_owned()),
+        PICKCOLOR => (PICK_SVG.to_owned(), String::new()),
+        RULER => (RULER_SVG.to_owned(), String::new()),
+        DOWNLOADS => (DOWNLOAD_SVG.to_owned(), String::new()),
+        CLAUDE => (CLAUDE_SVG.to_owned(), String::new()),
+        BOOKMARKS => (BOOKMARK_SVG.to_owned(), String::new()),
+        STOPWATCH => (STOPWATCH_SVG.to_owned(), String::new()),
+        RECORDER => (RECORDER_SVG.to_owned(), String::new()),
+        RESIZE => (RESIZE_SVG.to_owned(), String::new()),
+        SCREENREC => (SCREENREC_SVG.to_owned(), String::new()),
+        CLIPHIST => (CLIPHIST_SVG.to_owned(), String::new()),
+        SHUTDOWN => {
+            let sub = match s.shutdown_at {
+                Some((h, m)) => format!("Tắt lúc {h:02}:{m:02}"),
+                None => String::new(),
+            };
+            (SHUTDOWN_SVG.to_owned(), sub)
+        }
         _ => return None,
     };
     Some(TileSpec { module: id, icon, title: title(id).to_owned(), subtitle })
@@ -406,13 +527,18 @@ pub fn commands(id: ModuleId, s: &SysSnapshot) -> Vec<CommandSpec> {
         return Vec::new();
     }
     let module_title = title(id);
-    let spec = |cmd: Cmd, t: &str| CommandSpec { cmd, title: t.to_owned(), module_title };
-    let open = match id {
-        SCREENSHOT => module_title.to_owned(),
-        _ => format!("Mở {module_title}"),
+    let also = |cmd: Cmd, t: &str, keywords| CommandSpec { cmd, title: t.to_owned(), module_title, keywords };
+    let spec = |cmd: Cmd, t: &str| also(cmd, t, "");
+    let (open, keywords) = match id {
+        SCREENSHOT => (module_title.to_owned(), "screenshot"),
+        OCR => (module_title.to_owned(), "ocr, trích chữ, đọc chữ"),
+        PICKCOLOR => ("Lịch sử màu".to_owned(), ""),
+        RULER => (module_title.to_owned(), "ruler, đo pixel"),
+        _ => (format!("Mở {module_title}"), ""),
     };
-    let mut out = vec![CommandSpec { cmd: Cmd::Open(id), title: open, module_title }];
+    let mut out = vec![also(Cmd::Open(id), &open, keywords)];
     match id {
+        PICKCOLOR => out.push(spec(Cmd::PickColor, "Lấy màu")),
         WIFI => match s.wifi_radio {
             Some(true) => out.push(spec(Cmd::WifiRadio(false), "Tắt Wi-Fi")),
             Some(false) => out.push(spec(Cmd::WifiRadio(true), "Bật Wi-Fi")),
@@ -432,7 +558,7 @@ pub fn commands(id: ModuleId, s: &SysSnapshot) -> Vec<CommandSpec> {
             for (mode, t) in [
                 (PowerMode::Saver, "Chế độ pin: Tiết kiệm"),
                 (PowerMode::Balanced, "Chế độ pin: Cân bằng"),
-                (PowerMode::Performance, "Chế độ pin: Hiệu năng cao"),
+                (PowerMode::Performance, "Chế độ pin: Hiệu suất"),
             ] {
                 if s.power_mode != Some(mode) {
                     out.push(spec(Cmd::Power(mode), t));
@@ -450,8 +576,18 @@ pub fn commands(id: ModuleId, s: &SysSnapshot) -> Vec<CommandSpec> {
             if s.timer.is_some() {
                 out.push(spec(Cmd::Timer(None), "Huỷ hẹn giờ"));
             }
-            for (n, t) in [(5, "Hẹn giờ 5 phút"), (10, "Hẹn giờ 10 phút"), (25, "Hẹn giờ 25 phút (Pomodoro)"), (60, "Hẹn giờ 1 giờ")] {
-                out.push(spec(Cmd::Timer(Some(n)), t));
+            for (n, t, k) in
+                [(5, "Hẹn giờ 5 phút", ""), (10, "Hẹn giờ 10 phút", ""), (25, "Hẹn giờ 25 phút", "pomodoro"), (60, "Hẹn giờ 1 giờ", "")]
+            {
+                out.push(also(Cmd::Timer(Some(n)), t, k));
+            }
+        }
+        SHUTDOWN => {
+            if s.shutdown_at.is_some() {
+                out.push(spec(Cmd::Shutdown(None), "Huỷ hẹn tắt máy"));
+            }
+            for (n, t) in [(30, "Hẹn tắt máy sau 30 phút"), (60, "Hẹn tắt máy sau 1 giờ")] {
+                out.push(spec(Cmd::Shutdown(Some(n)), t));
             }
         }
         MIC => match s.mic_muted {
@@ -461,10 +597,10 @@ pub fn commands(id: ModuleId, s: &SysSnapshot) -> Vec<CommandSpec> {
         },
         AWAKE => out.push(if s.awake { spec(Cmd::Awake(false), "Tắt giữ máy thức") } else { spec(Cmd::Awake(true), "Giữ máy thức") }),
         TEXTFX => {
-            out.push(spec(Cmd::Text(TextCase::Upper), "Viết hoa clipboard (UPPERCASE)"));
-            out.push(spec(Cmd::Text(TextCase::Lower), "Viết thường clipboard (lowercase)"));
-            out.push(spec(Cmd::Text(TextCase::Title), "Viết hoa chữ đầu mỗi từ trong clipboard (Capitalize)"));
-            out.push(spec(Cmd::Text(TextCase::Sentence), "Viết hoa chữ đầu câu trong clipboard"));
+            out.push(also(Cmd::Text(TextCase::Upper), "Viết hoa clipboard", "uppercase"));
+            out.push(also(Cmd::Text(TextCase::Lower), "Viết thường clipboard", "lowercase"));
+            out.push(also(Cmd::Text(TextCase::Title), "Viết hoa chữ đầu mỗi từ", "capitalize, clipboard"));
+            out.push(also(Cmd::Text(TextCase::Sentence), "Viết hoa chữ đầu câu", "sentence, clipboard"));
         }
         AUDIO_OUT | AUDIO_IN => {
             let (list, what, cmd): (_, _, fn(u8) -> Cmd) =

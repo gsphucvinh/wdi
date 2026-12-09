@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>WindyPill: mẫu kính</title>
+<style>
+  /* Chỉ dùng gradient, viền, bóng trong/ngoài: những thứ Direct2D vẽ được. Cố ý KHÔNG dùng backdrop-filter. */
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font: 13px "Segoe UI", sans-serif; background: #f2f2f4; color: #1c1c1e; padding: 16px; --op: .8; }
+  header { display: flex; gap: 16px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  header button { font: inherit; padding: 5px 12px; border: 1px solid #c7c7cc; border-radius: 8px; background: #fff; cursor: pointer; }
+  header button[aria-pressed="true"] { background: #1c1c1e; color: #fff; border-color: #1c1c1e; }
+  section { margin-bottom: 14px; }
+  h2 { font-size: 14px; margin-bottom: 4px; }
+  h2 small { font-weight: 400; color: #6e6e73; font-size: 12px; }
+  .stage { position: relative; height: 214px; border-radius: 12px; overflow: hidden; display: flex; gap: 28px; padding: 18px 20px; align-items: flex-start; min-width: 560px; }
+  .wall { position: absolute; inset: 0; overflow: hidden; line-height: 1.5; padding: 8px 12px; white-space: pre; }
+  body[data-bg="light"] .wall { background: #fff; color: #2b2b2e; }
+  body[data-bg="dark"] .wall { background: #1e1e22; color: #b9c2d0; font-family: Consolas, monospace; }
+  body[data-bg="color"] .wall { background: linear-gradient(115deg, #0f5e9c, #35b0a5 30%, #f2c14e 55%, #e4572e 75%, #6b2d8c); color: rgba(255,255,255,.85); }
+
+  .glass { position: relative; z-index: 1; color: #fff; }
+  .glass::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; }
+  .pill { width: 128px; height: 26px; border-radius: 13px; display: grid; place-items: center; font-weight: 600; }
+  .panel { width: 330px; height: 176px; border-radius: 26px; padding: 12px 16px; }
+  .top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-weight: 600; }
+  .top span:first-child, .top span:last-child { font-weight: 400; font-size: 11px; opacity: .75; }
+  .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .tile { height: 56px; border-radius: 14px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px; font-size: 10.5px; background: rgba(255,255,255,.10); }
+  .tile svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* Hiện tại */
+  .now { background: linear-gradient(rgba(255,255,255,.14), transparent 22px), rgba(74,80,92,var(--op)); box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+  .now::after { box-shadow: inset 0 0 0 1px rgba(255,255,255,.38); }
+
+  /* Viền gradient: sáng ở góc trên trái và dưới phải, gần tắt ở giữa. */
+  .a::after, .b::after, .c::after {
+    padding: var(--rim);
+    background: linear-gradient(165deg, rgba(255,255,255,.95), rgba(255,255,255,.14) 32%, rgba(255,255,255,.06) 62%, rgba(255,255,255,.75) 96%);
+    -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor; mask-composite: exclude;
+  }
+  .a { --rim: 1.4px; background: linear-gradient(rgba(255,255,255,.16), transparent 40%), rgba(66,72,86,var(--op));
+       box-shadow: inset 0 1px 8px rgba(255,255,255,.22), inset 0 -6px 14px rgba(255,255,255,.08), 0 8px 24px rgba(0,0,0,.30); }
+  .b { --rim: 1.8px; background: linear-gradient(rgba(255,255,255,.20), transparent 30%, transparent 70%, rgba(255,226,190,.14)), linear-gradient(rgba(112,122,140,calc(var(--op) * .6)), rgba(112,122,140,calc(var(--op) * .6))), rgba(0,0,0,.5);
+       box-shadow: inset 0 0 18px rgba(255,255,255,.38), inset 0 0 3px rgba(255,255,255,.55), inset 0 -10px 18px rgba(20,24,34,.16), 0 10px 28px rgba(0,0,0,.24);
+       text-shadow: 0 1px 3px rgba(0,0,0,.55); }
+  .b svg { filter: drop-shadow(0 1px 2px rgba(0,0,0,.55)); }
+  .c { --rim: 1.6px; color: #1c1c1e; background: linear-gradient(rgba(255,255,255,.55), transparent 45%), rgba(228,232,240,var(--op));
+       box-shadow: inset 0 0 14px rgba(255,255,255,.65), inset 0 -6px 14px rgba(120,130,150,.18), 0 8px 24px rgba(0,0,0,.25); }
+  .c .tile { background: rgba(255,255,255,.55); }
+  .pill.b { box-shadow: inset 0 0 9px rgba(255,255,255,.42), inset 0 0 2px rgba(255,255,255,.55), 0 4px 14px rgba(0,0,0,.28); }
+</style>
+</head>
+<body data-bg="light">
+<header>
+  <span>Nền phía sau:</span>
+  <button data-set="light" aria-pressed="true">Tài liệu trắng</button>
+  <button data-set="dark" aria-pressed="false">App tối</button>
+  <button data-set="color" aria-pressed="false">Ảnh nhiều màu</button>
+  <label>Độ đục <input id="op" type="range" min="50" max="100" value="80"> <output id="opv">80%</output></label>
+</header>
+
+<template id="sample">
+  <div class="wall"></div>
+  <div class="glass pill">21:45</div>
+  <div class="glass panel">
+    <div class="top"><span>Th 4, 09/12</span><span>21:45</span><span>Pin 86%</span></div>
+    <div class="tiles">
+      <div class="tile"><svg viewBox="0 0 24 24"><path d="M12 20h.01"/><path d="M2 8.8a15 15 0 0 1 20 0"/><path d="M5 12.9a10 10 0 0 1 14 0"/><path d="M8.5 16.4a5 5 0 0 1 7 0"/></svg>Wi-Fi</div>
+      <div class="tile"><svg viewBox="0 0 24 24"><path d="m7 7 10 10-5 5V2l5 5L7 17"/></svg>Bluetooth</div>
+      <div class="tile"><svg viewBox="0 0 24 24"><path d="M11 5 6 9H2v6h4l5 4z"/><path d="M16 9a5 5 0 0 1 0 6"/><path d="M19 5a10 10 0 0 1 0 14"/></svg>Âm lượng</div>
+      <div class="tile"><svg viewBox="0 0 24 24"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>Chỉnh ảnh</div>
+      <div class="tile"><svg viewBox="0 0 24 24"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2"/><path d="M9 2h6"/></svg>Hẹn giờ</div>
+      <div class="tile"><svg viewBox="0 0 24 24"><rect x="8" y="2" width="8" height="12" rx="4"/><path d="M5 10a7 7 0 0 0 14 0"/><path d="M12 17v5"/></svg>Micro</div>
+      <div class="tile"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>Đọc chữ</div>
+      <div class="tile"><svg viewBox="0 0 24 24"><rect x="8" y="3" width="8" height="4" rx="1"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/></svg>Clipboard</div>
+    </div>
+  </div>
+</template>
+
+<section data-style="now"><h2>Hiện tại <small>để so sánh</small></h2><div class="stage"></div></section>
+<section data-style="a"><h2>A. Viền sáng <small>giữ nền xám xanh, thêm viền bắt sáng hai góc và ánh trong; chữ vẫn rõ</small></h2><div class="stage"></div></section>
+<section data-style="b"><h2>B. Giọt kính (đã chọn) <small>mép dày và sáng như ảnh mẫu, có lớp tối dưới mặt kính cho dễ đọc</small></h2><div class="stage"></div></section>
+<section data-style="c"><h2>C. Kính sáng <small>nền trắng sữa, chữ tối; phải đổi màu chữ và icon của mọi bảng</small></h2><div class="stage"></div></section>
+
+<script>
+  const text = {
+    light: "Báo cáo tuần 49\nDoanh thu tăng 12% so với tuần trước, chủ yếu từ đơn lặp lại.\nViệc còn lại: gửi hợp đồng, chốt lịch họp, kiểm tra tồn kho.\n",
+    dark: "fn render(frame: &Frame) -> Result<()> {\n    let shape = pill_rect(frame.shape, frame.scale, true);\n    dc.fill_rounded_rectangle(&shape, &brushes.fill);\n}\n",
+    color: "Mùa thu Hà Nội  ·  Đà Lạt sớm mai  ·  Biển Quy Nhơn  ·  Phố cổ Hội An\n\n"
+  };
+  const sample = document.getElementById("sample");
+  for (const s of document.querySelectorAll("section")) {
+    const stage = s.querySelector(".stage");
+    stage.append(sample.content.cloneNode(true));
+    stage.querySelectorAll(".glass").forEach(g => g.classList.add(s.dataset.style));
+  }
+  function background(name) {
+    document.body.dataset.bg = name;
+    document.querySelectorAll(".wall").forEach(w => w.textContent = text[name].repeat(8));
+    document.querySelectorAll("[data-set]").forEach(b => b.setAttribute("aria-pressed", b.dataset.set === name));
+  }
+  document.querySelectorAll("[data-set]").forEach(b => b.onclick = () => background(b.dataset.set));
+  document.getElementById("op").oninput = e => {
+    document.body.style.setProperty("--op", e.target.value / 100);
+    document.getElementById("opv").textContent = e.target.value + "%";
+  };
+  background("light");
+</script>
+</body>
+</html>

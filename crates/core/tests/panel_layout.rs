@@ -376,7 +376,7 @@ fn app_strip_hit_each_cell() {
 #[test]
 fn tile_grid_five_columns() {
     let tiles = (0..6u32)
-        .map(|i| Tile { id: WidgetId(200 + i), icon: String::new(), title: format!("Ô {i}"), subtitle: "…".into() })
+        .map(|i| Tile { id: WidgetId(200 + i), icon: String::new(), title: format!("Ô {i}"), subtitle: "…".into(), live: false })
         .collect();
     let l = layout_panel(&[Row::TileGrid { tiles, plus: Some(WidgetId(299)) }], DW, 1.0);
     // 7 ô → 2 hàng, ô cao 72, khe 8.
@@ -527,4 +527,61 @@ fn dashboard_notification_rows_leave_the_dots_column_alone() {
     }
     let b = l.rect_of(WidgetId(7)).unwrap();
     assert_eq!(l.hit((b.left + b.right) / 2, (b.top + b.bottom) / 2, 0), Some(WidgetId(7)));
+}
+
+/// Màn kết quả: ô tìm ghim đỉnh, tiêu đề nhóm, `n` kết quả (id 100..), footer ghim đáy.
+fn results(query: &str, n: u32, selected: u32) -> Vec<Row> {
+    let mut rows = vec![
+        Row::Search { id: WidgetId(1), placeholder: String::new(), display: query.into(), cursor: 0, focused: true },
+        Row::Header { title: "App".into(), toggle: None },
+    ];
+    rows.extend((0..n).map(|i| Row::Result {
+        id: WidgetId(100 + i),
+        icon: None,
+        title: format!("{query} {i}"),
+        secondary: String::new(),
+        selected: i == selected,
+    }));
+    rows.push(footer());
+    rows
+}
+
+fn selected_is_visible(rows: &[Row], l: &PanelLayout, scroll: i32) -> bool {
+    let i = rows.iter().position(|r| matches!(r, Row::Result { selected: true, .. })).unwrap();
+    l.rows[i].top - scroll >= l.header_bottom().unwrap() && l.rows[i].bottom - scroll <= l.page_viewport_height()
+}
+
+#[test]
+fn selected_result_is_always_scrolled_into_view() {
+    for scale in [1.0, 1.25, 1.5] {
+        let lay = |rows: &[Row]| layout_dashboard(rows, 600, scale, 0, dip_to_px(320.0, scale));
+        let mut rows = results("a", 20, 0);
+        let mut scroll = 0;
+        // Đi xuống hết rồi đi lên lại.
+        for sel in (1..20).chain((0..19).rev()) {
+            let next = results("a", 20, sel);
+            scroll = follow_selection((&rows, &lay(&rows)), (&next, &lay(&next)), scroll);
+            assert!(selected_is_visible(&next, &lay(&next), scroll), "scale {scale} sel {sel} scroll {scroll}");
+            rows = next;
+        }
+        assert_eq!(scroll, 0, "về dòng đầu thì thấy lại cả tiêu đề nhóm");
+    }
+}
+
+#[test]
+fn typing_starts_at_the_top_but_late_results_keep_the_users_scroll() {
+    let lay = |rows: &[Row]| layout_dashboard(rows, 600, 1.0, 0, 320);
+    let old = results("a", 20, 0);
+    let typed = results("ab", 20, 0);
+    assert_eq!(follow_selection((&old, &lay(&old)), (&typed, &lay(&typed)), 150), 0);
+    // Người dùng lăn xuống xem; kết quả file về thêm ở cuối: giữ chỗ đang xem.
+    let more = results("a", 25, 0);
+    assert_eq!(follow_selection((&old, &lay(&old)), (&more, &lay(&more)), 150), 150);
+    // Từ trang đang cuộn sang kết quả, và từ kết quả về trang: từ đầu.
+    let mut page = vec![Row::Search { id: WidgetId(1), placeholder: String::new(), display: String::new(), cursor: 0, focused: true }];
+    page.extend(items(20));
+    assert_eq!(follow_selection((&page, &lay(&page)), (&old, &lay(&old)), 200), 0);
+    assert_eq!(follow_selection((&old, &lay(&old)), (&page, &lay(&page)), 150), 0);
+    // Không phải màn kết quả: chỉ kẹp như cũ.
+    assert_eq!(follow_selection((&page, &lay(&page)), (&page, &lay(&page)), 200), 200);
 }

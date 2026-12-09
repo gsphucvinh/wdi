@@ -398,7 +398,7 @@ fn new_network_failure_not_available_reopens_password() {
     );
     let rows = m.rows();
     assert!(!busy(&m));
-    assert!(statuses(&rows).contains(&err("Không kết nối được — kiểm tra mật khẩu", 3)), "{rows:?}");
+    assert!(statuses(&rows).contains(&err("Không kết nối được, kiểm tra mật khẩu", 3)), "{rows:?}");
     run_out(&mut m, 0);
     let rows = m.rows();
     let (i, display, _) = input_row(&rows).expect("password box reopened");
@@ -488,13 +488,20 @@ fn cancel_new_network() {
 #[test]
 fn forget_saved_and_connected() {
     let mut m = model();
-    assert_eq!(strip_click(&mut m, 1, FORGET), vec![Action::WifiForget { profile: "B".into() }]);
+    // Lần một chỉ hỏi lại; bấm chỗ khác thì thôi.
+    assert!(strip_click(&mut m, 1, FORGET).is_empty());
+    assert_eq!(strip(&m.rows()), vec![("Kết nối".into(), CONNECT), ("Quên?".into(), FORGET)]);
+    click(&mut m, WidgetId(9_999));
+    assert_eq!(strip(&m.rows()), vec![("Kết nối".into(), CONNECT), ("Quên".into(), FORGET)]);
+    assert!(click(&mut m, FORGET).is_empty());
+    assert_eq!(click(&mut m, FORGET), vec![Action::WifiForget { profile: "B".into() }]);
     // Như chưa lưu: chỉ còn Kết nối (dải vẫn mở).
     assert_eq!(strip(&m.rows()), vec![("Kết nối".into(), CONNECT)]);
     assert!(click(&mut m, CONNECT).is_empty(), "now asks for a password");
     assert!(input_row(&m.rows()).is_some());
     // Quên mạng đang nối: Windows tự ngắt.
-    assert_eq!(strip_click(&mut m, 0, FORGET), vec![Action::WifiForget { profile: "A".into() }]);
+    assert!(strip_click(&mut m, 0, FORGET).is_empty());
+    assert_eq!(click(&mut m, FORGET), vec![Action::WifiForget { profile: "A".into() }]);
     let rows = m.rows();
     assert!(matches!(&rows[item_pos(&rows, "A")], Row::Item { subtitle: None, .. }));
     assert_eq!(strip(&rows), vec![("Kết nối".into(), CONNECT)]);
@@ -795,7 +802,7 @@ fn timeout_on_new_secured_network_reopens_password() {
     submit_c(&mut m);
     m.arm(0);
     assert_eq!(m.tick(CONNECT_TIMEOUT_MS), vec![Action::WifiTimedOut { ssid: b"C".to_vec() }]);
-    assert_eq!(statuses(&m.rows()), vec![err("Không kết nối được — kiểm tra mật khẩu", 3)]);
+    assert_eq!(statuses(&m.rows()), vec![err("Không kết nối được, kiểm tra mật khẩu", 3)]);
     run_out(&mut m, CONNECT_TIMEOUT_MS);
     let (_, display, _) = input_row(&m.rows()).expect("password box back");
     assert_eq!(display, "");
@@ -913,7 +920,7 @@ fn new_network_auth_phase_failure_says_wrong_password() {
     submit_c(&mut m);
     assert!(update(&mut m, WifiUpdate::AuthFailed(b"C".to_vec(), 0x2800B)).is_empty());
     update(&mut m, WifiUpdate::Connect(b"C".to_vec(), ConnectOutcome::Failed(0x2800B)));
-    assert_eq!(statuses(&m.rows()), vec![err("Không kết nối được — kiểm tra mật khẩu", 3)]);
+    assert_eq!(statuses(&m.rows()), vec![err("Không kết nối được, kiểm tra mật khẩu", 3)]);
 }
 
 #[test]
@@ -1031,4 +1038,17 @@ fn radio_off_mid_new_attempt_drops_created_profile() {
     let mut m = model();
     strip_click(&mut m, 1, CONNECT);
     assert_eq!(click(&mut m, TOGGLE), vec![Action::WifiSetRadio(false)]);
+}
+
+/// Bảng mở từ dashboard: Esc khi đang gõ mật khẩu chỉ đóng ô nhập, Esc lần nữa mới quay lại.
+#[test]
+fn escape_leaves_the_password_first_then_goes_back() {
+    use windypill_core::panel::back::WithBack;
+    let mut w = WithBack::new(Box::new(model()));
+    w.input(PanelInput::Click(net_id(2)));
+    w.input(PanelInput::Click(CONNECT));
+    assert_eq!(w.focused_input(), Some(INPUT));
+    assert!(w.input(PanelInput::Key(EditKey::Escape)).is_empty());
+    assert_eq!(w.focused_input(), None);
+    assert_eq!(w.input(PanelInput::Key(EditKey::Escape)), vec![Action::OpenDashboard]);
 }

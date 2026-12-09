@@ -99,13 +99,15 @@ pub struct BluetoothModel {
     expanded: Option<String>,
     /// Lỗi thao tác dưới thiết bị (khoá = id), đếm ngược rồi tự tắt; trong lúc đếm, dải của thiết bị đó ẩn.
     error: Option<Notice<String>>,
+    /// Thiết bị vừa bấm "Quên thiết bị" lần một.
+    forget_asked: Option<String>,
 }
 
 impl BluetoothModel {
     /// `can_connect_audio`: lớp hệ thống nối/ngắt được tai nghe (Ruling spike BT 2); `false` → "Kết nối" / "Ngắt kết
     /// nối" mở Settings.
     pub fn new(can_connect_audio: bool) -> Self {
-        Self { can_connect_audio, radio: None, paired: None, busy: None, expanded: None, error: None }
+        Self { can_connect_audio, radio: None, paired: None, busy: None, expanded: None, error: None, forget_asked: None }
     }
 
     pub fn set_radio(&mut self, on: Option<bool>) {
@@ -229,7 +231,8 @@ impl BluetoothModel {
         if d.kind == BtKind::Audio {
             v.push(if d.connected { button(DISCONNECT, "Ngắt kết nối") } else { button(CONNECT, "Kết nối") });
         }
-        v.push(button(FORGET, "Quên thiết bị"));
+        let asked = self.forget_asked.as_ref() == Some(&d.id);
+        v.push(button(FORGET, if asked { "Quên?" } else { "Quên thiết bị" }));
         if d.kind != BtKind::Audio && !d.connected {
             v.push(button(OPEN_SETTINGS, "Cài đặt Bluetooth"));
         }
@@ -308,6 +311,7 @@ impl PanelModel for BluetoothModel {
                 return Vec::new();
             }
         }
+        let asked = self.forget_asked.take();
         match id {
             SETTINGS => vec![Action::OpenSettings(SETTINGS_URI)],
             RADIO => match self.radio {
@@ -319,6 +323,10 @@ impl PanelModel for BluetoothModel {
             },
             CONNECT => self.strip_op(Op::Connect),
             DISCONNECT => self.strip_op(Op::Disconnect),
+            FORGET if self.busy.is_none() && self.expanded.is_some() && asked != self.expanded => {
+                self.forget_asked = self.expanded.clone();
+                Vec::new()
+            }
             FORGET => self.strip_op(Op::Forget),
             OPEN_SETTINGS => self.strip_settings(),
             WidgetId(n) if n >= PAIRED_BASE => self.click_row((n - PAIRED_BASE) as usize),

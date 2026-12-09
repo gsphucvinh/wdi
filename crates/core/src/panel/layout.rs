@@ -9,6 +9,12 @@ use crate::geometry::{dip_to_px, Rect};
 pub const PANEL_WIDTH_DIP: f32 = 380.0;
 pub const PANEL_MAX_DIP: f32 = 360.0;
 pub const ROW_DIP: f32 = 36.0;
+/// Hàng bài đang phát của trang Nhạc: ảnh bìa vuông `TRACK_ART_DIP`.
+pub const TRACK_DIP: f32 = 64.0;
+pub const TRACK_ART_DIP: f32 = 56.0;
+/// Bảng lịch: hàng tên thứ và sáu hàng tuần.
+pub const CAL_HEAD_DIP: f32 = 22.0;
+pub const CAL_WEEK_DIP: f32 = 28.0;
 pub const BIG_VALUE_DIP: f32 = 48.0;
 pub const INPUT_DIP: f32 = 40.0;
 pub const STATUS_DIP: f32 = 28.0;
@@ -36,6 +42,24 @@ pub const ACTIONS_GAP_DIP: f32 = 8.0;
 pub const ACTIONS_INSET_DIP: f32 = 4.0;
 /// Hàng mẫu `Sample`: đủ cho viên thuốc cao nhất (34 DIP) + khoảng + vạch dày nhất (8 px).
 pub const SAMPLE_DIP: f32 = 52.0;
+/// Hàng màu: cao, ô màu vuông bên trái, khoảng giữa các cột.
+pub const COLOR_ROW_DIP: f32 = 32.0;
+pub const SWATCH_DIP: f32 = 20.0;
+pub const COLOR_GAP_DIP: f32 = 4.0;
+
+/// (ô màu, ba ô giá trị HEX / RGB / HSL) của hàng `Color` `r` (px). Vẽ và nhận chuột dùng chung.
+pub fn color_rects(r: Rect, scale: f32) -> (Rect, [Rect; 3]) {
+    let (swatch, gap) = (dip_to_px(SWATCH_DIP, scale), dip_to_px(COLOR_GAP_DIP, scale));
+    let top = r.top + (r.height() - swatch) / 2;
+    let left = r.left + gap;
+    let chip = Rect { left, top, right: left + swatch, bottom: top + swatch };
+    let start = chip.right + gap * 2;
+    let room = (r.right - start - gap * 2).max(0);
+    // Bề rộng theo độ dài chữ: `1a2b3c`, `rgb(…)`, `hsl(…)`.
+    let (a, b) = (start + room * 4 / 19, start + room * 11 / 19);
+    let cell = |left: i32, right: i32| Rect { left, right, ..r };
+    (chip, [cell(start, a), cell(a + gap, b + gap), cell(b + gap * 2, start + room + gap * 2)])
+}
 
 // --- Dashboard (1b) ---
 /// Cột chấm trang ở mép phải vùng trang: hàng trang (`Search`, `Result`, lưới) không nhận chuột ở đây.
@@ -63,6 +87,13 @@ pub const APP_ROWS: usize = 2;
 pub const TILE_COLS: usize = 5;
 pub const TILE_DIP: f32 = 72.0;
 pub const TILE_GAP_DIP: f32 = 8.0;
+/// Tag tên của ô folder (px): dính góc trên trái ô, cao 16 DIP, rộng chữ cộng 12 DIP, không hẹp hơn 24 DIP và
+/// không rộng hơn ô.
+pub fn folder_tag_rect(cell: Rect, text_w: i32, scale: f32) -> Rect {
+    let w = (text_w.max(0) + dip_to_px(12.0, scale)).max(dip_to_px(24.0, scale)).min(cell.width());
+    Rect { left: cell.left, top: cell.top, right: cell.left + w, bottom: cell.top + dip_to_px(16.0, scale) }
+}
+
 /// Ô vuông của lưới icon khay (icon `geometry::tray_icon_px` căn giữa ô).
 pub const TRAY_CELL_DIP: f32 = 36.0;
 /// Footer: cao, nút vuông chỉ icon.
@@ -308,13 +339,20 @@ fn row_px(row: &Row, width_px: i32, scale: f32, tray_count: usize) -> i32 {
     let px = |dip: f32| dip_to_px(dip, scale);
     let dip = match row {
         Row::BigValue { .. } => BIG_VALUE_DIP,
+        Row::Meter { .. } => METER_DIP,
+        Row::Charts(_) => CHARTS_DIP,
+        Row::Stats(_) => STATS_DIP,
+        Row::Share { .. } => SHARE_DIP,
         Row::Input { .. } => INPUT_DIP,
         Row::Status { .. } => STATUS_DIP,
         Row::Separator => SEPARATOR_DIP,
         Row::Sample { .. } => SAMPLE_DIP,
+        Row::Color { .. } => COLOR_ROW_DIP,
         Row::Search { .. } => SEARCH_DIP,
         Row::Result { .. } => RESULT_DIP,
         Row::Footer { .. } => FOOTER_DIP,
+        Row::Track { .. } => TRACK_DIP,
+        Row::Calendar(days) => CAL_HEAD_DIP + CAL_WEEK_DIP * days.len().div_ceil(7) as f32,
         Row::Header { .. }
         | Row::HeaderAction { .. }
         | Row::Slider { .. }
@@ -356,6 +394,40 @@ pub fn action_rects(r: Rect, n: usize, scale: f32) -> Vec<Rect> {
             let right = r.left + room * (i + 1) / n + gap * i;
             Rect { left, top: r.top + inset, right, bottom: r.bottom - inset }
         })
+        .collect()
+}
+
+/// Cao các hàng của trang AI (DIP).
+pub const METER_DIP: f32 = 58.0;
+pub const CHARTS_DIP: f32 = 108.0;
+pub const STATS_DIP: f32 = 52.0;
+pub const SHARE_DIP: f32 = 24.0;
+/// Phần trên (tên biểu đồ) và dưới (nhãn trục) vùng cột; khe giữa hai biểu đồ.
+pub const CHART_TITLE_DIP: f32 = 22.0;
+pub const CHART_AXIS_DIP: f32 = 18.0;
+pub const CHART_GAP_DIP: f32 = 16.0;
+
+/// Ô của từng biểu đồ trong hàng `r`: chia đều, lề hai bên như chữ của hàng. Vẽ và nhận chuột dùng chung.
+pub fn chart_rects(r: Rect, n: usize, scale: f32) -> Vec<Rect> {
+    let pad = dip_to_px(PANEL_SIDE_PAD_DIP, scale);
+    let gap = dip_to_px(CHART_GAP_DIP, scale);
+    let n = n.max(1) as i32;
+    let room = (r.width() - 2 * pad - gap * (n - 1)).max(0);
+    (0..n)
+        .map(|i| {
+            let left = r.left + pad + room * i / n + gap * i;
+            Rect { left, top: r.top, right: r.left + pad + room * (i + 1) / n + gap * i, bottom: r.bottom }
+        })
+        .collect()
+}
+
+/// Cột của một biểu đồ (cả bề cao vùng cột, kể cả khe: dễ rê trúng).
+pub fn bar_rects(chart: Rect, n: usize, scale: f32) -> Vec<Rect> {
+    let top = chart.top + dip_to_px(CHART_TITLE_DIP, scale);
+    let bottom = chart.bottom - dip_to_px(CHART_AXIS_DIP, scale);
+    let n = n.max(1) as i32;
+    (0..n)
+        .map(|i| Rect { left: chart.left + chart.width() * i / n, top, right: chart.left + chart.width() * (i + 1) / n, bottom })
         .collect()
 }
 
@@ -409,12 +481,24 @@ fn row_hots(row: &Row, r: Rect, scale: f32, hots: &mut Vec<Hot>) {
             hots.push(Hot { id: *id, rect: Rect { right: field_right, ..r } });
         }
         Row::HeaderAction { button, .. } => push_button(hots, button, header_button_rect(r, scale)),
-        Row::Link { id, .. } => hots.push(Hot { id: *id, rect: r }),
+        Row::Link { id, .. } | Row::Track { id, .. } => hots.push(Hot { id: *id, rect: r }),
+        Row::Color { values, .. } => {
+            for ((id, _), rect) in values.iter().zip(color_rects(r, scale).1) {
+                hots.push(Hot { id: *id, rect });
+            }
+        }
         Row::Actions(buttons) => {
             for (b, rect) in buttons.iter().zip(action_rects(r, buttons.len(), scale)) {
                 push_button(hots, b, rect);
             }
         }
+        Row::Charts(charts) => {
+            for (chart, area) in charts.iter().zip(chart_rects(r, charts.len(), scale)) {
+                let bars = bar_rects(area, chart.bars.len(), scale);
+                hots.extend(chart.bars.iter().zip(bars).map(|((id, _), rect)| Hot { id: *id, rect }));
+            }
+        }
+        Row::Share { id, enabled: true, .. } => hots.push(Hot { id: *id, rect: r }),
         Row::Search { id, .. } | Row::Result { id, .. } => {
             hots.push(Hot { id: *id, rect: Rect { right: r.left + page_width(r.width(), scale), ..r } });
         }
@@ -454,9 +538,13 @@ fn row_hots(row: &Row, r: Rect, scale: f32, hots: &mut Vec<Hot>) {
         Row::Header { toggle: None, .. }
         | Row::Item { enabled: false, .. }
         | Row::BigValue { .. }
+        | Row::Meter { .. }
+        | Row::Stats(_)
+        | Row::Share { enabled: false, .. }
         | Row::Status { .. }
         | Row::Separator
         | Row::Sample { .. }
+        | Row::Calendar(_)
         | Row::TrayGrid => {}
     }
 }
@@ -499,7 +587,7 @@ fn layout_inner(
     let mut footer: Option<(i32, i32)> = None;
     let mut top = 0;
     for row in rows {
-        let right = if dots_gutter && matches!(row, Row::Item { .. } | Row::HeaderAction { .. } | Row::Actions(_)) { page_width(width_px, scale) } else { width_px };
+        let right = if dots_gutter && matches!(row, Row::Item { .. } | Row::Track { .. } | Row::HeaderAction { .. } | Row::Actions(_) | Row::Meter { .. } | Row::Charts(_) | Row::Stats(_) | Row::Share { .. }) { page_width(width_px, scale) } else { width_px };
         let r = Rect { left: 0, top, right, bottom: top + row_px(row, width_px, scale, tray_count) };
         row_hots(row, r, scale, &mut hots);
         row_wheel(row, &mut wheel);
@@ -700,4 +788,46 @@ pub fn slider_track(hot: Rect, scale: f32) -> Rect {
 /// Toạ độ x của núm thanh trượt ứng với `value`.
 pub fn slider_thumb_x(track: Rect, value: f32) -> f32 {
     track.left as f32 + value.clamp(0.0, 1.0) * track.width() as f32
+}
+
+/// Chữ đang gõ trong ô tìm, và kết quả đang chọn (chỉ số hàng, tên, chú thích).
+fn search_state(rows: &[Row]) -> (Option<&str>, Option<(usize, &str, &str)>) {
+    let query = rows.iter().find_map(|r| match r {
+        Row::Search { display, .. } => Some(display.as_str()),
+        _ => None,
+    });
+    let selected = rows.iter().enumerate().find_map(|(i, r)| match r {
+        Row::Result { title, secondary, selected: true, .. } => Some((i, title.as_str(), secondary.as_str())),
+        _ => None,
+    });
+    (query, selected)
+}
+
+/// Độ cuộn sau khi hàng đổi từ `old` sang `new`. Màn kết quả tìm: gõ chữ khác thì về đầu; dòng đang chọn đổi (phím
+/// ↑/↓) thì cuộn vừa đủ để thấy nó; kết quả về thêm thì giữ chỗ người dùng đang xem. Màn khác: chỉ kẹp.
+pub fn follow_selection(old: (&[Row], &PanelLayout), new: (&[Row], &PanelLayout), scroll: i32) -> i32 {
+    let is_results = |rows: &[Row]| rows.iter().any(|r| matches!(r, Row::Result { .. }));
+    if is_results(old.0) != is_results(new.0) {
+        return 0;
+    }
+    let ((old_query, old_sel), (query, sel)) = (search_state(old.0), search_state(new.0));
+    if old_query != query && is_results(new.0) {
+        return 0;
+    }
+    let layout = new.1;
+    let scroll = layout.clamp_scroll(scroll);
+    let Some((i, title, secondary)) = sel else { return scroll };
+    // Đang thấy dòng chọn cũ không: người dùng tự lăn đi chỗ khác thì không kéo về khi chỉ có thêm kết quả.
+    let fits = |l: &PanelLayout, r: Rect, s: i32| r.top - s >= l.header.unwrap_or(0) && r.bottom - s <= l.page_viewport_height();
+    let moved = match old_sel {
+        Some((j, t, s)) => (t, s) != (title, secondary) || (i != j && fits(old.1, old.1.rows[j], scroll)),
+        None => true,
+    };
+    if !moved {
+        return scroll;
+    }
+    let first = new.0.iter().position(|r| matches!(r, Row::Result { .. })) == Some(i);
+    let r = layout.rows[i];
+    let (top, bottom) = (r.top - layout.header.unwrap_or(0), r.bottom - layout.page_viewport_height());
+    layout.clamp_scroll(if first { 0 } else if scroll > top { top } else { scroll.max(bottom) })
 }

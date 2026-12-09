@@ -39,3 +39,9 @@ fn appbar_reserves_top_strip() {
     bar.unregister();
     assert_eq!(work_area().top, 0);
 }
+
+#[test] fn tool_hotkey_ids_are_unique() {
+    use windypill_platform::*;
+    let ids = [DASHBOARD_HOTKEY_ID, WAKE_HOTKEY_ID, HIDE_HOTKEY_ID, AUTOHIDE_HOTKEY_ID, TOOLS_HOTKEY_ID, OCR_HOTKEY_ID, PICK_HOTKEY_ID];
+    assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len());
+}

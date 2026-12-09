@@ -20,6 +20,7 @@ use crate::state_store::{read_dword, write_dwords};
 const AUTO_HIDE: PCWSTR = w!("AutoHide");
 const COLOR: PCWSTR = w!("Color");
 const OPACITY: PCWSTR = w!("Opacity");
+const BRIGHTNESS: PCWSTR = w!("Brightness");
 const PILL_WIDTH: PCWSTR = w!("PillWidth");
 const PILL_HEIGHT: PCWSTR = w!("PillHeight");
 const LINE_THICKNESS: PCWSTR = w!("LineThickness");
@@ -35,6 +36,7 @@ pub fn load_appearance() -> Appearance {
         read_dword(PILL_HEIGHT),
         read_dword(LINE_THICKNESS),
         read_dword(LINE_WIDTH),
+        read_dword(BRIGHTNESS),
     )
 }
 
@@ -45,6 +47,7 @@ pub fn save_appearance(a: &Appearance) -> Result<(), String> {
         (AUTO_HIDE, d.auto_hide),
         (COLOR, d.color),
         (OPACITY, d.opacity_pct),
+        (BRIGHTNESS, d.brightness_pct),
         (PILL_WIDTH, d.pill_width),
         (PILL_HEIGHT, d.pill_height),
         (LINE_THICKNESS, d.line_thickness),
@@ -206,6 +209,23 @@ pub fn save_footer_to(subkey: &str, on: bool) -> Result<(), String> {
         log::line(&format!("save_footer_failed {e}"));
     }
     result
+}
+
+const SHUTDOWN: &str = "Shutdown";
+
+/// Lịch tắt máy đã hẹn: (lúc đặt, lúc tắt — giây Unix, mã phiên đăng nhập lúc đặt). `None` = không có.
+pub fn load_shutdown() -> Option<(u64, u64, u64)> {
+    let text = read_string_at(ROOT_KEY, SHUTDOWN)?;
+    let mut parts = text.split(',').map(|p| p.parse::<u64>().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+/// Ghi (`Some`) hoặc xoá (`None`, chuỗi rỗng) lịch tắt máy. Lỗi chỉ log: lịch thật do Windows giữ.
+pub fn save_shutdown(plan: Option<(u64, u64, u64)>) {
+    let text = plan.map_or_else(String::new, |(set_at, at, logon)| format!("{set_at},{at},{logon}"));
+    if let Err(e) = write_values_at(ROOT_KEY, &[(SHUTDOWN, RegValue::Str(text))]) {
+        log::line(&format!("save_shutdown_failed {e}"));
+    }
 }
 
 const TOOL_BOARD: &str = "ToolBoard";

@@ -11,6 +11,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windypill_core::log;
 use windypill_core::module::{MediaCmd, MediaInfo};
+use windypill_core::panel::dashboard::icon_key;
 
 fn current() -> windows::core::Result<Option<GlobalSystemMediaTransportControlsSession>> {
     let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()?.join()?;
@@ -32,7 +33,9 @@ pub fn read() -> Option<MediaInfo> {
         if status == Status::Closed || (title.is_empty() && artist.is_empty()) {
             return Ok(None);
         }
-        Ok(Some(MediaInfo { title, artist, playing: status == Status::Playing }))
+        // Khoá theo bài: đổi bài thì island nạp ảnh mới.
+        let art = props.Thumbnail().is_ok().then(|| icon_key(&format!("media-art\u{1}{title}\u{1}{artist}")));
+        Ok(Some(MediaInfo { title, artist, playing: status == Status::Playing, art }))
     };
     match inner() {
         Ok(v) => v,
@@ -85,6 +88,6 @@ fn press_media_key(vk: VIRTUAL_KEY) -> bool {
 /// Thử tay: `WINDYPILL_FAKE_MEDIA=1` giả một bài đang phát (không gọi Windows).
 fn fake() -> Option<Option<MediaInfo>> {
     std::env::var("WINDYPILL_FAKE_MEDIA").ok().filter(|v| v == "1").map(|_| {
-        Some(MediaInfo { title: "Bài hát thử".to_owned(), artist: "Nghệ sĩ thử".to_owned(), playing: true })
+        Some(MediaInfo { title: "Bài hát thử".to_owned(), artist: "Nghệ sĩ thử".to_owned(), playing: true, art: None })
     })
 }

@@ -1,4 +1,4 @@
-//! Bọc bảng hệ thống mở từ dashboard: thêm hàng `← Dashboard` ở đầu (bấm → mở lại dashboard), còn lại chuyển
+//! Bọc bảng hệ thống mở từ dashboard: thêm hàng `← Quay lại` ở đầu (bấm → mở lại dashboard), còn lại chuyển
 //! nguyên cho bảng bên trong.
 
 use std::any::Any;
@@ -7,7 +7,7 @@ use super::widgets::Row;
 use super::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
 use crate::glyphs::back_svg;
 
-/// Hàng `← Dashboard`.
+/// Hàng `← Quay lại`.
 pub const BACK_ID: WidgetId = WidgetId(0xFFFF_FF00);
 
 pub struct WithBack {
@@ -27,13 +27,15 @@ impl PanelModel for WithBack {
 
     fn rows(&self) -> Vec<Row> {
         let mut rows = self.inner.rows();
-        rows.insert(0, Row::Link { id: BACK_ID, icon: back_svg(), title: "Dashboard".to_owned() });
+        rows.insert(0, Row::Link { id: BACK_ID, icon: back_svg(), title: "Quay lại".to_owned() });
         rows
     }
 
     fn input(&mut self, i: PanelInput) -> Vec<Action> {
         match i {
-            PanelInput::Click(BACK_ID) | PanelInput::Key(EditKey::Escape) => vec![Action::OpenDashboard],
+            PanelInput::Click(BACK_ID) => vec![Action::OpenDashboard],
+            // Đang gõ (mật khẩu Wi-Fi): Esc lần đầu chỉ đóng ô nhập.
+            PanelInput::Key(EditKey::Escape) if self.inner.focused_input().is_none() => vec![Action::OpenDashboard],
             other => self.inner.input(other),
         }
     }

@@ -14,7 +14,9 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_PIXEL_FORMAT, D2D_RECT_F,
     D2D_SIZE_F, D2D_SIZE_U,
 };
+use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
 use windows::Win32::Graphics::Direct2D::{
+    ID2D1LinearGradientBrush, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
     D2D1CreateDevice, ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1DeviceContext5, ID2D1RenderTarget, ID2D1Image, ID2D1SolidColorBrush,
     ID2D1SvgDocument, CLSID_D2D1Shadow, D2D1_ANTIALIAS_MODE_ALIASED, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
     D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE,
@@ -51,6 +53,10 @@ use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::Win32::UI::WindowsAndMessaging::HICON;
 use windows_numerics::{Matrix3x2, Vector2};
 use windypill_core::island_anim::{clock_alpha, pill_alpha};
+use windypill_core::appearance::{dark_ink, panel_alpha, DARK_INK};
+
+/// Cao thêm chừng này (DIP) so với viên thuốc mở rộng thì nền bảng đậm đủ mức.
+const PANEL_SOLID_RISE_DIP: f32 = 60.0;
 use windypill_core::geometry::{
     apps_region, app_slot, badge_divider_x, badge_slot, countdown_rect, BADGE_MAX_APPS, clock_rect_for, dip_to_px, panel_content_rect, pill_rect, row_width_dip, shape_expanded, shape_for_panel,
     sys_icon_slot_w,
@@ -72,6 +78,8 @@ pub struct Frame<'a> {
     /// Độ đậm hàng 1 mở rộng (ngày, icon hệ thống) 0..=1. Đồng hồ luôn hiện.
     pub row1_alpha: f32,
     pub clock: &'a str,
+    /// Đồng hồ và badge tool vẽ lệch chừng này (px) khi đang trượt tới chỗ mới.
+    pub clock_shift: f32,
     pub date: &'a str,
     /// Mã SVG (viewBox 0 0 24 24) của icon hệ thống, trái sang phải.
     pub sys: &'a [String],
@@ -97,6 +105,8 @@ pub struct Frame<'a> {
     pub apps_hover: Option<usize>,
     /// Đếm ngược Hẹn giờ cạnh đồng hồ ("" = không có).
     pub countdown: &'a str,
+    /// Tool của `countdown` (icon, màu).
+    pub countdown_tool: windypill_core::pill_clock::PillTool,
     /// Dải sáng khi vuốt trên đồng hồ: thời gian đã chạy 0..1.
     pub swipe: Option<f32>,
 }
@@ -129,10 +139,31 @@ const SVG_CACHE_MAX: usize = 64;
 /// Viền mảnh quanh viên thuốc: đủ để thấy mép trên nền tối, không thành vòng sáng trên nền sáng.
 const HAIRLINE_ALPHA: f32 = 0.10;
 const SHADOW_ALPHA: f32 = 0.55;
+/// Kính mờ, bóng: lớp rộng mềm (lúc idle, lúc mở) và lớp mảnh sát mép (tầm DIP, độ đậm).
+const GLASS_IDLE_SHADOW: f32 = 0.24;
+const GLASS_OPEN_SHADOW: f32 = 0.40;
+const GLASS_CONTACT: (f32, f32) = (4.0, 0.14);
+/// Mép kính, từ ngoài vào: nét tối 1 px, viền sáng mảnh, ánh trong (độ sâu DIP, độ sáng sát mép), nét vát bên trong.
+const GLASS_OUTLINE: f32 = 0.34;
+const GLASS_RIM_DIP: f32 = 1.0;
+const GLASS_GLOW: (f32, f32) = (11.0, 0.13);
+const GLASS_BEVEL: (f32, f32) = (3.0, 0.22);
+/// Hướng ánh sáng trên viền: từ trên xuống, hơi chéo sang phải (15°).
+const GLASS_LIGHT: (f32, f32) = (0.259, 0.966);
 const DATE_ALPHA: f32 = 0.62;
 const HOVER_ALPHA: f32 = 0.14;
 /// Bán kính hình gốc của shadow chín mảnh: nhỏ hơn bán kính viên thuốc để vừa cả viên thuốc gần idle.
 const SHADOW_SHAPE_RADIUS_DIP: f32 = 12.0;
+
+/// Hình bo góc nới ra `by` px (âm: thu vào) và hạ xuống `drop` px.
+fn grown(r: D2D_RECT_F, radius: f32, by: f32, drop: f32) -> D2D1_ROUNDED_RECT {
+    let radius = (radius + by).max(0.0);
+    D2D1_ROUNDED_RECT {
+        rect: D2D_RECT_F { left: r.left - by, top: r.top - by + drop, right: r.right + by, bottom: r.bottom + by + drop },
+        radiusX: radius,
+        radiusY: radius,
+    }
+}
 
 /// Không có trong windows-rs 0.62 (d2derr.h).
 const D2DERR_RECREATE_TARGET: HRESULT = HRESULT(0x8899_000Cu32 as i32);
@@ -190,13 +221,22 @@ pub(crate) struct Brushes {
     /// Nền viên thuốc: màu và độ đục theo cấu hình (`Gfx::set_fill`).
     pub(crate) fill: ID2D1SolidColorBrush,
     pub(crate) hair: ID2D1SolidColorBrush,
+    /// Kính mờ: ánh trên mép trên / dưới, và viền bắt sáng hai đầu (đặt hai đầu gradient mỗi khung).
+    sheen: ID2D1LinearGradientBrush,
+    rim: ID2D1LinearGradientBrush,
+    black: ID2D1SolidColorBrush,
+    /// Màu chữ / icon / nét của giao diện: trắng trên nền tối, gần đen trên nền sáng.
     pub(crate) white: ID2D1SolidColorBrush,
+    /// Trắng thật: chữ trên nền màu (chấm đỏ, nút xanh), ánh của kính.
+    pub(crate) light: ID2D1SolidColorBrush,
     /// Chữ phụ trắng 62%.
     pub(crate) dim: ID2D1SolidColorBrush,
     /// Trắng 14%.
     pub(crate) hover: ID2D1SolidColorBrush,
     pub(crate) accent: ID2D1SolidColorBrush,
     pub(crate) error: ID2D1SolidColorBrush,
+    /// Vàng cảnh báo (hạn mức AI gần chạm).
+    pub(crate) warn: ID2D1SolidColorBrush,
     /// Trắng 22%.
     pub(crate) track: ID2D1SolidColorBrush,
     /// Trắng 30%.
@@ -207,8 +247,8 @@ pub(crate) struct Brushes {
     /// Trắng 8% (nền ô điều khiển nhanh).
     pub(crate) tile: ID2D1SolidColorBrush,
     pub(crate) orange: ID2D1SolidColorBrush,
-    /// Cam 22% (nền badge đếm ngược Hẹn giờ).
-    pub(crate) orange_soft: ID2D1SolidColorBrush,
+    /// Badge tool đang chạy: đổi màu theo tool ngay trước khi vẽ.
+    pub(crate) badge: ID2D1SolidColorBrush,
     /// Đỏ của huy hiệu thông báo (như taskbar).
     pub(crate) red: ID2D1SolidColorBrush,
     /// Màu nhấn 38% (hàng kết quả đang chọn).
@@ -334,6 +374,9 @@ pub struct Gfx {
     brushes: Option<Brushes>,
     /// Màu nền viên thuốc (alpha thẳng; D2D tự nhân trước khi vẽ lên surface premultiplied).
     fill: D2D1_COLOR_F,
+    glass: bool,
+    /// Nền sáng: chữ và icon vẽ màu tối.
+    dark: bool,
     icons: HashMap<u64, ID2D1Bitmap1>,
     svgs: LruCache<ID2D1SvgDocument>,
 }
@@ -380,6 +423,8 @@ impl Gfx {
                 shadow: None,
                 brushes: None,
                 fill: color(0.0, 0.0, 0.0, 1.0),
+                glass: false,
+                dark: false,
                 icons: HashMap::new(),
                 svgs: LruCache::new(SVG_CACHE_MAX),
             })
@@ -434,24 +479,50 @@ impl Gfx {
         if self.brushes.is_none() {
             let dc = &self.dc;
             let make = |c: D2D1_COLOR_F| unsafe { dc.CreateSolidColorBrush(&c, None) };
+            let gradient = |stops: &[(f32, (f32, f32, f32), f32)]| unsafe {
+                let rt: &ID2D1RenderTarget = dc;
+                let stops: Vec<D2D1_GRADIENT_STOP> = stops
+                    .iter()
+                    .map(|&(position, c, a)| D2D1_GRADIENT_STOP { position, color: color(c.0, c.1, c.2, a) })
+                    .collect();
+                let stops = rt.CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+                rt.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES::default(), None, &stops)
+            };
+            let white = (1.0, 1.0, 1.0);
+            let warm = (1.0, 0.886, 0.745);
+            let sheen = gradient(&[(0.0, white, 0.20), (0.3, white, 0.0), (0.7, warm, 0.0), (1.0, warm, 0.14)])?;
+            let rim = gradient(&[(0.0, white, 0.80), (0.30, white, 0.16), (0.65, white, 0.08), (0.97, white, 0.55)])?;
+            let ink = if self.dark {
+                (f32::from(DARK_INK.0) / 255.0, f32::from(DARK_INK.1) / 255.0, f32::from(DARK_INK.2) / 255.0)
+            } else {
+                white
+            };
+            let ink = |a: f32| color(ink.0, ink.1, ink.2, a);
+            // Nhãn nổi: nền ngược với màu chữ.
+            let tip = if self.dark { color(1.0, 1.0, 1.0, 0.94) } else { color(0.0, 0.0, 0.0, TIP_ALPHA) };
             self.brushes = Some(Brushes {
+                sheen,
+                rim,
+                light: make(color(1.0, 1.0, 1.0, 1.0))?,
+                black: make(color(0.0, 0.0, 0.0, 1.0))?,
                 fill: make(self.fill)?,
-                hair: make(color(1.0, 1.0, 1.0, HAIRLINE_ALPHA))?,
-                white: make(color(1.0, 1.0, 1.0, 1.0))?,
-                dim: make(color(1.0, 1.0, 1.0, DATE_ALPHA))?,
-                hover: make(color(1.0, 1.0, 1.0, HOVER_ALPHA))?,
+                hair: make(ink(HAIRLINE_ALPHA))?,
+                white: make(ink(1.0))?,
+                dim: make(ink(DATE_ALPHA))?,
+                hover: make(ink(HOVER_ALPHA))?,
                 accent: make(color(ACCENT.0, ACCENT.1, ACCENT.2, 1.0))?,
                 error: make(color(ERROR_RED.0, ERROR_RED.1, ERROR_RED.2, 1.0))?,
-                track: make(color(1.0, 1.0, 1.0, TRACK_ALPHA))?,
-                pressed: make(color(1.0, 1.0, 1.0, PRESSED_ALPHA))?,
-                field: make(color(1.0, 1.0, 1.0, FIELD_ALPHA))?,
-                sep: make(color(1.0, 1.0, 1.0, SEPARATOR_ALPHA))?,
-                tile: make(color(1.0, 1.0, 1.0, TILE_ALPHA))?,
+            warn: make(color(250.0 / 255.0, 178.0 / 255.0, 25.0 / 255.0, 1.0))?,
+                track: make(ink(TRACK_ALPHA))?,
+                pressed: make(ink(PRESSED_ALPHA))?,
+                field: make(ink(FIELD_ALPHA))?,
+                sep: make(ink(SEPARATOR_ALPHA))?,
+                tile: make(ink(TILE_ALPHA))?,
                 orange: make(color(FLASH_ORANGE.0, FLASH_ORANGE.1, FLASH_ORANGE.2, 1.0))?,
-                orange_soft: make(color(FLASH_ORANGE.0, FLASH_ORANGE.1, FLASH_ORANGE.2, 0.22))?,
+                badge: make(color(1.0, 1.0, 1.0, 1.0))?,
                 red: make(color(232.0 / 255.0, 17.0 / 255.0, 35.0 / 255.0, 1.0))?,
                 accent_soft: make(color(ACCENT.0, ACCENT.1, ACCENT.2, SELECTED_ALPHA))?,
-                tip: make(color(0.0, 0.0, 0.0, TIP_ALPHA))?,
+                tip: make(tip)?,
             });
         }
         Ok(())
@@ -459,9 +530,17 @@ impl Gfx {
 
     /// Nền viên thuốc: `rgb` với độ đục `opacity` (kẹp 0..1; NaN → đục). Chữ/icon không đổi (vẫn đục).
     /// Gọi ngoài khung vẽ; khung kế tiếp dùng màu mới.
-    pub fn set_fill(&mut self, rgb: (u8, u8, u8), opacity: f32) {
+    pub fn set_fill(&mut self, rgb: (u8, u8, u8), opacity: f32, glass: bool) {
+        self.glass = glass;
         let a = if opacity.is_finite() { opacity.clamp(0.0, 1.0) } else { 1.0 };
         self.fill = color(rgb.0 as f32 / 255.0, rgb.1 as f32 / 255.0, rgb.2 as f32 / 255.0, a);
+        let dark = dark_ink(rgb, a);
+        if dark != self.dark {
+            self.dark = dark;
+            // Brush và icon SVG đã dựng theo màu chữ cũ.
+            self.brushes = None;
+            self.svgs = LruCache::new(SVG_CACHE_MAX);
+        }
         if let Some(b) = &self.brushes {
             unsafe { b.fill.SetColor(&self.fill) };
         }
@@ -606,8 +685,15 @@ impl Gfx {
         if let Some(doc) = self.svgs.get(src) {
             return Some(doc);
         }
+        // Icon vẽ nét trắng; nền sáng thì đổi sang màu chữ tối (khoá cache vẫn là chuỗi gốc).
+        let inked = if self.dark {
+            let (r, g, b) = DARK_INK;
+            std::borrow::Cow::Owned(src.replace("#fff\"", &format!("#{r:02X}{g:02X}{b:02X}\"")))
+        } else {
+            std::borrow::Cow::Borrowed(src)
+        };
         let doc = unsafe {
-            let stream = SHCreateMemStream(Some(src.as_bytes()))?;
+            let stream = SHCreateMemStream(Some(inked.as_bytes()))?;
             self.dc.CreateSvgDocument(&stream, D2D_SIZE_F { width: 24.0, height: 24.0 }).ok()?
         };
         self.svgs.insert(src, doc.clone());
@@ -638,6 +724,28 @@ impl Gfx {
         }
     }
 
+    /// Đồng hồ trên viên thuốc. `ngày|giờ`: ngày mờ, một vạch mờ, rồi giờ; vạch nằm đúng tâm.
+    fn draw_clock(&self, f: &Frame, fonts: &Fonts, brushes: &Brushes) {
+        let mut rect = clock_rect_for(f.idle, f.shape, f.scale);
+        rect.left += f.clock_shift;
+        rect.right += f.clock_shift;
+        let Some((date, time)) = f.clock.split_once('|') else {
+            self.draw_text(f.clock, &fonts.clock, rect, &brushes.white);
+            return;
+        };
+        let (cx, mid) = ((rect.left + rect.right) / 2.0, (rect.top + rect.bottom) / 2.0);
+        let part = |from: f32, to: f32| RectF { left: cx + from * f.scale, top: rect.top, right: cx + to * f.scale, bottom: rect.bottom };
+        self.draw_text(date, &fonts.date, part(-48.0, -7.0), &brushes.dim);
+        self.draw_text(time, &fonts.clock, part(7.0, 48.0), &brushes.white);
+        let x = cx.round();
+        let line = D2D_RECT_F { left: x, top: mid - 5.5 * f.scale, right: x + 1.0, bottom: mid + 5.5 * f.scale };
+        unsafe {
+            brushes.dim.SetOpacity(0.55);
+            self.dc.FillRectangle(&line, &brushes.dim);
+            brushes.dim.SetOpacity(1.0);
+        }
+    }
+
     fn draw_text(&self, text: &str, format: &IDWriteTextFormat, rect: RectF, brush: &ID2D1SolidColorBrush) {
         let wide: Vec<u16> = text.encode_utf16().collect();
         unsafe {
@@ -659,9 +767,9 @@ impl Gfx {
         // Mọi thứ có thể lỗi được tạo trước BeginDraw; giữa BeginDraw và EndDraw không có `?`.
         self.brushes()?;
         let sys_docs: Vec<Option<ID2D1SvgDocument>> = f.sys.iter().map(|s| self.svg(s)).collect();
-        // Icon đồng hồ cát của badge đếm ngược: nét cam (cùng màu chữ), không phải trắng như đồng hồ.
+        // Icon của tool đang chạy trong badge cạnh đồng hồ.
         let timer_doc: Option<ID2D1SvgDocument> =
-            if f.countdown.is_empty() { None } else { self.svg(&windypill_core::module::TIMER_SVG.replace("#fff", "#FF9F0A")) };
+            if f.countdown.is_empty() { None } else { self.svg(&f.countdown_tool.icon_svg()) };
         // Icon SVG của các hàng bảng (cả bảng đang mờ đi), nạp/lấy từ bộ đệm trước BeginDraw.
         let mut panel_docs: HashMap<&str, ID2D1SvgDocument> = HashMap::new();
         for p in f.fading.iter().chain(f.flip_old.iter()).chain(f.panel.iter()) {
@@ -678,6 +786,7 @@ impl Gfx {
         let fonts = self.fonts.as_ref().unwrap();
         let shadow = &self.shadow.as_ref().unwrap().1;
         let brushes = self.brushes.as_ref().unwrap();
+        let glass = self.glass;
         let dc = &self.dc;
         unsafe {
             let mut offset = POINT::default();
@@ -706,13 +815,31 @@ impl Gfx {
                 let solid = pill_alpha(f.shape);
                 let expand = smoothstep(0.0, 1.0, widen) * solid;
 
-                if expand > 0.01 {
-                    self.draw_shadow(shadow, pill, SHADOW_OFFSET_DIP * f.scale, SHADOW_ALPHA * expand);
+                let mut shade = SHADOW_ALPHA * expand;
+                if glass {
+                    shade = (GLASS_OPEN_SHADOW * expand).max(GLASS_IDLE_SHADOW * solid);
+                }
+                if shade > 0.005 {
+                    self.draw_shadow(shadow, pill, SHADOW_OFFSET_DIP * f.scale, shade);
                 }
 
                 let rr = D2D1_ROUNDED_RECT { rect: rf(pill), radiusX: radius, radiusY: radius };
+                // Bóng mảnh sát mép của Kính mờ: các vòng 1 px ngay ngoài viên thuốc, lệch xuống 1 DIP, nhạt dần.
+                if glass && solid > 0.003 {
+                    let area = rf(pill);
+                    let reach = GLASS_CONTACT.0 * f.scale;
+                    for i in 0..reach as u32 {
+                        let fade = 1.0 - i as f32 / reach;
+                        let ring = grown(area, radius, i as f32 + 0.5, f.scale);
+                        brushes.black.SetOpacity(GLASS_CONTACT.1 * fade * fade * solid);
+                        dc.DrawRoundedRectangle(&ring, &brushes.black, 1.0, None);
+                    }
+                }
                 // Nền trong mờ: chép thẳng thay cho pixel shadow bên dưới (mép khử răng cưa nội suy theo độ phủ),
                 // để shadow không lộ thành mảng tối dưới viên thuốc; ngoài viên thuốc shadow giữ nguyên.
+                // Bảng (cao hơn viên thuốc mở rộng) thì nền đậm dần; pill và vạch giữ đúng độ đục đã chọn.
+                let tall = (f.shape.h - shape_expanded().h) / PANEL_SOLID_RISE_DIP;
+                brushes.fill.SetColor(&D2D1_COLOR_F { a: panel_alpha(self.fill.a, tall), ..self.fill });
                 dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
                 dc.FillRoundedRectangle(&rr, &brushes.fill);
                 dc.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
@@ -722,9 +849,45 @@ impl Gfx {
                     radiusY: radius - 0.5,
                 };
                 if solid > 0.003 {
-                    brushes.hair.SetOpacity(solid);
-                    dc.DrawRoundedRectangle(&inset, &brushes.hair, 1.0, None);
-                    brushes.hair.SetOpacity(1.0);
+                    if glass {
+                        let area = rf(pill);
+                        let (w, h) = (area.right - area.left, area.bottom - area.top);
+                        // Ánh trên mép trên, ánh ấm ở mép dưới.
+                        brushes.sheen.SetStartPoint(Vector2 { X: 0.0, Y: area.top });
+                        brushes.sheen.SetEndPoint(Vector2 { X: 0.0, Y: area.bottom });
+                        brushes.sheen.SetOpacity(solid);
+                        dc.FillRoundedRectangle(&rr, &brushes.sheen);
+                        // Ánh trong: các vòng 1 px lùi dần vào, nhạt dần. Viên thuốc thấp thì nông hơn.
+                        let depth = (GLASS_GLOW.0 * f.scale).min(h * 0.35);
+                        for i in 0..depth.max(0.0) as u32 {
+                            let wide = 1.0 - i as f32 / depth;
+                            brushes.light.SetOpacity(GLASS_GLOW.1 * wide * wide * solid);
+                            dc.DrawRoundedRectangle(&grown(area, radius, -(i as f32 + 0.5), 0.0), &brushes.light, 1.0, None);
+                        }
+                        brushes.light.SetOpacity(1.0);
+                        // Viền: sáng ở trên và dưới, gần tắt ở giữa.
+                        let half = (w * GLASS_LIGHT.0 + h * GLASS_LIGHT.1) / 2.0;
+                        let (cx, cy) = (area.left + w / 2.0, area.top + h / 2.0);
+                        brushes.rim.SetStartPoint(Vector2 { X: cx - GLASS_LIGHT.0 * half, Y: cy - GLASS_LIGHT.1 * half });
+                        brushes.rim.SetEndPoint(Vector2 { X: cx + GLASS_LIGHT.0 * half, Y: cy + GLASS_LIGHT.1 * half });
+                        // Nét tối ngoài cùng tách kính khỏi nền sáng.
+                        brushes.black.SetOpacity(GLASS_OUTLINE * solid);
+                        dc.DrawRoundedRectangle(&grown(area, radius, -0.5, 0.0), &brushes.black, 1.0, None);
+                        brushes.black.SetOpacity(1.0);
+                        let width = (GLASS_RIM_DIP * f.scale).max(1.0);
+                        brushes.rim.SetOpacity(solid);
+                        dc.DrawRoundedRectangle(&grown(area, radius, -(1.0 + width / 2.0), 0.0), &brushes.rim, width, None);
+                        // Nét vát thứ hai, mờ, cho mép có chiều dày.
+                        let bevel = GLASS_BEVEL.0 * f.scale;
+                        if h > bevel * 6.0 {
+                            brushes.rim.SetOpacity(GLASS_BEVEL.1 * solid);
+                            dc.DrawRoundedRectangle(&grown(area, radius, -bevel, 0.0), &brushes.rim, 1.0, None);
+                        }
+                    } else {
+                        brushes.hair.SetOpacity(solid);
+                        dc.DrawRoundedRectangle(&inset, &brushes.hair, 1.0, None);
+                        brushes.hair.SetOpacity(1.0);
+                    }
                 }
 
                 // Hiệu ứng vuốt: một dải sáng cam mềm quét một lượt từ trái sang phải trong hàng đồng hồ rồi tắt hẳn.
@@ -754,25 +917,30 @@ impl Gfx {
                     brushes.orange.SetOpacity(1.0);
                 }
 
+                // Đồng hồ và badge tool cắt theo viên thuốc đang vẽ (pill chưa kịp rộng thì không lòi ra nền); giữa idle và
+                // vạch thì mờ theo độ nâng.
                 let clock_a = clock_alpha(f.shape);
-                if clock_a >= 1.0 {
-                    self.draw_text(f.clock, &fonts.clock, clock_rect_for(f.idle, f.shape, f.scale), &brushes.white);
-                } else if clock_a > 0.003 {
-                    // Giữa idle và vạch: cắt theo viên thuốc đang thấp đi, mờ theo độ nâng.
+                if clock_a > 0.003 {
                     push_layer(dc, rf(pill), clock_a);
-                    self.draw_text(f.clock, &fonts.clock, clock_rect_for(f.idle, f.shape, f.scale), &brushes.white);
-                    dc.PopLayer();
+                    self.draw_clock(f, fonts, brushes);
                 }
 
-                // Đếm ngược Hẹn giờ: badge viên thuốc nền cam nhạt (nhỏ hơn đồng hồ, khác màu để không lẫn với giờ)
-                // gồm icon đồng hồ cát + `mm:ss` cam, ngay phải chữ giờ (idle, giãn, bảng).
-                if !f.countdown.is_empty() && clock_a >= 1.0 {
-                    let rect = countdown_rect(f.idle, f.shape, f.scale);
+                // Tool đang chạy: badge ngay phải chữ giờ (idle, giãn, bảng), nền đặc màu của tool, icon + số màu tương
+                // phản với nền đó (đọc được trên mọi theme).
+                if !f.countdown.is_empty() && clock_a > 0.003 {
+                    let mut rect = countdown_rect(f.idle, f.shape, f.scale);
+                    rect.left += f.clock_shift;
+                    rect.right += f.clock_shift;
                     let mid = (rect.top + rect.bottom) / 2.0;
                     let h = 16.0 * f.scale;
                     let badge = RectF { left: rect.left, top: mid - h / 2.0, right: rect.right, bottom: mid + h / 2.0 };
                     let pillr = D2D1_ROUNDED_RECT { rect: rf(badge), radiusX: h / 2.0, radiusY: h / 2.0 };
-                    dc.FillRoundedRectangle(&pillr, &brushes.orange_soft);
+                    let (r, g, b) = f.countdown_tool.rgb();
+                    let (r, g, b) = (f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0);
+                    brushes.badge.SetColor(&color(r, g, b, 1.0));
+                    dc.FillRoundedRectangle(&pillr, &brushes.badge);
+                    let (r, g, b) = f.countdown_tool.ink();
+                    brushes.badge.SetColor(&color(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0));
                     let size = 10.0 * f.scale;
                     if let Some(doc) = &timer_doc {
                         let k = size / 24.0;
@@ -781,21 +949,24 @@ impl Gfx {
                         dc.SetTransform(&base);
                     }
                     let text = RectF { left: badge.left + (6.0 + 10.0 + 3.0) * f.scale, top: rect.top, right: badge.right, bottom: rect.bottom };
-                    self.draw_text(f.countdown, &fonts.date, text, &brushes.orange);
+                    self.draw_text(f.countdown, &fonts.date, text, &brushes.badge);
+                }
+                if clock_a > 0.003 {
+                    dc.PopLayer();
                 }
 
-                // Huy hiệu thông báo: vạch ngăn + icon app + số. Ở idle nằm vùng phải viên thuốc (mờ dần khi giãn);
-                // ở hàng 1 (mở rộng / bảng) nằm ngay trái cụm icon hệ thống, mờ theo `row1_alpha`.
-                let badge_a = 1.0 - ((f.shape.w - f.idle.w) / 40.0).max(0.0).min(1.0);
+                // Huy hiệu thông báo: icon app + số + vạch ngăn, vùng trái viên thuốc idle. Khi giãn, icon đi theo mép
+                // trái đang vẽ và mờ dần vào đúng icon đó ở đầu cụm app của hàng 1.
+                let badge_a = (1.0 - ((f.shape.w - f.idle.w) / 40.0).max(0.0).min(1.0)) * clock_a;
                 let in_idle = badge_a > 0.003 && f.panel.is_none() && f.row1_alpha <= 0.003;
                 if !f.badges.is_empty() && in_idle {
                     push_layer(dc, rf(pill), badge_a);
                     let n = f.badges.len().min(BADGE_MAX_APPS);
-                    let dx = badge_divider_x(n, f.idle, f.scale) as f32;
+                    let dx = badge_divider_x(n, f.shape, f.scale) as f32;
                     let (top, bottom) = (pill.top + pill.height() * 0.28, pill.bottom - pill.height() * 0.28);
                     dc.FillRectangle(&D2D_RECT_F { left: dx, top, right: dx + f.scale.round().max(1.0), bottom }, &brushes.sep);
                     for (i, (key, count)) in f.badges.iter().take(n).enumerate() {
-                        let slot = badge_slot(i, n, f.idle, f.scale);
+                        let slot = badge_slot(i, n, f.shape, f.scale);
                         // Rê chuột: phóng icon ~18% quanh tâm.
                         let grow = if f.badge_hover == Some(i) { slot.width() as f32 * 0.09 } else { 0.0 };
                         let dest = D2D_RECT_F {
@@ -829,7 +1000,7 @@ impl Gfx {
                             &label,
                             &fonts.badge,
                             RectF { left: area.left, top: area.top, right: area.right, bottom: area.bottom },
-                            &brushes.white,
+                            &brushes.light,
                         );
                     }
                     dc.PopLayer();
@@ -905,7 +1076,7 @@ impl Gfx {
                                     &label,
                                     &fonts.badge,
                                     RectF { left: area.left, top: area.top, right: area.right, bottom: area.bottom },
-                                    &brushes.white,
+                                    &brushes.light,
                                 );
                             }
                         }

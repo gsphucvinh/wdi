@@ -258,6 +258,17 @@ impl Model {
             // Chỉ để xem bố cục; thao tác không đổi gì (model thật nằm ở app).
             PanelKind::Customize => CustomizeModel::new(Appearance::default()).rows(),
             PanelKind::Brightness => windypill_core::panel::brightness::BrightnessModel::new(Some(70)).rows(),
+            PanelKind::Colors => windypill_core::panel::colors::ColorsModel::new(&[Default::default()]).rows(),
+            PanelKind::Calendar => windypill_core::panel::calendar::CalendarModel::new(2026, 12, 8).rows(),
+            PanelKind::Downloads => windypill_core::panel::downloads::DownloadsModel::new(Some("C:\\".to_owned()), Vec::new()).rows(),
+            PanelKind::Bookmarks => windypill_core::panel::bookmarks::BookmarksModel::new(Some(String::new()), None).rows(),
+            PanelKind::Stopwatch => windypill_core::panel::stopwatch::StopwatchModel::new(Default::default(), 0).rows(),
+            PanelKind::Timer => windypill_core::panel::timer::TimerModel::new(Some(90)).rows(),
+            PanelKind::Shutdown => windypill_core::panel::shutdown::ShutdownModel::new(Some(1800), (23, 0)).rows(),
+            PanelKind::Recorder => windypill_core::panel::recorder::RecorderModel::new(Default::default(), 0).rows(),
+            PanelKind::ScreenRecorder => windypill_core::panel::recorder::RecorderModel::screen(Default::default(), 0).rows(),
+            PanelKind::ClipHistory => windypill_core::panel::cliphist::ClipHistoryModel::new().rows(),
+            PanelKind::Resize => windypill_core::panel::resize::ResizeModel::default().rows(),
             // Dashboard 1b: demo chưa có (Task 8 vẽ hàng mới).
             PanelKind::Dashboard => Vec::new(),
         }

@@ -1,14 +1,14 @@
 //! Lệnh nguồn từ footer ⏻ (khoá, ngủ, đăng xuất, khởi động lại, tắt máy) và ⊞ Start (gửi phím Win).
 
-use windows::core::{Error, Result};
+use windows::core::{w, Error, Result};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
 use windows::Win32::Security::{
-    AdjustTokenPrivileges, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES,
+    AdjustTokenPrivileges, GetTokenInformation, LookupPrivilegeValueW, TokenStatistics, TOKEN_STATISTICS, SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME, TOKEN_ADJUST_PRIVILEGES,
     TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
 use windows::Win32::System::Power::{IsPwrSuspendAllowed, SetSuspendState};
 use windows::Win32::System::Shutdown::{
-    ExitWindowsEx, LockWorkStation, EWX_LOGOFF, EWX_POWEROFF, EWX_REBOOT, EXIT_WINDOWS_FLAGS,
+    AbortSystemShutdownW, ExitWindowsEx, InitiateSystemShutdownExW, LockWorkStation, EWX_LOGOFF, EWX_POWEROFF, EWX_REBOOT, EXIT_WINDOWS_FLAGS,
     SHTDN_REASON_FLAG_PLANNED, SHTDN_REASON_MAJOR_OTHER, SHTDN_REASON_MINOR_OTHER,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -30,6 +30,25 @@ pub enum PowerCmd {
 /// Máy cho ngủ không (menu làm xám `Ngủ` nếu không).
 pub fn sleep_allowed() -> bool {
     unsafe { IsPwrSuspendAllowed() }
+}
+
+/// Mã phiên đăng nhập hiện tại (LUID của token): đổi sau khi đăng xuất hoặc tắt máy. 0 = không đọc được.
+pub fn logon_id() -> u64 {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return 0;
+        }
+        let mut stats = TOKEN_STATISTICS::default();
+        let size = std::mem::size_of::<TOKEN_STATISTICS>() as u32;
+        let mut used = 0;
+        let read = GetTokenInformation(token, TokenStatistics, Some(&mut stats as *mut _ as *mut _), size, &mut used);
+        let _ = CloseHandle(token);
+        match read {
+            Ok(()) => (stats.AuthenticationId.HighPart as u64) << 32 | u64::from(stats.AuthenticationId.LowPart),
+            Err(_) => 0,
+        }
+    }
 }
 
 /// Bật `SeShutdownPrivilege` cho tiến trình (cần cho khởi động lại / tắt máy).
@@ -82,6 +101,28 @@ pub fn run_power(cmd: PowerCmd) -> Result<()> {
         log::line(&format!("power_cmd_failed {cmd:?} {e}"));
     }
     r
+}
+
+/// Nhờ Windows tắt máy sau `secs` giây; lịch do Windows giữ nên WindyPill thoát vẫn tắt. Không ép đóng app (khác
+/// `shutdown /s /t`, lệnh đó ép đóng): app còn tài liệu chưa lưu vẫn được hỏi. Đã có lịch khác → lỗi 1190.
+pub fn schedule_shutdown(secs: u32) -> Result<()> {
+    enable_shutdown_privilege()?;
+    unsafe {
+        InitiateSystemShutdownExW(
+            None,
+            w!("WindyPill: hẹn tắt máy"),
+            secs,
+            false,
+            false,
+            SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED,
+        )
+    }
+}
+
+/// Huỷ lịch tắt đang chờ.
+pub fn cancel_shutdown() -> Result<()> {
+    enable_shutdown_privilege()?;
+    unsafe { AbortSystemShutdownW(None) }
 }
 
 fn key(vk: VIRTUAL_KEY, flags: KEYBD_EVENT_FLAGS) -> INPUT {

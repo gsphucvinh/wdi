@@ -3,7 +3,7 @@ use windypill_core::auto_hide::{Activity, AutoHide, Cmd};
 use windypill_core::geometry::*;
 use windypill_core::island_anim::{clock_alpha, pill_alpha};
 
-const IDLE: Activity = Activity { pointer: false, open: false, text_focus: false, dragging: false, menu_open: false };
+const IDLE: Activity = Activity { pointer: false, open: false, text_focus: false, dragging: false, menu_open: false, recording: false };
 const POINTER: Activity = Activity { pointer: true, ..IDLE };
 
 /// Island đang hiện, ở idle, không tương tác.
@@ -264,4 +264,9 @@ fn line_has_no_text_no_shadow() {
     assert_eq!(pill_alpha(shape_idle()), 1.0);
     // Vào vạch bị huỷ ngay (hình mới đi 2%): đồng hồ gần như không đổi.
     assert!(clock_alpha(lerp_shape(shape_idle(), line, 0.02)) > 0.99);
+}
+
+#[test]
+fn recording_keeps_the_pill_visible() {
+    assert!(Activity { recording: true, ..IDLE }.busy());
 }

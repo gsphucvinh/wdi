@@ -127,13 +127,14 @@ pub struct Shape {
     pub lift: f32,
 }
 
-// --- Huy hiệu thông báo trên viên thuốc idle: [đồng hồ | vạch | icon app + số] ---
+// --- Huy hiệu thông báo trên viên thuốc idle: [icon app + số | vạch | đồng hồ | đếm ngược] ---
 
-/// Cỡ icon app, khoảng giữa các icon, khoảng trước/sau vạch ngăn, lề phải của vùng huy hiệu (DIP).
+/// Cỡ icon app, khoảng giữa các icon, khoảng trước/sau vạch ngăn, lề trái của vùng huy hiệu (DIP). Lề và bước
+/// icon trùng cụm app của hàng 1, nên icon idle trượt theo mép trái vào đúng chỗ trong cụm khi viên thuốc giãn.
 pub const BADGE_ICON_DIP: f32 = 16.0;
 pub const BADGE_GAP_DIP: f32 = 8.0;
 pub const BADGE_DIVIDER_PAD_DIP: f32 = 8.0;
-pub const BADGE_RIGHT_PAD_DIP: f32 = 12.0;
+pub const BADGE_LEFT_PAD_DIP: f32 = CONTENT_PAD_DIP;
 /// Số app tối đa hiện trên pill.
 pub const BADGE_MAX_APPS: usize = 3;
 
@@ -143,7 +144,7 @@ pub fn badge_ext_for(n: usize) -> f32 {
         return 0.0;
     }
     let n = n.min(BADGE_MAX_APPS) as f32;
-    BADGE_DIVIDER_PAD_DIP * 2.0 + 1.0 + n * BADGE_ICON_DIP + (n - 1.0) * BADGE_GAP_DIP + BADGE_RIGHT_PAD_DIP
+    BADGE_DIVIDER_PAD_DIP * 2.0 + 1.0 + n * BADGE_ICON_DIP + (n - 1.0) * BADGE_GAP_DIP + BADGE_LEFT_PAD_DIP
 }
 
 static BADGE_EXT_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -154,9 +155,9 @@ static CLOCK_WIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 pub const TIMER_EXT_DIP: f32 = 58.0;
 /// Nửa rộng chữ giờ (DIP): chỉ giờ / giờ kèm ngày. Đo ước lượng, đủ để tránh đè lên cụm icon app và đếm ngược.
 pub const CLOCK_HALF_DIP: f32 = 24.0;
-pub const CLOCK_HALF_WIDE_DIP: f32 = 58.0;
+pub const CLOCK_HALF_WIDE_DIP: f32 = 48.0;
 /// Phần rộng thêm (DIP) của viên thuốc mở rộng khi đồng hồ kèm ngày.
-pub const CLOCK_WIDE_EXTRA_DIP: f32 = 44.0;
+pub const CLOCK_WIDE_EXTRA_DIP: f32 = 52.0;
 
 /// Island đặt khi có / hết đếm ngược Hẹn giờ.
 pub fn set_timer_ext_dip(on: bool) {
@@ -197,61 +198,33 @@ pub fn badge_ext_dip() -> f32 {
     f32::from_bits(BADGE_EXT_BITS.load(std::sync::atomic::Ordering::Relaxed)) + timer_ext_dip()
 }
 
-/// Phần rộng thêm chỉ của huy hiệu thông báo (không gồm đếm ngược).
-pub fn badges_only_ext_dip() -> f32 {
-    f32::from_bits(BADGE_EXT_BITS.load(std::sync::atomic::Ordering::Relaxed))
-}
-
-/// Ô icon huy hiệu thứ `index` trong `count` (px, viên thuốc idle `idle` đã gồm phần rộng thêm), từ trái sang phải.
-pub fn badge_slot(index: usize, count: usize, idle: Shape, scale: f32) -> Rect {
-    let pill = to_rect(pill_rect(idle, scale, true).0);
+/// Ô icon huy hiệu thứ `index` trong `count` (px) của viên thuốc hình `shape`, từ mép trái sang phải; dọc theo hàng 1.
+pub fn badge_slot(index: usize, count: usize, shape: Shape, scale: f32) -> Rect {
+    let pill = to_rect(pill_rect(shape, scale, true).0);
     let size = dip_to_px(BADGE_ICON_DIP, scale);
     let pitch = size + dip_to_px(BADGE_GAP_DIP, scale);
     let count = count.min(BADGE_MAX_APPS).max(1);
-    let from_right = (count - 1 - index.min(count - 1)) as i32;
-    let right = pill.right - dip_to_px(BADGE_RIGHT_PAD_DIP, scale) - from_right * pitch;
+    let left = pill.left + dip_to_px(BADGE_LEFT_PAD_DIP, scale) + index.min(count - 1) as i32 * pitch;
     let (top, bottom) = row1(scale);
     let top = ((top + bottom) / 2.0 - size as f32 / 2.0).round() as i32;
-    Rect { left: right - size, top, right, bottom: top + size }
+    Rect { left, top, right: left + size, bottom: top + size }
 }
 
-/// Hoành độ (px) của vạch ngăn đồng hồ và vùng icon, trong viên thuốc idle `idle`.
-pub fn badge_divider_x(count: usize, idle: Shape, scale: f32) -> i32 {
-    let first = badge_slot(0, count, idle, scale);
-    first.left - dip_to_px(BADGE_DIVIDER_PAD_DIP, scale)
+/// Hoành độ (px) của vạch ngăn giữa vùng icon và đồng hồ, trong viên thuốc hình `shape`.
+pub fn badge_divider_x(count: usize, shape: Shape, scale: f32) -> i32 {
+    let count = count.min(BADGE_MAX_APPS).max(1);
+    badge_slot(count - 1, count, shape, scale).right + dip_to_px(BADGE_DIVIDER_PAD_DIP, scale)
 }
 
-/// Rộng (DIP) của viên thuốc mở rộng một hàng / bảng hệ thống: 380 cộng phần rộng thêm cho huy hiệu.
+/// Rộng (DIP) của viên thuốc mở rộng một hàng / bảng hệ thống: 380 cộng phần rộng thêm cho huy hiệu, đếm ngược, ngày;
+/// không rộng hơn dashboard (mọi thứ vẫn đủ chỗ ở cỡ đó), để hàng 1 không bao giờ dài hơn bảng đang chứa nó.
 pub fn expanded_w_dip() -> f32 {
-    PILL_EXPANDED_DIP.0 + badge_ext_dip() + if clock_wide() { CLOCK_WIDE_EXTRA_DIP } else { 0.0 }
+    let full = PILL_EXPANDED_DIP.0 + badge_ext_dip() + if clock_wide() { CLOCK_WIDE_EXTRA_DIP } else { 0.0 };
+    full.min(DASHBOARD_WIDTH_DIP)
 }
 
 /// Vùng đồng hồ (DIP) của viên thuốc idle khi có huy hiệu: vừa chữ, không để lề trái quá rộng.
 pub const BADGE_CLOCK_AREA_DIP: f32 = 84.0;
-
-/// Ô icon huy hiệu thứ `index` trong `count` ở hàng 1 của viên thuốc rộng `pill_w` DIP: nằm ngay trái cụm icon
-/// hệ thống (`sys_count` icon), từ trái sang phải.
-pub fn badge_slot_row(index: usize, count: usize, sys_count: usize, scale: f32, pill_w: f32) -> Rect {
-    let size = dip_to_px(BADGE_ICON_DIP, scale);
-    let pitch = size + dip_to_px(BADGE_GAP_DIP, scale);
-    let count = count.min(BADGE_MAX_APPS).max(1);
-    let sys_left = sys_icon_slot_w(0, sys_count, scale, pill_w).left;
-    let from_right = (count - 1 - index.min(count - 1)) as i32;
-    let right = sys_left - dip_to_px(SYS_ICON_GAP_DIP, scale) - from_right * pitch;
-    let (top, bottom) = row1(scale);
-    let top = ((top + bottom) / 2.0 - size as f32 / 2.0).round() as i32;
-    Rect { left: right - size, top, right, bottom: top + size }
-}
-
-/// Hoành độ (px) vạch ngăn đồng hồ | huy hiệu ở hàng 1.
-pub fn badge_divider_x_row(count: usize, sys_count: usize, scale: f32, pill_w: f32) -> i32 {
-    badge_slot_row(0, count, sys_count, scale, pill_w).left - dip_to_px(BADGE_DIVIDER_PAD_DIP, scale)
-}
-
-/// Hàng 1 có đủ chỗ cho huy hiệu không (viên thuốc rộng ít nhất như mở rộng kèm huy hiệu).
-pub fn row_has_badges(pill_w: f32) -> bool {
-    badges_only_ext_dip() > 0.0 && pill_w + 0.5 >= expanded_w_dip()
-}
 
 /// Viên thuốc idle mặc định (128×26). Island dùng `shape_idle_for(&look)`.
 pub fn shape_idle() -> Shape {
@@ -311,6 +284,17 @@ pub fn shape_for_panel(kind: PanelKind, content_dip: f32) -> Shape {
         | PanelKind::Network
         | PanelKind::Bluetooth
         | PanelKind::Brightness
+        | PanelKind::Colors
+        | PanelKind::Calendar
+        | PanelKind::Downloads
+        | PanelKind::Bookmarks
+        | PanelKind::Stopwatch
+        | PanelKind::Timer
+        | PanelKind::Shutdown
+        | PanelKind::Recorder
+        | PanelKind::Resize
+        | PanelKind::ScreenRecorder
+        | PanelKind::ClipHistory
         | PanelKind::Customize => {
             shape_panel(content_dip)
         }
@@ -470,7 +454,12 @@ pub fn clock_rect(scale: f32) -> RectF {
     pill_at(0.0, scale).0
 }
 
-/// Ô đồng hồ khi viên thuốc có hình `shape` và hình idle hiện hành là `idle`: ngang như `clock_rect`; dọc giữa
+/// Đồng hồ lệch khỏi tâm viên thuốc (DIP): vùng icon ở bên trái đẩy sang phải, đếm ngược ở bên phải đẩy sang trái.
+pub fn clock_dx_dip(badges_ext: f32, timer_ext: f32) -> f32 {
+    (badges_ext - timer_ext) / 2.0
+}
+
+/// Ô đồng hồ khi viên thuốc có hình `shape` và hình idle hiện hành là `idle`: rộng như `clock_rect`; dọc giữa
 /// viên thuốc idle khi ở idle (hoặc nhỏ hơn idle, như vạch), chuyển dần về hàng 1 (`clock_rect`) khi giãn ra
 /// rộng như mở rộng. Với idle mặc định đúng bằng `clock_rect`.
 pub fn clock_rect_for(idle: Shape, shape: Shape, scale: f32) -> RectF {
@@ -478,12 +467,28 @@ pub fn clock_rect_for(idle: Shape, shape: Shape, scale: f32) -> RectF {
     let span = expanded_w_dip() - idle.w;
     let t = if span > 0.0 { ((shape.w - idle.w) / span).max(0.0).min(1.0) } else { 1.0 };
     let at_idle = pill_rect(idle, scale, true).0;
-    // Có huy hiệu: đồng hồ lệch trái nửa phần rộng thêm ở idle và mở rộng/bảng (vùng huy hiệu ở bên phải); về
-    // giữa chỉ khi viên thuốc rộng hơn nữa (dashboard).
-    let wide = DASHBOARD_WIDTH_DIP - expanded_w_dip();
-    let u = if wide > 0.0 { ((shape.w - expanded_w_dip()) / wide).max(0.0).min(1.0) } else { 0.0 };
-    let dx = -badge_ext_dip() * scale / 2.0 * (1.0 - u);
+    // Ngang: từ độ lệch của viên thuốc idle (`clock_dx_dip`) trượt về đúng tâm viên thuốc khi mở, để số icon hai bên
+    // không làm đồng hồ đổi chỗ.
+    let badges = f32::from_bits(BADGE_EXT_BITS.load(std::sync::atomic::Ordering::Relaxed));
+    let idle_dx = clock_dx_dip(badges, timer_ext_dip()) * scale;
+    // Dashboard có thể hẹp hơn viên thuốc mở rộng (nhiều huy hiệu + đếm ngược + giờ kèm ngày): rộng bằng dashboard
+    // là đã tới tâm. Idle rộng hơn cả đích (`reach` ≤ 0): đang ở idle thì vẫn theo idle.
+    let reach = expanded_w_dip().min(DASHBOARD_WIDTH_DIP) - idle.w;
+    let across = if reach > 0.0 {
+        ((shape.w - idle.w) / reach).max(0.0).min(1.0)
+    } else if shape.w <= idle.w + 0.5 {
+        0.0
+    } else {
+        1.0
+    };
+    let dx = lerp(idle_dx, 0.0, across);
     RectF { left: row.left + dx, right: row.right + dx, top: lerp(at_idle.top, row.top, t), bottom: lerp(at_idle.bottom, row.bottom, t) }
+}
+
+/// Tâm đồng hồ (DIP) so với tâm viên thuốc, theo cấu hình hiện tại.
+pub fn clock_offset_dip(idle: Shape, shape: Shape) -> f32 {
+    let (at, centre) = (clock_rect_for(idle, shape, 1.0), clock_rect(1.0));
+    (at.left + at.right - centre.left - centre.right) / 2.0
 }
 
 /// Ô đếm ngược Hẹn giờ: ngay phải chữ giờ (đi theo đồng hồ), cùng chiều cao.
@@ -551,7 +556,17 @@ pub fn date_rect(scale: f32) -> RectF {
 /// Rộng (DIP) của hàng 1 khi viên thuốc rộng `shape_w` DIP: không hẹp hơn viên thuốc mở rộng; dashboard (rộng
 /// hơn) dãn ô ngày và icon hệ thống sát hai mép.
 pub fn row_width_dip(shape_w: f32) -> f32 {
-    if shape_w.is_finite() { shape_w.max(expanded_w_dip()) } else { expanded_w_dip() }
+    let floor = f32::from_bits(ROW_FLOOR_BITS.load(std::sync::atomic::Ordering::Relaxed));
+    let floor = if floor > 0.0 { floor.min(expanded_w_dip()) } else { expanded_w_dip() };
+    if shape_w.is_finite() { shape_w.max(floor) } else { expanded_w_dip() }
+}
+
+static ROW_FLOOR_BITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Viên thuốc đang mở mà hàng 1 rộng thêm: hàng bám mép đang vẽ từ bề rộng cũ `Some(w)` thay vì nhảy sang chỗ cuối.
+/// `None` khi hiệu ứng xong.
+pub fn set_row_floor_dip(w: Option<f32>) {
+    ROW_FLOOR_BITS.store(w.unwrap_or(0.0).to_bits(), std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Như `date_rect`, viên thuốc rộng `pill_w` DIP (`row_width_dip`).

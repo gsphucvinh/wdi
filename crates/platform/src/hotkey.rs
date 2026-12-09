@@ -20,6 +20,15 @@ pub const TOOLS_HOTKEY_ID: i32 = 0x5754;
 /// Id của phím đánh thức Ctrl+Alt+Space (hiện lại pill đang tự ẩn).
 pub const WAKE_HOTKEY_ID: i32 = 0x5751;
 
+/// Id của phím Trích chữ Win+Shift+T. Hai phím công cụ không đăng ký bằng `RegisterHotKey` (Windows giữ):
+/// hook bàn phím (`keyhook`) bắt và post `WM_HOTKEY` với id này.
+pub const OCR_HOTKEY_ID: i32 = 0x5755;
+
+/// Id của phím Lấy màu Win+Shift+C.
+pub const PICK_HOTKEY_ID: i32 = 0x5756;
+/// Win+Shift+M (Thước đo), cũng do hook bắn.
+pub const RULER_HOTKEY_ID: i32 = 0x5757;
+
 /// Đăng ký Alt+Space cho `hwnd`. `false`: app khác đang giữ phím (hoặc lỗi khác) — người gọi hiện
 /// `Alt+Space đang bị app khác dùng` và thử lại lần mở dashboard sau. Đã đăng ký rồi thì gỡ trước rồi đăng ký lại.
 pub fn register_dashboard_hotkey(hwnd: HWND) -> bool {
@@ -62,7 +71,7 @@ pub fn register_dashboard_hotkey(hwnd: HWND) -> bool {
     }
 }
 
-/// Gỡ Alt+Space (chưa đăng ký thì không làm gì).
+/// Gỡ mọi phím tắt của WindyPill (chưa đăng ký thì không làm gì).
 pub fn unregister_dashboard_hotkey(hwnd: HWND) {
     unsafe {
         let _ = UnregisterHotKey(Some(hwnd), DASHBOARD_HOTKEY_ID);

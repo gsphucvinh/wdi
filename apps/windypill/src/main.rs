@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod dashboard;
+mod edit;
 mod log;
 mod monitor;
 mod panels;
@@ -29,18 +30,25 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_ENDSESSION, WM_HOTKEY, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT, WM_SETTINGCHANGE, WM_TIMECHANGE, WM_TIMER,
 };
 use windows::Win32::Foundation::POINT;
+use windypill_core::pill_clock::PillTool;
 use windypill_core::app_list::{AppList, SwitchCmd, Wid, WinEvent, WinInfo};
 use windypill_core::appearance::Appearance;
 use windypill_core::context_menu::{MenuCmd, MenuState};
 use windypill_core::module::search::InstalledApp;
 use windypill_core::module::ModuleLayout;
+use windypill_core::panel::colors::ColorsModel;
 use windypill_core::panel::dashboard::{self as dash, icon_key, DashboardModel};
+use windypill_core::screen_tools::{prepare_for_ocr, ColorHistory};
+use windypill_platform::ocr::{self, OcrError};
+use windypill_platform::screen_capture::{capture_virtual_screen, Frame};
+use windypill_core::editor_text::to_lf;
+use windypill_platform::{editor, overlay, plain_text};
 use windypill_core::panel::WidgetId;
 use windypill_platform::search_sources::{icon_for, installed_apps, launch_app, open_path, open_url, search_files};
 use windypill_platform::windows_watch::{self, WindowWatch};
 use windypill_platform::{
     load_footer, load_modules, load_prefs, save_prefs, open_start, register_dashboard_hotkey, run_power, save_footer, save_modules, switch_language,
-    show_app_menu, show_board_menu, show_power_menu, show_tile_menu, unregister_dashboard_hotkey, AppMenuCmd, AUTOHIDE_HOTKEY_ID, DASHBOARD_HOTKEY_ID, HIDE_HOTKEY_ID, WAKE_HOTKEY_ID,
+    show_app_menu, show_board_menu, show_power_menu, show_tile_menu, unregister_dashboard_hotkey, AppMenuCmd, AUTOHIDE_HOTKEY_ID, DASHBOARD_HOTKEY_ID, HIDE_HOTKEY_ID, OCR_HOTKEY_ID, PICK_HOTKEY_ID, RULER_HOTKEY_ID, WAKE_HOTKEY_ID,
 };
 use windypill_core::geometry::{tray_icon_px, Hit, Rect};
 use windypill_core::glyphs::{battery_svg, bluetooth_svg, network_svg, volume_svg, BtGlyph, Net};
@@ -48,11 +56,22 @@ use windypill_core::panel::battery::{self, PowerSnapshot};
 use windypill_core::panel::bluetooth as bt;
 use windypill_platform::radios::{radio_state, RadioKind};
 use windypill_platform::{bluetooth as btsys, net, WorkerPanicked};
+use windypill_core::panel::calendar::CalendarModel;
+use windypill_core::panel::bookmarks::BookmarksModel;
+use windypill_core::panel::stopwatch::StopwatchModel;
+use windypill_core::panel::recorder::{RecState, RecorderModel};
+use windypill_platform::recorder;
+use windypill_platform::screen_recorder;
+use windypill_core::panel::resize::ResizeModel;
+use windypill_core::stopwatch::Stopwatch;
+use windypill_platform::bookmarks_file;
 use windypill_core::panel::customize::CustomizeModel;
+use windypill_core::panel::downloads::DownloadsModel;
 use windypill_core::panel::volume::{self, wheel_level};
 use windypill_core::panel::wifi::{self, signal_bars, WifiUpdate};
 use windypill_platform::wlan::WlanEvent;
 use windypill_core::panel::{Action, PanelInput, PanelKind};
+use windypill_core::ruler;
 use windypill_core::taskbar_guard::{restore_persisted, TaskbarGuard};
 use windypill_core::tray_proto::MouseButton;
 use windypill_platform::{
@@ -60,7 +79,7 @@ use windypill_platform::{
     load_appearance, open_task_manager, owner_pid, save_appearance, show_island_menu, watch_tray_menu, AppBarNotify, AppIcons,
     ChordHook, RegistryStateStore, TrayEntry, TrayHost, TrayMenuWatch, Win32TaskbarOps,
 };
-use windypill_platform::{audio, discard_posted, power, run_in_background, take_posted, WM_WORKER};
+use windypill_platform::{audio, discard_posted, post_to, power, run_in_background, take_posted, WM_WORKER};
 
 type Guard = TaskbarGuard<Win32TaskbarOps, RegistryStateStore>;
 
@@ -111,8 +130,15 @@ enum Ev {
     AutoHideKey,
     /// Alt+Shift+Space (`WM_HOTKEY`): trang Tiện ích.
     ToolsKey,
+    /// Win+Shift+T (`WM_HOTKEY`): Trích chữ.
+    OcrKey,
+    /// Win+Shift+C (`WM_HOTKEY`): Lấy màu.
+    PickKey,
+    RulerKey,
     /// Vuốt sang phải trên đồng hồ của viên thuốc.
     ClockSwipe,
+    /// Bấm vào số của tool đang chạy trên pill.
+    PillToolClick,
     /// Máy thức dậy từ ngủ: hiện lại island đang bị người dùng ẩn.
     Resume,
     Rebroadcast,
@@ -178,13 +204,10 @@ fn clock_text_and_ms_to_next_minute(with_date: bool) -> (String, String, u32) {
         0 => "Chủ nhật".to_owned(),
         d => format!("Thứ {}", d + 1),
     };
-    let short = match t.wDayOfWeek {
-        0 => "CN".to_owned(),
-        d => format!("T{}", d + 1),
-    };
     (
         if with_date {
-            format!("{short} {:02}/{:02} · {:02}:{:02}", t.wDay, t.wMonth, t.wHour, t.wMinute)
+            // `|`: island vẽ ngày mờ, vạch ngăn, rồi giờ.
+            format!("{:02}/{:02}|{:02}:{:02}", t.wDay, t.wMonth, t.wHour, t.wMinute)
         } else {
             format!("{:02}:{:02}", t.wHour, t.wMinute)
         },
@@ -249,6 +272,8 @@ struct App {
     fullscreen: bool,
     /// Island đang nhận phím (ô nhập có focus).
     text_focus: bool,
+    /// Hook bàn phím đang chuyển phím vào ô mật khẩu Wi-Fi.
+    capturing: bool,
     logged_icon_count: usize,
     reshown_count: u32,
     chord: Option<ChordHook>,
@@ -258,7 +283,7 @@ struct App {
     sys_svgs: Vec<String>,
     /// Mức/tắt tiếng đã biết gần nhất (vẽ icon âm lượng mà không đọc lại hệ thống).
     volume: Option<(f32, bool)>,
-    /// Giao diện đã lưu (đọc lúc khởi động; menu đổi `auto_hide`, "Áp dụng" của Tuỳ chỉnh nhanh đổi phần còn lại).
+    /// Giao diện đã lưu (đọc lúc khởi động; menu đổi `auto_hide`, Tuỳ chỉnh nhanh đổi phần còn lại).
     /// Cả hai nơi ghi registry đều ghi đúng giá trị này, nên không đè nhau; xem trước không đổi nó.
     look: Appearance,
     /// Đang theo dõi menu của app khay vừa được chuyển chuột phải.
@@ -323,8 +348,21 @@ struct App {
     prefs: windypill_core::panel::dashboard::UiPrefs,
     /// Mốc giờ xong của Hẹn giờ đang chạy (nguồn của đếm ngược).
     user_deadline: Option<std::time::Instant>,
+    /// Mốc máy sẽ tắt (giây Unix) theo lịch WindyPill đã đặt.
+    shutdown_at: Option<u64>,
+    /// Bấm giờ; chạy tiếp khi bảng đóng.
+    stopwatch: Stopwatch,
+    /// Ghi âm: việc thu chạy ở `windypill_platform::recorder`; đây là bản chụp cho bảng và pill.
+    rec: RecState,
+    /// Quay màn hình, cùng kiểu bản chụp.
+    screen_rec: RecState,
     /// Khoá app của cụm icon ở trái hàng 1 (cùng thứ tự `Island::set_apps`).
     cluster_keys: Vec<String>,
+    /// Màu đã lấy (chỉ trong RAM).
+    colors: ColorHistory,
+    /// Đang có một lượt trích chữ ở luồng phụ: lời gọi mới bị bỏ qua.
+    ocr_busy: bool,
+    ai_alert: Option<windypill_core::ai::Alert>,
 }
 
 /// Tag của việc nền thuộc app (không gắn thế hệ bảng; bảng chỉ dùng 0x08xx–0x0Dxx).
@@ -337,8 +375,17 @@ const TAG_SEED: u32 = 0x0E04;
 const TAG_ICON: u32 = 0x0E05;
 /// Việc mở app / file / URL / cửa sổ mới / nguồn xong: `(tên việc, thành công)`.
 const TAG_DONE: u32 = 0x0E06;
+/// Chữ đọc được: `Result<Option<String>, OcrError>`.
+const TAG_OCR: u32 = 0x0E08;
 /// Thông báo Windows cho huy hiệu trên pill: `Option<Vec<Notif>>`.
 const TAG_BADGE: u32 = 0x0E07;
+/// File người dùng chọn trong hộp thoại của tiến trình con: `Vec<String>`.
+const TAG_PICKED: u32 = 0x0E09;
+/// Cảnh báo hạn mức AI cho chip trên pill: `Option<Alert>` từ luồng theo dõi log.
+const TAG_AI_ALERT: u32 = 0x0E0A;
+/// `RecDone`: ghi âm / quay màn hình vừa bắt đầu hoặc vừa lưu xong.
+const TAG_REC: u32 = 0x0E0B;
+const TAG_SCREEN_REC: u32 = 0x0E0C;
 
 /// "Có Internet không" của Wi-Fi cho icon mạng (review M3). Lúc island giãn mà bảng Wi-Fi không mở, giá trị cũ bị bỏ
 /// (không vẽ chấm than cũ tới khi lượt đọc mới về). Lượt đọc lúc giãn không gắn thế hệ bảng: mỗi lượt có số thứ tự,
@@ -652,12 +699,113 @@ impl App {
         }
     }
 
+    /// Đang gõ mật khẩu Wi-Fi (chỉ ASCII): hook dịch phím vật lý thẳng vào ô, bộ gõ tiếng Việt không chen vào.
+    /// Ô khác và bảng chỉ cần Esc đi đường phím thường để Telex/VNI ra chữ có dấu.
+    fn sync_capture(&mut self) {
+        let want = self.text_focus && self.panels.open_kind() == Some(PanelKind::Network) && self.panels.typing();
+        if want == self.capturing {
+            return;
+        }
+        self.capturing = want;
+        if let Some(chord) = &self.chord {
+            chord.set_text_capture(want.then(|| self.island.hwnd()));
+        }
+    }
+
     /// Cho island lọt vào ảnh chụp trở lại, ở lần rê/mở kế tiếp sau khi lớp chụp đã đóng băng màn hình (vài giây).
     fn end_capture(&mut self, now: bool) {
         if self.capture_hidden.is_some_and(|t| now || t.elapsed() > std::time::Duration::from_secs(3)) {
             self.capture_hidden = None;
             windypill_platform::screenshot::exclude_from_capture(self.island.hwnd(), false);
         }
+    }
+
+    /// Đóng bảng, ẩn hẳn island, chụp mọi màn hình rồi chạy `tool` (lớp phủ) trên ảnh; xong thì island hiện lại.
+    /// Chỉ loại khỏi ảnh là không đủ: lớp phủ chạy vòng lặp riêng nên dashboard không kịp thu và còn đè lên chữ.
+    /// `None`: không chụp được.
+    fn on_frozen_screen<T>(&mut self, tool: impl FnOnce(&Frame) -> T) -> Option<T> {
+        self.panels.dismiss(&mut self.island);
+        // Người dùng đang ẩn island (Alt+`) thì không hiện nó lên sau đó.
+        let shown = self.island.is_visible();
+        if shown {
+            self.island.show(false);
+        }
+        // Hai nhịp compositor để cửa sổ vừa ẩn biến khỏi màn hình trước khi chụp.
+        unsafe {
+            let _ = DwmFlush();
+            let _ = DwmFlush();
+        }
+        let result = capture_virtual_screen().map(|frame| tool(&frame));
+        if shown {
+            self.island.show(true);
+        }
+        result
+    }
+
+    /// Trích chữ: khoanh vùng trên ảnh đứng hình, đọc ở luồng phụ (`TAG_OCR`).
+    fn extract_text(&mut self) {
+        if self.ocr_busy || overlay::is_open() {
+            return;
+        }
+        if !ocr::available() {
+            windypill_platform::toast::show("Image to text", "Thiếu bộ OCR");
+            return;
+        }
+        let Some(cut) = self.on_frozen_screen(|frame| overlay::select_region(frame).and_then(|r| frame.crop(r))) else {
+            windypill_platform::toast::show("Image to text", "Không đọc được");
+            return;
+        };
+        trim_working_set();
+        let Some((bgra, w, h)) = cut else { return };
+        self.ocr_busy = true;
+        run_in_background(self.island.hwnd().0 as isize, TAG_OCR, move || ocr::recognize(&prepare_for_ocr(&bgra, w, h)));
+    }
+
+    fn text_extracted(&mut self, result: std::result::Result<Option<String>, OcrError>) {
+        self.ocr_busy = false;
+        let message = match result {
+            // Chữ đọc được vào cửa sổ soạn chữ để xem / sửa / copy; clipboard giữ nguyên.
+            Ok(Some(text)) => (!editor::show("Image to text", &text)).then_some("Không đọc được"),
+            Ok(None) => Some("Không thấy chữ"),
+            Err(OcrError::Missing) => Some("Thiếu bộ OCR"),
+            Err(OcrError::Timeout | OcrError::Failed) => Some("Không đọc được"),
+        };
+        if let Some(message) = message {
+            windypill_platform::toast::show("Image to text", message);
+        }
+        trim_working_set();
+    }
+
+    /// Lấy màu một điểm: nhớ vào lịch sử và copy mã HEX.
+    fn pick_screen_color(&mut self) {
+        if overlay::is_open() {
+            return;
+        }
+        let Some(color) = self.on_frozen_screen(overlay::pick_color) else {
+            windypill_platform::toast::show("Lấy màu", "Không đọc được");
+            return;
+        };
+        trim_working_set();
+        let Some(color) = color else { return };
+        self.colors.push(color);
+        let hex = color.hex();
+        let message = if plain_text::set(&hex) { format!("Đã copy {hex}") } else { "Không copy được".to_owned() };
+        windypill_platform::toast::show("Lấy màu", &message);
+    }
+
+    /// Thước đo: đo trên ảnh đứng hình, copy `W x H` và báo bằng toast.
+    fn measure_screen(&mut self) {
+        if overlay::is_open() {
+            return;
+        }
+        let Some(size) = self.on_frozen_screen(overlay::measure) else {
+            windypill_platform::toast::show("Thước đo", "Không đọc được");
+            return;
+        };
+        trim_working_set();
+        let Some((w, h)) = size else { return };
+        let message = if plain_text::set(&ruler::clipboard_text(w, h)) { format!("Đã copy {}", ruler::label(w, h)) } else { "Không copy được".to_owned() };
+        windypill_platform::toast::show("Thước đo", &message);
     }
 
     /// Bật / tắt tự động ẩn (menu và Win+`).
@@ -678,7 +826,7 @@ impl App {
             self.island.show(true);
         } else {
             // Người dùng có thể ẩn nhầm: báo cách hiện lại.
-            windypill_platform::toast::show("WindyPill đã ẩn", "Nhấn Alt+` hoặc Alt+Space để hiện lại");
+            windypill_platform::toast::show("WindyPill đã ẩn", "Alt+` hoặc Alt+Space để hiện lại");
             self.end_tray_menu();
             self.island.show(false);
             if let Some(bar) = &mut self.appbar {
@@ -713,6 +861,12 @@ impl App {
         let state = MenuState { auto_hide: self.look.auto_hide, quick_customize: true, footer: self.footer };
         self.island.set_menu_open(true);
         let cmd = show_island_menu(self.island.hwnd(), x, y, state);
+        // Hỏi lại trước khi thoát; giữ viên thuốc như lúc menu mở. Chỉ đường menu mới hỏi.
+        let cmd = match cmd {
+            Some(MenuCmd::Quit) => windypill_platform::confirm::ask("Thoát WindyPill?", "Taskbar Windows sẽ hiện lại.", "Thoát")
+                .then_some(MenuCmd::Quit),
+            other => other,
+        };
         self.island.set_menu_open(false);
         match cmd {
             Some(MenuCmd::TaskManager) => open_task_manager(),
@@ -726,7 +880,7 @@ impl App {
             Some(MenuCmd::QuickCustomize) => self.open_customize(),
             Some(MenuCmd::Tray) => self.open_dashboard(false, true),
             // Mục mờ (chưa có): không bao giờ được chọn.
-            Some(MenuCmd::Settings) | None => {}
+            None => {}
         }
     }
 
@@ -807,6 +961,27 @@ impl App {
                         windypill_platform::toast::show("Chụp màn hình", "Không mở được công cụ chụp");
                     }
                 }
+                Action::Ocr => self.extract_text(),
+                Action::PickColor => self.pick_screen_color(),
+                Action::Ruler => self.measure_screen(),
+                Action::CopyColor(code) => {
+                    let message = if plain_text::set(&code) { "Đã copy" } else { "Không copy được" };
+                    windypill_platform::toast::show("Lấy màu", message);
+                }
+                Action::CopyResult(value) => {
+                    let message = if plain_text::set(&value) { "Đã copy" } else { "Không copy được" };
+                    windypill_platform::toast::show("Máy tính", message);
+                }
+                Action::SetAppVolume { app, level } => {
+                    if let Err(e) = windypill_platform::app_volume::set_level(&app, level) {
+                        log_line(&format!("app_volume_set_failed {e}"));
+                    }
+                }
+                Action::SetAppMute { app, muted } => {
+                    if let Err(e) = windypill_platform::app_volume::set_mute(&app, muted) {
+                        log_line(&format!("app_volume_mute_failed {e}"));
+                    }
+                }
                 Action::SetPowerMode(mode) => {
                     // Gọi dịch vụ nguồn: luồng phụ. Đọc lại chế độ sau khi đặt để bảng hiện đúng điều Windows nhận.
                     log_line(&format!("power_set_mode {mode:?}"));
@@ -829,7 +1004,10 @@ impl App {
                     if matches!(cmd, MediaCmd::Next | MediaCmd::Prev) {
                         // Bài đổi sau một nhịp: đọc lại trạng thái để trang Nhạc hiện đúng bài mới.
                         run_in_background(hwnd, self.panels.tag(dash::TAG_FILL), move || {
-                            let _ = windypill_platform::media::send(cmd);
+                            if !windypill_platform::media::send(cmd) {
+                                windypill_core::log::line("media_cmd_failed");
+                                post_to(hwnd, TAG_DONE, ("media_cmd", false));
+                            }
                             std::thread::sleep(std::time::Duration::from_millis(450));
                             dashboard::read_fill()
                         });
@@ -837,6 +1015,7 @@ impl App {
                         run_in_background(hwnd, TAG_DONE, move || ("media_cmd", windypill_platform::media::send(cmd)));
                     }
                 }
+                Action::ScrollPanel(dir) => self.island.scroll_panel(dir),
                 Action::ReadFill => {
                     run_in_background(hwnd, self.panels.tag(dash::TAG_FILL), dashboard::read_fill);
                 }
@@ -851,22 +1030,25 @@ impl App {
                     }
                 }
                 Action::SetTimer(minutes) => self.set_user_timer(minutes),
+                Action::ScheduleShutdown(minutes) => {
+                    schedule_shutdown(minutes);
+                    self.sync_shutdown();
+                }
                 Action::SetAwake(on) => {
                     if !windypill_platform::awake::set(on) {
                         log_line("awake_failed");
                     }
                 }
-                Action::TransformClipboard(case) => {
-                    if windypill_platform::plain_text::transform(|s| case.apply(s)) {
-                        windypill_platform::toast::show("Text Transform", "Đã copy vào clipboard");
-                    } else {
-                        log_line("text_transform_failed");
-                        // Báo ô về "Clipboard trống" (việc nền rỗng chỉ để gửi tin về model).
-                        run_in_background(hwnd, self.panels.tag(dash::TAG_TEXT_EMPTY), || ());
+                Action::TransformClipboard(case) => match plain_text::get() {
+                    Some(text) => {
+                        if !editor::show("Text Transform", &case.apply(&to_lf(&text))) {
+                            windypill_platform::toast::show("Text Transform", "Không mở được cửa sổ soạn chữ");
+                        }
                     }
-                }
+                    None => windypill_platform::toast::show("Text Transform", "Clipboard không có chữ"),
+                },
                 Action::SetMic(m) => {
-                    run_in_background(hwnd, TAG_DONE, move || ("mic_mute", audio::set_mic_mute(m)));
+                    run_in_background(hwnd, TAG_DONE, move || ("mic_mute", audio::set_mic_mute(m).is_ok()));
                 }
                 Action::SaveUsage(text) => {
                     if let Err(e) = windypill_platform::usage_file::save(&text) {
@@ -882,8 +1064,96 @@ impl App {
                 Action::OpenCustomize => self.open_customize(),
                 Action::OpenDashboard => {
                     if self.panels.open_kind() != Some(PanelKind::Dashboard) {
-                        self.open_dashboard(false, false);
+                        // Về đúng trang hoặc nhóm đã mở bảng này.
+                        let at = self.panels.return_place().unwrap_or(dash::Place { page: dash::PageKind::Tiles, group: None });
+                        self.open_dashboard_at(false, DashStart::At(at));
                     }
+                }
+                Action::OpenPanel(PanelKind::Downloads) => {
+                    let (folder, files) = windypill_platform::downloads::read();
+                    self.panels.open_with_back(move || Box::new(DownloadsModel::new(folder.clone(), files.clone())), &mut self.island);
+                }
+                Action::CalibrateAi(five, week) => {
+                    let tag = self.panels.tag(windypill_core::panel::ai::TAG_AI);
+                    run_in_background(hwnd, tag, move || windypill_platform::claude_logs::calibrate(five, week));
+                }
+                Action::LoadAi => {
+                    let tag = self.panels.tag(windypill_core::panel::ai::TAG_AI);
+                    run_in_background(hwnd, tag, windypill_platform::claude_logs::snapshot);
+                }
+                Action::OpenPanel(PanelKind::Bookmarks) => {
+                    let (text, file) = (bookmarks_file::load(), bookmarks_file::path_text());
+                    self.panels.open_with_back(move || Box::new(BookmarksModel::new(text, file)), &mut self.island);
+                }
+                Action::SaveBookmarks(text) => {
+                    if let Err(e) = bookmarks_file::save(&text) {
+                        log_line(&format!("bookmarks_save_failed {e}"));
+                    }
+                }
+                Action::LoadClaudeContext(project) => {
+                    let tag = self.panels.tag(windypill_core::panel::ai::TAG_CONTEXT);
+                    run_in_background(hwnd, tag, move || windypill_platform::claude_logs::context(&project));
+                }
+                Action::BookmarkFromClipboard => {
+                    let tag = self.panels.tag(windypill_core::panel::bookmarks::TAG_CLIPBOARD);
+                    self.panels.posted(tag, Box::new(windypill_platform::plain_text::get()), &mut self.island);
+                }
+                Action::OpenPanel(PanelKind::Stopwatch) => {
+                    let (watch, now) = (self.stopwatch.clone(), now_ms());
+                    self.panels.open_with_back(move || Box::new(StopwatchModel::new(watch, now)), &mut self.island);
+                }
+                Action::Stopwatch(cmd) => {
+                    let now = now_ms();
+                    self.stopwatch.apply(cmd, now);
+                    self.sync_pill_clock();
+                    let tag = self.panels.tag(windypill_core::panel::stopwatch::TAG_STATE);
+                    self.panels.posted(tag, Box::new((self.stopwatch.clone(), now)), &mut self.island);
+                }
+                Action::OpenPanel(PanelKind::Recorder) => {
+                    self.rec.folder = recorder::folder().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned());
+                    let (state, now) = (self.rec.clone(), now_ms());
+                    self.panels.open_with_back(move || Box::new(RecorderModel::new(state, now)), &mut self.island);
+                }
+                Action::Record(on) => self.record(false, on),
+                Action::OpenPanel(PanelKind::ScreenRecorder) => {
+                    self.screen_rec.folder = screen_recorder::folder().filter(|p| p.is_dir()).map(|p| p.to_string_lossy().into_owned());
+                    let (state, now) = (self.screen_rec.clone(), now_ms());
+                    self.panels.open_with_back(move || Box::new(RecorderModel::screen(state, now)), &mut self.island);
+                }
+                Action::RecordScreen(on) => self.record(true, on),
+                Action::OpenPanel(PanelKind::ClipHistory) => {
+                    self.panels.open_with_back(|| Box::new(windypill_core::panel::cliphist::ClipHistoryModel::new()), &mut self.island);
+                    let tag = self.panels.tag(windypill_core::panel::cliphist::TAG_ITEMS);
+                    run_in_background(hwnd, tag, windypill_platform::clip_history::read);
+                }
+                Action::CopyClip(text) => {
+                    let message = if plain_text::set(&text) { "Đã copy" } else { "Không copy được" };
+                    windypill_platform::toast::show("Clipboard", message);
+                }
+                Action::OpenPanel(PanelKind::Resize) => {
+                    let files = windypill_platform::image_resize::clipboard_files();
+                    let image = windypill_platform::image_io::clipboard_image_size();
+                    self.panels.open_with_back(move || Box::new(ResizeModel::new(files).with_image(image)), &mut self.island);
+                }
+                Action::EditImage(source) => edit::open(source.as_deref()),
+                Action::PickImages => {
+                    // Hộp thoại chạy ở tiến trình con (app chính không phải nạp shell của hộp thoại).
+                    if let Some(child) = edit::start_pick() {
+                        run_in_background(hwnd, TAG_PICKED, move || edit::picked(child));
+                    }
+                }
+                Action::ResizeImages { files, size } => {
+                    let tag = self.panels.tag(windypill_core::panel::resize::TAG_DONE);
+                    run_in_background(hwnd, tag, move || windypill_platform::image_resize::resize(&files, size));
+                }
+                Action::OpenPanel(PanelKind::Calendar) => {
+                    let t = unsafe { GetLocalTime() };
+                    let (y, m, d) = (i32::from(t.wYear), t.wMonth as u8, t.wDay as u8);
+                    self.panels.open_with_back(move || Box::new(CalendarModel::new(y, m, d)), &mut self.island);
+                }
+                Action::OpenPanel(PanelKind::Colors) => {
+                    let history = self.colors.clone();
+                    self.panels.open_with_back(move || Box::new(ColorsModel::new(history.items())), &mut self.island);
                 }
                 Action::OpenPanel(kind) => match sys_panel_of(kind) {
                     Some(p) => self.panels.open_sys_with_back(p, &mut self.island),
@@ -975,32 +1245,7 @@ impl App {
                         self.panels.input(PanelInput::TileMenuPick(cmd), &mut self.island);
                     }
                 }
-                Action::AppMenu { app_key } => {
-                    let (x, y) = cursor_pos();
-                    self.island.set_menu_open(true);
-                    let cmd = show_app_menu(self.island.hwnd(), x, y);
-                    self.island.set_menu_open(false);
-                    match cmd {
-                        Some(AppMenuCmd::NewWindow) => {
-                            // COM / shell chặn: luồng phụ. Mở xong thì như "chuyển sang app": đóng dashboard.
-                            run_in_background(hwnd, TAG_DONE, move || ("launch_new", windows_watch::launch_new(&app_key)));
-                            self.panels.dismiss(&mut self.island);
-                        }
-                        Some(AppMenuCmd::CloseAll) => {
-                            let wids: Vec<Wid> = self
-                                .list
-                                .apps()
-                                .into_iter()
-                                .filter(|a| a.app_key == app_key)
-                                .flat_map(|a| a.windows.into_iter().map(|w| w.wid))
-                                .collect();
-                            for wid in wids {
-                                let _ = windows_watch::close_window(wid);
-                            }
-                        }
-                        None => {}
-                    }
-                }
+                Action::AppMenu { app_key } => self.app_menu(app_key),
                 Action::PowerMenu => {
                     let (x, y) = cursor_pos();
                     self.island.set_menu_open(true);
@@ -1076,7 +1321,7 @@ impl App {
     fn show_tools(&mut self, hotkey: bool) {
         if self.panels.open_kind() != Some(PanelKind::Dashboard) {
             self.open_dashboard(hotkey, false);
-        } else if hotkey && self.panels.current_rows().iter().any(|r| matches!(r, windypill_core::panel::widgets::Row::TileGrid { .. })) {
+        } else if hotkey && windypill_core::panel::widgets::shows_tools(&self.panels.current_rows()) {
             self.panels.dismiss(&mut self.island);
             return;
         }
@@ -1087,12 +1332,17 @@ impl App {
 
     /// Mở dashboard (thay bảng đang mở nếu có). `tray`: mở thẳng màn `App chạy nền`.
     fn open_dashboard(&mut self, focus_search: bool, tray: bool) {
+        self.open_dashboard_at(focus_search, if tray { DashStart::Tray } else { DashStart::First });
+    }
+
+    fn open_dashboard_at(&mut self, focus_search: bool, start: DashStart) {
         self.end_capture(false);
         // Island đang bị ẩn: Alt+Space hiện lại (phím người dùng quen nhất), rồi mở dashboard như thường.
         if !self.user_visible {
             self.toggle_visible();
         }
-        if self.fullscreen {
+        // Toàn màn hình và island đang là vạch: không chen ngang. Người dùng đã rê cho viên thuốc hiện ra thì mở như thường.
+        if self.fullscreen && self.island.state() == windypill_core::geometry::PillState::Line {
             log_line("dashboard_skipped fullscreen");
             return;
         }
@@ -1110,7 +1360,7 @@ impl App {
         // Cờ thu nhỏ có thể cũ (shell hook không báo thu nhỏ): đọc lại một lượt khi mở.
         self.refresh_minimized();
         let (snapshot, layout, apps, footer) =
-            (dashboard::initial_snapshot(self.bt_present, self.user_timer), self.modules.clone(), self.list.apps(), self.footer);
+            (windypill_core::module::SysSnapshot { shutdown_at: pending_shutdown_clock(), stopwatch_on: self.stopwatch.running(), recording: self.rec.since.is_some(), screen_recording: self.screen_rec.since.is_some(), ..dashboard::initial_snapshot(self.bt_present, self.user_timer) }, self.modules.clone(), self.list.apps(), self.footer);
         let page_order = self.prefs.page_order.clone();
         self.hover_pending = None;
         self.hover_sent = None;
@@ -1121,13 +1371,21 @@ impl App {
                 let usage = windypill_core::usage::Usage::parse(&windypill_platform::usage_file::load());
                 let m = DashboardModel::new(snapshot, layout, apps, footer, focus_search, hotkey_failed)
                     .with_usage(usage)
+                    .with_bookmarks(windypill_core::panel::bookmarks::parse(&bookmarks_file::load().unwrap_or_default()))
                     .with_board(board).with_page_order(&page_order);
-                Box::new(if tray { m.start_on_tray() } else { m })
+                Box::new(match start {
+                    DashStart::First => m,
+                    DashStart::Tray => m.start_on_tray(),
+                    DashStart::At(at) => m.start_at(at),
+                })
             },
             &mut self.island,
         );
         // Phần trạng thái còn thiếu đọc ở luồng phụ; kết quả gắn thế hệ model nên bị bỏ nếu đóng / mở lại.
         run_in_background(self.island.hwnd().0 as isize, self.panels.tag(dash::TAG_FILL), dashboard::read_fill);
+        if let DashStart::At(at) = start {
+            self.panels.run_now(at.load(), &mut self.island);
+        }
     }
 
     /// Đọc lại cờ thu nhỏ của mọi cửa sổ trong danh sách (`IsIconic`: rẻ, không gửi message cho cửa sổ đích).
@@ -1235,7 +1493,10 @@ impl App {
 
     /// Cụm icon trái hàng 1: mọi app đang mở, mỗi app kèm số thông báo; nạp icon rồi báo island.
     fn refresh_apps_cluster(&mut self) {
-        let apps = self.list.apps();
+        let mut apps = self.list.apps();
+        let keys: Vec<String> = apps.iter().map(|a| a.app_key.clone()).collect();
+        // App đang hiện huy hiệu trên viên thuốc idle đứng đầu cụm, cùng thứ tự.
+        apps = dash::cluster_order(&keys, &self.badge_keys).into_iter().map(|i| apps[i].clone()).collect();
         self.cluster_keys = apps.iter().map(|a| a.app_key.clone()).collect();
         let items: Vec<(u64, usize)> = apps
             .iter()
@@ -1261,31 +1522,274 @@ impl App {
         }
     }
 
-    /// Đếm ngược Hẹn giờ mỗi giây: cập nhật pill, ô và model dashboard (nếu đang mở).
-    fn countdown_tick(&mut self) {
-        let Some(deadline) = self.user_deadline else { return };
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let secs = (left.as_millis() as u32).div_ceil(1000);
-        if let Some(t) = self.user_timer.as_mut() {
-            t.remaining_secs = Some(secs);
-        }
-        let text = windypill_core::module::countdown_text(secs);
-        self.island.set_countdown(Some(&text));
-        if self.panels.open_kind() == Some(PanelKind::Dashboard) {
-            let tag = self.panels.tag(dash::TAG_TIMER);
-            self.panels.posted(tag, Box::new(Some(secs)), &mut self.island);
+    /// Menu chuột phải của icon app (cụm hàng 1, huy hiệu trên pill, lưới app của dashboard).
+    fn app_menu(&mut self, app_key: String) {
+        let (x, y) = cursor_pos();
+        self.island.set_menu_open(true);
+        let cmd = show_app_menu(self.island.hwnd(), x, y);
+        self.island.set_menu_open(false);
+        let Some(cmd) = cmd else { return };
+        // App có thể đã đóng trong lúc menu mở: danh sách cửa sổ rỗng thì không làm gì.
+        let wids: Vec<Wid> =
+            self.list.apps().into_iter().filter(|a| a.app_key == app_key).flat_map(|a| a.windows.into_iter().map(|w| w.wid)).collect();
+        match cmd {
+            AppMenuCmd::Activate => {
+                if let Some(&w) = wids.first() {
+                    self.switch_window(SwitchCmd::Activate(w));
+                }
+            }
+            AppMenuCmd::NewWindow => {
+                // COM / shell chặn: luồng phụ. Mở xong thì như "chuyển sang app": đóng dashboard.
+                let hwnd = self.island.hwnd().0 as isize;
+                run_in_background(hwnd, TAG_DONE, move || ("launch_new", windows_watch::launch_new(&app_key)));
+                self.panels.dismiss(&mut self.island);
+            }
+            AppMenuCmd::Minimize => {
+                for wid in wids {
+                    self.switch_window(SwitchCmd::Minimize(wid));
+                }
+            }
+            AppMenuCmd::CloseAll => {
+                for wid in wids {
+                    let _ = windows_watch::close_window(wid);
+                }
+            }
         }
     }
 
-    /// Hẹn giờ xong hoặc huỷ: không còn timer 1 giây, đếm ngược biến mất.
+    /// Mỗi giây khi có đồng hồ trên pill (ghi âm, hẹn giờ, bấm giờ): cập nhật pill, ô và model dashboard (nếu đang mở).
+    fn countdown_tick(&mut self) {
+        // Đang lưu thì không hỏi: luồng lưu giữ khoá tới khi đóng file.
+        if self.rec.since.is_some() && !self.rec.busy && recorder::ended_by_itself() {
+            self.record(false, false);
+        }
+        if self.screen_rec.since.is_some() && !self.screen_rec.busy && screen_recorder::ended_by_itself() {
+            self.record(true, false);
+        }
+        if let Some(deadline) = self.user_deadline {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let secs = (left.as_millis() as u32).div_ceil(1000);
+            if let Some(t) = self.user_timer.as_mut() {
+                t.remaining_secs = Some(secs);
+            }
+            if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+                let tag = self.panels.tag(dash::TAG_TIMER);
+                self.panels.posted(tag, Box::new(Some(secs)), &mut self.island);
+            }
+            if self.panels.open_kind() == Some(PanelKind::Timer) {
+                let tag = self.panels.tag(windypill_core::panel::timer::TAG_STATE);
+                self.panels.posted(tag, Box::new(Some(secs)), &mut self.island);
+            }
+        }
+        if self.shutdown_at.is_some() {
+            let left = self.shutdown_left();
+            if self.panels.open_kind() == Some(PanelKind::Shutdown) {
+                let tag = self.panels.tag(windypill_core::panel::shutdown::TAG_STATE);
+                self.panels.posted(tag, Box::new(left), &mut self.island);
+            }
+            if left.is_none() {
+                // Tới giờ (hoặc lịch bị huỷ từ ngoài rồi qua mốc): bỏ đồng hồ, dừng timer nếu không còn gì.
+                self.shutdown_at = None;
+                self.sync_pill_clock();
+                return;
+            }
+        }
+        self.paint_pill_clock();
+    }
+
+    /// Hẹn giờ xong hoặc huỷ: đếm ngược biến mất (pill còn đồng hồ khác thì hiện nó).
     fn stop_countdown(&mut self) {
         self.user_deadline = None;
-        unsafe {
-            let _ = KillTimer(Some(self.island.hwnd()), COUNTDOWN_TIMER);
+        if self.panels.open_kind() == Some(PanelKind::Timer) {
+            let tag = self.panels.tag(windypill_core::panel::timer::TAG_STATE);
+            self.panels.posted(tag, Box::new(None::<u32>), &mut self.island);
         }
-        self.island.set_countdown(None);
+        // Ô Hẹn giờ trên dashboard đang mở cũng về trạng thái tắt.
+        if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+            let tag = self.panels.tag(dash::TAG_TIMER);
+            self.panels.posted(tag, Box::new(None::<u32>), &mut self.island);
+        }
+        self.sync_pill_clock();
     }
 
+    /// Đọc lại lịch tắt đã lưu (lúc khởi động, sau khi đặt / huỷ) và cập nhật đồng hồ trên pill.
+    fn sync_shutdown(&mut self) {
+        self.shutdown_at = pending_shutdown_at();
+        self.sync_pill_clock();
+    }
+
+    /// Số giây tới lúc máy tắt; `None` khi không có lịch.
+    fn shutdown_left(&self) -> Option<u32> {
+        let left = self.shutdown_at?.saturating_sub(unix_now());
+        (left > 0).then(|| u32::try_from(left).unwrap_or(u32::MAX))
+    }
+
+    /// Tool đang chạy được hiện trên pill.
+    fn pill_tool(&self) -> Option<PillTool> {
+        PillTool::pick(
+            self.screen_rec.since.is_some(),
+            self.rec.since.is_some(),
+            self.shutdown_at.is_some(),
+            self.user_deadline.is_some(),
+            self.stopwatch.running(),
+        )
+        // Chip hạn mức AI đứng sau mọi tool đang chạy.
+        .or(self.ai_alert.map(|_| PillTool::Ai))
+    }
+
+    /// Bấm vào số trên pill: mở bảng của tool đang chạy (ESC và bấm ra ngoài đóng được).
+    fn open_pill_tool(&mut self) {
+        let Some(tool) = self.pill_tool() else { return };
+        if tool != PillTool::Ai && self.panels.open_kind() == Some(tool.panel()) {
+            return;
+        }
+        self.end_capture(false);
+        let now = now_ms();
+        match tool {
+            PillTool::ScreenRecorder => {
+                let state = self.screen_rec.clone();
+                self.panels.open_from_pill(move || Box::new(RecorderModel::screen(state, now)), &mut self.island);
+            }
+            PillTool::Recorder => {
+                let state = self.rec.clone();
+                self.panels.open_from_pill(move || Box::new(RecorderModel::new(state, now)), &mut self.island);
+            }
+            PillTool::Shutdown => {
+                let left = self.shutdown_left();
+                let at = clock_after(u64::from(left.unwrap_or(0)));
+                let model = windypill_core::panel::shutdown::ShutdownModel::new(left, at);
+                self.panels.open_from_pill(move || Box::new(model), &mut self.island);
+            }
+            PillTool::Timer => {
+                let left = self.user_timer.as_ref().and_then(|t| t.remaining_secs);
+                let model = windypill_core::panel::timer::TimerModel::new(left);
+                self.panels.open_from_pill(move || Box::new(model), &mut self.island);
+            }
+            PillTool::Stopwatch => {
+                let watch = self.stopwatch.clone();
+                self.panels.open_from_pill(move || Box::new(StopwatchModel::new(watch, now)), &mut self.island);
+            }
+            PillTool::Ai => {
+                if self.panels.open_kind() != Some(PanelKind::Dashboard) {
+                    self.open_dashboard(false, false);
+                }
+                if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+                    self.panels.input(PanelInput::ShowAi, &mut self.island);
+                }
+            }
+        }
+    }
+
+    /// Đồng hồ cạnh giờ trên pill, theo `pill_tool`.
+    fn paint_pill_clock(&mut self) {
+        // Cộng 100 ms: timer tới sớm vài ms quanh mốc giây không làm số đứng hay nhảy.
+        let since = |ms: u64| windypill_core::pill_clock::badge_text(u32::try_from((ms + 100) / 1000).unwrap_or(u32::MAX));
+        let shown = self.pill_tool().and_then(|tool| {
+            let from = |start: Option<u64>| start.map(|s| since(now_ms().saturating_sub(s)));
+            let text = match tool {
+                PillTool::ScreenRecorder => from(self.screen_rec.since),
+                PillTool::Recorder => from(self.rec.since),
+                PillTool::Shutdown => self.shutdown_left().map(windypill_core::pill_clock::badge_text),
+                PillTool::Timer => self.user_timer.as_ref().and_then(|t| t.remaining_secs).map(windypill_core::pill_clock::badge_text),
+                PillTool::Stopwatch => Some(since(self.stopwatch.elapsed(now_ms()))),
+                PillTool::Ai => self.ai_alert.map(|a| format!("{}%", a.pct)),
+            };
+            text.map(|t| (tool, t))
+        });
+        self.island.set_countdown(shown.as_ref().map(|(tool, text)| (*tool, text.as_str())));
+    }
+
+    /// Bật timer 1 giây khi có đồng hồ để hiện, bỏ khi không còn.
+    fn sync_pill_clock(&mut self) {
+        let recording = self.rec.since.is_some() || self.screen_rec.since.is_some();
+        self.island.set_recording(recording);
+        let hwnd = self.island.hwnd();
+        if recording || self.shutdown_at.is_some() || self.user_deadline.is_some() || self.stopwatch.running() {
+            unsafe { SetTimer(Some(hwnd), COUNTDOWN_TIMER, 1000, None) };
+        } else {
+            unsafe {
+                let _ = KillTimer(Some(hwnd), COUNTDOWN_TIMER);
+            }
+        }
+        self.paint_pill_clock();
+    }
+
+    fn rec_state(&mut self, screen: bool) -> &mut RecState {
+        if screen { &mut self.screen_rec } else { &mut self.rec }
+    }
+
+    /// Bắt đầu hoặc dừng ghi âm (`screen`: quay màn hình). Mở micro và đóng file mất tới vài giây nên chạy ở luồng phụ;
+    /// kết quả về `TAG_REC` / `TAG_SCREEN_REC`. Đang có lệnh chạy thì bỏ lệnh mới.
+    fn record(&mut self, screen: bool, on: bool) {
+        let state = self.rec_state(screen);
+        if state.busy || state.since.is_some() == on {
+            return;
+        }
+        state.busy = true;
+        state.error = None;
+        let t = unsafe { GetLocalTime() };
+        let (date, time) = ((t.wYear, t.wMonth, t.wDay), (t.wHour, t.wMinute, t.wSecond));
+        let hwnd = self.island.hwnd().0 as isize;
+        use windypill_core::panel::recorder::{file_name, video_name};
+        match (screen, on) {
+            (false, true) => run_in_background(hwnd, TAG_REC, move || RecDone::Started(recorder::start(&file_name(date, time)))),
+            (false, false) => run_in_background(hwnd, TAG_REC, || RecDone::stopped(recorder::stop().map(|o| (o.path, o.error)))),
+            (true, true) => {
+                run_in_background(hwnd, TAG_SCREEN_REC, move || RecDone::Started(screen_recorder::start(&video_name(date, time))))
+            }
+            (true, false) => {
+                run_in_background(hwnd, TAG_SCREEN_REC, || RecDone::stopped(screen_recorder::stop().map(|o| (o.path, o.error))))
+            }
+        }
+        self.post_recording_state(screen);
+    }
+
+    fn recording_done(&mut self, screen: bool, done: RecDone) {
+        let title = if screen { "Quay màn hình" } else { "Ghi âm" };
+        let state = self.rec_state(screen);
+        state.busy = false;
+        let toast = match done {
+            RecDone::Started(Ok(())) => {
+                state.since = Some(now_ms());
+                state.saved = None;
+                let folder = if screen { screen_recorder::folder() } else { recorder::folder() };
+                state.folder = folder.map(|p| p.to_string_lossy().into_owned());
+                None
+            }
+            RecDone::Started(Err(e)) => {
+                state.error = Some(e.clone());
+                Some(e)
+            }
+            RecDone::Stopped { saved, error } => {
+                state.since = None;
+                let text = match (&saved, &error) {
+                    (Some(_), None) if screen => "Đã lưu video",
+                    (Some(_), None) => "Đã lưu bản ghi",
+                    (Some(_), Some(_)) => "Bị ngắt, đã lưu phần ghi được",
+                    _ => "Không lưu được",
+                };
+                (state.saved, state.error) = (saved, error);
+                Some(text.to_owned())
+            }
+        };
+        // Lỗi đã hiện trong bảng đang mở thì không báo thêm bằng toast.
+        let kind = if screen { PanelKind::ScreenRecorder } else { PanelKind::Recorder };
+        let starting_failed = self.rec_state(screen).since.is_none() && self.rec_state(screen).saved.is_none();
+        if let Some(text) = toast.filter(|_| !(starting_failed && self.panels.open_kind() == Some(kind))) {
+            windypill_platform::toast::show(title, &text);
+        }
+        self.sync_pill_clock();
+        self.post_recording_state(screen);
+    }
+
+    fn post_recording_state(&mut self, screen: bool) {
+        let kind = if screen { PanelKind::ScreenRecorder } else { PanelKind::Recorder };
+        if self.panels.open_kind() == Some(kind) {
+            let tag = self.panels.tag(windypill_core::panel::recorder::TAG_STATE);
+            let state = self.rec_state(screen).clone();
+            self.panels.posted(tag, Box::new((state, now_ms())), &mut self.island);
+        }
+    }
     /// Đọc thông báo Windows ở luồng phụ cho huy hiệu (kết quả `TAG_BADGE`). `force` bỏ giới hạn 5 s giữa hai lần.
     fn read_badges(&mut self, force: bool) {
         if !force && self.badge_read_at.is_some_and(|t| t.elapsed().as_secs() < 5) {
@@ -1336,6 +1840,8 @@ impl App {
         let Some(w) = self.hover_pending.take() else { return };
         self.hover_sent = w;
         if self.panels.open_kind() == Some(PanelKind::Dashboard) {
+            // Cụm icon trên hàng 1 xếp theo huy hiệu, model xếp theo danh sách cửa sổ.
+            let w = w.map(|id| dash::cluster_to_list(id, &self.cluster_keys, &self.list.apps()));
             self.panels.input(PanelInput::Hover(w), &mut self.island);
         } else {
             self.pill_hover(w);
@@ -1397,7 +1903,9 @@ impl App {
     /// nạp ở luồng phụ.
     fn sync_icons(&mut self) {
         let mut wanted = if self.panels.open_kind() == Some(PanelKind::Dashboard) {
-            dashboard::wanted_icons(&self.panels.current_rows())
+            let rows = self.panels.current_rows();
+            self.icons.note_art(&rows);
+            dashboard::wanted_icons(&rows)
         } else {
             Vec::new()
         };
@@ -1413,7 +1921,10 @@ impl App {
         }
         let hwnd = self.island.hwnd().0 as isize;
         for (key, src) in plan.load {
-            run_in_background(hwnd, TAG_ICON, move || (key, icon_for(&src).map(|h| h.0 as isize)));
+            run_in_background(hwnd, TAG_ICON, move || {
+                let icon = if src == dashboard::ART_SOURCE { windypill_platform::media_art::icon() } else { icon_for(&src) };
+                (key, icon.map(|h| h.0 as isize))
+            });
         }
     }
 
@@ -1544,12 +2055,27 @@ impl App {
                 }
             }
             Ev::Hit(Hit::Pill | Hit::PanelHead, MouseButton::Left, _, _) => self.toggle_dashboard(false),
+            // Chuột phải icon app: island chỉ chuyển tới đây khi trúng icon (thân viên thuốc đã có menu riêng).
+            Ev::Hit(Hit::Pill | Hit::PanelHead, MouseButton::Right, x, y) => {
+                let (x, y) = (i32::from(x), i32::from(y));
+                let key = match self.island.app_at(x, y) {
+                    Some(i) => self.cluster_keys.get(i).cloned(),
+                    None => self.island.badge_at(x, y).and_then(|i| self.badge_keys.get(i).cloned()),
+                };
+                if let Some(key) = key {
+                    self.app_menu(key);
+                }
+            }
             Ev::Hit(..) => {}
             Ev::DashboardKey => self.toggle_dashboard(true),
             Ev::WakeKey => self.island.wake(),
             Ev::AutoHideKey => self.toggle_auto_hide(),
             Ev::ToolsKey => self.show_tools(true),
+            Ev::OcrKey => self.extract_text(),
+            Ev::PickKey => self.pick_screen_color(),
+            Ev::RulerKey => self.measure_screen(),
             Ev::ClockSwipe => self.show_tools(false),
+            Ev::PillToolClick => self.open_pill_tool(),
             Ev::Resume => {
                 if !self.user_visible {
                     log_line("resume_unhide");
@@ -1648,12 +2174,6 @@ impl App {
             Ev::KeyboardFocus(on) => {
                 self.text_focus = on;
                 self.sync_chord();
-                // Ô mật khẩu Wi-Fi (chỉ ASCII): hook dịch phím vật lý thẳng vào ô, bộ gõ tiếng Việt không chen vào.
-                // Ô tìm của dashboard (và bảng chỉ cần Esc) đi đường phím thường để Telex/VNI ra chữ có dấu.
-                let capture = on && self.panels.open_kind() == Some(PanelKind::Network);
-                if let Some(chord) = &self.chord {
-                    chord.set_text_capture(capture.then(|| self.island.hwnd()));
-                }
                 self.panels.on_keyboard_focus(on, &mut self.island);
             }
             // Bấm thumbnail / `×` của dải rê từ icon app trên pill (không có dashboard): chuyển tới / đóng cửa sổ.
@@ -1718,17 +2238,60 @@ impl App {
                     }
                 }
             }
+            Ev::Posted(TAG_PICKED, payload) => {
+                if let Ok(files) = payload.downcast::<Vec<String>>() {
+                    match files.len() {
+                        0 => {}
+                        1 => edit::open(Some(&files[0])),
+                        _ => self.panels.open_with_back(move || Box::new(ResizeModel::new(*files)), &mut self.island),
+                    }
+                }
+            }
+            Ev::Posted(TAG_AI_ALERT, payload) => {
+                if let Ok(alert) = payload.downcast::<Option<windypill_core::ai::Alert>>() {
+                    self.ai_alert = *alert;
+                    self.paint_pill_clock();
+                }
+            }
             Ev::Posted(TAG_BADGE, payload) => {
                 if let Ok(r) = payload.downcast::<Option<Vec<windypill_core::panel::dashboard::Notif>>>() {
                     self.notifs = (*r).unwrap_or_default();
                     self.recompute_badges();
                 }
             }
+            Ev::Posted(TAG_OCR, payload) => match payload.downcast::<std::result::Result<Option<String>, OcrError>>() {
+                Ok(result) => self.text_extracted(*result),
+                Err(p) => {
+                    log_line(&format!("ocr_job_failed panicked={}", p.is::<WorkerPanicked>()));
+                    self.text_extracted(Err(OcrError::Failed));
+                }
+            },
             Ev::Posted(TAG_DONE, payload) => match payload.downcast::<(&'static str, bool)>() {
-                Ok(r) if !r.1 => log_line(&format!("{}_failed", r.0)),
+                Ok(r) if !r.1 => {
+                    log_line(&format!("{}_failed", r.0));
+                    if let Some((title, text)) = job_failed_text(r.0) {
+                        windypill_platform::toast::show(title, text);
+                    }
+                    // Ô Micro đã đổi trước khi Windows trả lời: đọc lại để hiện đúng.
+                    if r.0 == "mic_mute" && self.panels.open_kind() == Some(PanelKind::Dashboard) {
+                        let hwnd = self.island.hwnd().0 as isize;
+                        run_in_background(hwnd, self.panels.tag(dash::TAG_FILL), dashboard::read_fill);
+                    }
+                }
                 Ok(_) => {}
                 Err(p) => log_line(&format!("job_failed panicked={}", p.is::<WorkerPanicked>())),
             },
+            Ev::Posted(tag @ (TAG_REC | TAG_SCREEN_REC), payload) => {
+                let done = match payload.downcast::<RecDone>() {
+                    Ok(done) => *done,
+                    Err(_) => {
+                        log_line("recording_job_failed");
+                        let recording = self.rec_state(tag == TAG_SCREEN_REC).since.is_some();
+                        if recording { RecDone::stopped(None) } else { RecDone::Started(Err("Không bắt đầu được".to_owned())) }
+                    }
+                };
+                self.recording_done(tag == TAG_SCREEN_REC, done);
+            }
             Ev::Posted(TAG_NET_INTERNET, payload) => match payload.downcast::<(u32, Option<bool>)>() {
                 Ok(r) if self.wifi_internet.current(r.0) => self.set_wifi_internet(r.1),
                 Ok(_) => log_line("net_internet_stale"),
@@ -1810,6 +2373,40 @@ impl App {
     }
 }
 
+/// Dashboard mở ở đâu: trang đầu, màn App chạy nền, hay đúng chỗ vừa rời.
+#[derive(Clone, Copy)]
+enum DashStart {
+    First,
+    Tray,
+    At(dash::Place),
+}
+
+/// Kết quả bắt đầu / dừng ghi âm hoặc quay màn hình ở luồng phụ.
+enum RecDone {
+    Started(std::result::Result<(), String>),
+    Stopped { saved: Option<String>, error: Option<String> },
+}
+
+impl RecDone {
+    fn stopped(outcome: Option<(Option<std::path::PathBuf>, Option<String>)>) -> Self {
+        let (path, error) = outcome.unwrap_or((None, Some("Không lưu được".to_owned())));
+        RecDone::Stopped { saved: path.map(|p| p.to_string_lossy().into_owned()), error }
+    }
+}
+
+/// Báo cho người dùng khi việc nền `job` hỏng (tiêu đề, chữ). Việc không ai chờ thì chỉ ghi log.
+fn job_failed_text(job: &str) -> Option<(&'static str, &'static str)> {
+    Some(match job {
+        "launch_app" | "launch_new" => ("WindyPill", "Không mở được app"),
+        "open_path" => ("WindyPill", "Không mở được, có thể file đã bị xoá"),
+        "open_url" => ("WindyPill", "Không mở được link"),
+        "media_cmd" => ("Nhạc", "App nhạc không phản hồi"),
+        "mic_mute" => ("Micro", "Không đổi được micro"),
+        "run_power" => ("WindyPill", "Windows từ chối lệnh nguồn"),
+        _ => return None,
+    })
+}
+
 /// Bảng hệ thống của `PanelKind` (Tuỳ chỉnh / Dashboard không phải bảng hệ thống).
 fn sys_panel_of(kind: PanelKind) -> Option<SysPanel> {
     match kind {
@@ -1818,7 +2415,7 @@ fn sys_panel_of(kind: PanelKind) -> Option<SysPanel> {
         PanelKind::Network => Some(SysPanel::Network),
         PanelKind::Bluetooth => Some(SysPanel::Bluetooth),
         PanelKind::Brightness => Some(SysPanel::Brightness),
-        PanelKind::Customize | PanelKind::Dashboard => None,
+        PanelKind::Customize | PanelKind::Dashboard | PanelKind::Colors | PanelKind::Calendar | PanelKind::Downloads | PanelKind::Bookmarks | PanelKind::Stopwatch | PanelKind::Timer | PanelKind::Shutdown | PanelKind::Recorder | PanelKind::Resize | PanelKind::ScreenRecorder | PanelKind::ClipHistory => None,
     }
 }
 
@@ -1864,6 +2461,71 @@ fn cursor_pos() -> (i32, i32) {
     (p.x, p.y)
 }
 
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Giờ cục bộ (giờ, phút) sau `secs` giây nữa, làm tròn tới phút gần nhất.
+fn clock_after(secs: u64) -> (u8, u8) {
+    let t = unsafe { GetLocalTime() };
+    let now = u64::from(t.wHour) * 3600 + u64::from(t.wMinute) * 60 + u64::from(t.wSecond);
+    let minutes = (now + secs + 30) / 60 % (24 * 60);
+    ((minutes / 60) as u8, (minutes % 60) as u8)
+}
+
+/// Giờ tắt (giờ cục bộ) của lịch WindyPill đã đặt, nếu còn hiệu lực. Đọc lúc mở dashboard, không cần timer.
+fn pending_shutdown_clock() -> Option<(u8, u8)> {
+    pending_shutdown_at().map(|at| clock_after(at.saturating_sub(unix_now())))
+}
+
+/// Mốc tắt (giây Unix) của lịch đó.
+fn pending_shutdown_at() -> Option<u64> {
+    let (set_at, at, logon) = windypill_platform::settings::load_shutdown()?;
+    let now = unix_now();
+    let boot = now.saturating_sub(unsafe { windows::Win32::System::SystemInformation::GetTickCount64() } / 1000);
+    // Lúc khởi động tính từ hai đồng hồ khác nhau: nới vài giây cho sai số làm tròn.
+    let same_logon = logon == windypill_platform::session::logon_id();
+    windypill_core::module::pending_shutdown(at, set_at, now, boot.saturating_sub(5), same_logon)
+}
+
+/// Đặt (`Some(phút)`) hoặc huỷ lịch tắt máy của Windows và báo kết quả.
+fn schedule_shutdown(minutes: Option<u32>) {
+    use windypill_platform::{session, settings, toast};
+    let Some(m) = minutes else {
+        let error = session::cancel_shutdown().err().map(|e| {
+            log_line(&format!("shutdown_cancel_failed {e}"));
+            e.code().0 as u32 & 0xFFFF
+        });
+        let clear = windypill_core::module::cancel_clears_plan(error);
+        let message = match error {
+            None => "Đã huỷ hẹn tắt máy",
+            Some(_) if clear => "Không còn lịch tắt nào",
+            Some(_) => "Không huỷ được. Máy vẫn sẽ tắt; thử lại hoặc chạy shutdown /a",
+        };
+        if clear {
+            settings::save_shutdown(None);
+        }
+        toast::show("Hẹn tắt máy", message);
+        return;
+    };
+    let secs = m.saturating_mul(60);
+    match session::schedule_shutdown(secs) {
+        Ok(()) => {
+            let now = unix_now();
+            settings::save_shutdown(Some((now, now + u64::from(secs), session::logon_id())));
+            let (h, min) = clock_after(u64::from(secs));
+            log_line(&format!("shutdown_scheduled minutes={m}"));
+            toast::show("Hẹn tắt máy", &format!("Máy sẽ tắt lúc {h:02}:{min:02}"));
+        }
+        Err(e) => {
+            log_line(&format!("shutdown_schedule_failed {e}"));
+            // 1190 = ERROR_SHUTDOWN_IS_SCHEDULED.
+            let message = if e.code().0 as u32 & 0xFFFF == 1190 { "Máy đã có lịch tắt khác" } else { "Không hẹn được tắt máy" };
+            toast::show("Hẹn tắt máy", message);
+        }
+    }
+}
+
 /// `windypill.exe --restore`: trả taskbar theo giá trị đã lưu rồi thoát, không mở island.
 /// Phiên bản đang chạy (nếu có) được báo Quit trước để nó không ẩn lại taskbar.
 fn restore_and_exit() -> Result<()> {
@@ -1884,6 +2546,14 @@ fn restore_and_exit() -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    // Tiến trình con đọc chữ: trước log và mutex một phiên bản, xong là thoát.
+    if std::env::args().nth(1).as_deref() == Some(windypill_platform::ocr::CHILD_ARG) {
+        std::process::exit(windypill_platform::ocr::run_child());
+    }
+    // Tiến trình con chỉnh ảnh / chọn file: cũng không đụng log và mutex.
+    if let Some(code) = edit::run_child() {
+        std::process::exit(code);
+    }
     log::init();
     // Crate render/platform/core ghi vào cùng spike.log.
     windypill_core::log::set_sink(log_line);
@@ -1968,6 +2638,7 @@ fn run(
     island.on_context_menu(Box::new(|x, y| push(Ev::ContextMenu(x, y))));
     island.on_panel_input(Box::new(|i| push(Ev::Panel(i))));
     island.on_clock_swipe(Box::new(|| push(Ev::ClockSwipe)));
+    island.on_pill_tool(Box::new(|| push(Ev::PillToolClick)));
     island.on_panel_closed(Box::new(|| push(Ev::PanelClosed)));
     island.on_wheel(Box::new(|hit, delta| push(Ev::Wheel(hit, delta))));
     island.on_panel_hover(Box::new(|id| push(Ev::ThumbHover(id))));
@@ -2001,6 +2672,25 @@ fn run(
             }
             WM_HOTKEY if wparam.0 as i32 == windypill_platform::TOOLS_HOTKEY_ID => {
                 push(Ev::ToolsKey);
+                handled
+            }
+            // Lớp phủ đang mở (message tới từ vòng lặp modal của nó): bỏ, không xếp hàng để mở lớp thứ hai.
+            WM_HOTKEY if wparam.0 as i32 == OCR_HOTKEY_ID => {
+                if !overlay::is_open() {
+                    push(Ev::OcrKey);
+                }
+                handled
+            }
+            WM_HOTKEY if wparam.0 as i32 == RULER_HOTKEY_ID => {
+                if !overlay::is_open() {
+                    push(Ev::RulerKey);
+                }
+                handled
+            }
+            WM_HOTKEY if wparam.0 as i32 == PICK_HOTKEY_ID => {
+                if !overlay::is_open() {
+                    push(Ev::PickKey);
+                }
                 handled
             }
             WM_HOTKEY if wparam.0 as i32 == AUTOHIDE_HOTKEY_ID => {
@@ -2116,6 +2806,9 @@ fn run(
             WM_ENDSESSION => {
                 if wparam.0 != 0 {
                     restore_taskbar_for_session_end();
+                    // File ghi âm chỉ phát được khi đã đóng.
+                    let _ = windypill_platform::recorder::stop();
+                    let _ = windypill_platform::screen_recorder::stop();
                     log_line("end_session restored");
                 } else if restored.load(std::sync::atomic::Ordering::SeqCst) {
                     // Phiên không kết thúc nhưng đã khôi phục ở WM_QUERYENDSESSION: thoát gọn.
@@ -2158,16 +2851,20 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, pill_thumbs: Vec::new(), capture_hidden: None, board: windypill_platform::load_board(), files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new(), toast_pending: false, user_timer: None, prefs: load_prefs(), user_deadline: None, cluster_keys: Vec::new() };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, capturing: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, pill_thumbs: Vec::new(), capture_hidden: None, board: windypill_platform::load_board(), files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new(), toast_pending: false, user_timer: None, prefs: load_prefs(), user_deadline: None, shutdown_at: None, stopwatch: Stopwatch::default(), rec: RecState::default(), screen_rec: Default::default(), cluster_keys: Vec::new(), colors: ColorHistory::default(), ocr_busy: false, ai_alert: None };
     app.refresh_tray();
     app.refresh_system();
     // Icon Bluetooth hiện khi luồng phụ báo có adapter và đọc xong trạng thái (WinRT chặn, không làm chậm khởi động).
     run_in_background(hwnd.0 as isize, TAG_BT_PRESENT, btsys::adapter_present);
     app.update_clock();
+    // Lịch tắt đặt từ lần chạy trước (nếu còn) hiện lại đếm ngược.
+    app.sync_shutdown();
+    let alert_to = hwnd.0 as isize;
+    windypill_platform::claude_logs::watch(move |alert| windypill_platform::post_to(alert_to, TAG_AI_ALERT, alert));
     log_line(&format!("ready_ms={}", ms_since_process_creation()));
     unsafe { SetTimer(Some(hwnd), REBROADCAST_TIMER, REBROADCAST_AFTER_MS, None) };
 
-    // 6. Hook bàn phím trên luồng riêng (bắt phím cho ô nhập; chord ` + Space đã tắt)
+    // 6. Hook bàn phím trên luồng riêng (phím công cụ Win+Shift+T / C, bắt phím cho ô nhập; chord ` + Space đã tắt)
     //    (sống tới hết vòng lặp; Drop dừng và chờ luồng).
     let chord = match ChordHook::install(hwnd, WM_APP_HOTKEY) {
         Ok(h) => {
@@ -2176,6 +2873,7 @@ fn run(
         }
         Err(e) => {
             log_line(&format!("hotkey_hook_failed {e}"));
+            windypill_platform::toast::show("WindyPill", "Không bật được các phím Win+Shift");
             None
         }
     };
@@ -2226,6 +2924,7 @@ fn run(
             app.handle(ev, guard);
             // Bảng có thể vừa xem trước/lưu giao diện, hoặc vừa đóng khi chưa áp dụng (trả giao diện đã lưu).
             app.apply_panel_actions();
+            app.sync_capture();
             handled_any = true;
         }
         if handled_any {
@@ -2265,11 +2964,16 @@ fn run(
     }
 
     unregister_dashboard_hotkey(hwnd);
+    // Đang ghi âm / quay mà thoát: đóng file để bản ghi phát được.
+    let _ = recorder::stop();
+    let _ = screen_recorder::stop();
 
     // Thứ tự dọn: AppBar → island → khay; taskbar do guard khôi phục ở main.
     // Kết quả việc nền chưa lấy (và bảng đang mở) bỏ trước khi huỷ cửa sổ island.
     discard_posted(hwnd.0 as isize);
     app.appbar = None;
+    // Cửa sổ soạn chữ (nếu đang mở) đóng trước khi dọn phần còn lại.
+    editor::close();
     drop(app);
     Ok(())
 }

@@ -126,7 +126,7 @@ fn opens_on_page_one() {
     assert_eq!(m.focused_input(), Some(SEARCH));
     let rows = m.rows();
     let Row::Search { placeholder, display, focused, .. } = &rows[0] else { panic!("{:?}", rows[0]) };
-    assert_eq!(placeholder, "Tìm app, cài đặt, file hoặc web…");
+    assert_eq!(placeholder, "Tìm app, file, web");
     assert!(display.is_empty() && *focused);
     let (apps, more) = strip(&m);
     assert_eq!(apps.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), vec!["Visual Studio Code", "Chrome", "Notepad"]);
@@ -143,24 +143,25 @@ fn opens_on_page_one() {
 fn page_wheel_bounds() {
     let mut m = model();
     // Vòng tròn: lăn ngược từ trang đầu về trang cuối (Thông báo, xin đọc thông báo).
-    assert_eq!(m.input(PanelInput::Page(-1)), vec![Action::LoadNotifications]);
-    assert_eq!(m.page(), 3);
+    assert_eq!(m.input(PanelInput::Page(-1)), vec![Action::LoadAi]);
+    assert_eq!(m.page(), 4);
     m.input(PanelInput::Page(1));
     assert_eq!(m.page(), 0);
     m.input(PanelInput::Page(1));
     assert_eq!(m.page(), 1);
-    assert!(tiles(&m).0.len() == 13);
+    assert!(tiles(&m).0.len() == 25);
     // Trang 3 = Thông báo: vào trang thì xin đọc thông báo; lăn tiếp thì về trang đầu.
     assert_eq!(m.input(PanelInput::Page(1)), vec![Action::ReadFill]);
     assert_eq!(m.page(), 2);
     assert_eq!(m.input(PanelInput::Page(1)), vec![Action::LoadNotifications]);
     assert_eq!(m.page(), 3);
     m.input(PanelInput::Page(1));
+    m.input(PanelInput::Page(1));
     assert_eq!(m.page(), 0);
     m.input(PanelInput::Page(-1));
-    assert_eq!(m.page(), 3);
+    assert_eq!(m.page(), 4);
     // Chấm bấm nhảy: chênh lệch.
-    m.input(PanelInput::Page(-3));
+    m.input(PanelInput::Page(-4));
     assert_eq!(m.page(), 0);
     // Không lật khi đang ở màn kết quả.
     ty(&mut m, "a");
@@ -174,7 +175,7 @@ fn notif(id: u32, aumid: &str) -> Notif {
 
 fn notif_model() -> DashboardModel {
     let mut m = model();
-    m.input(PanelInput::Page(-1));
+    m.input(PanelInput::Page(-2));
     post(&mut m, TAG_NOTIFS, Some(vec![notif(7, "Zalo!App"), notif(8, ""), notif(9, "X!App")]));
     m
 }
@@ -186,8 +187,21 @@ fn notification_row_opens_app_and_dismisses() {
         m.input(PanelInput::Click(WidgetId(NOTIF_BASE))),
         vec![Action::DismissNotification(7), Action::Launch("Zalo!App".into()), Action::Close]
     );
-    // Không biết app: chỉ xoá.
-    assert_eq!(m.input(PanelInput::Click(WidgetId(NOTIF_BASE))), vec![Action::DismissNotification(8)]);
+    // Không biết mở app nào: thông báo ở lại, không mất oan.
+    assert!(m.input(PanelInput::Click(WidgetId(NOTIF_BASE))).is_empty());
+    assert_eq!(m.input(PanelInput::Click(WidgetId(NOTIF_DEL_BASE))), vec![Action::DismissNotification(8)]);
+}
+
+/// Thông báo không có mã mở nhưng app đó đang chạy: chuyển tới cửa sổ của nó.
+#[test]
+fn notification_without_aumid_goes_to_the_running_app() {
+    let mut m = model_with(vec![app("c:\\zalo.exe", "Zalo", &[(5, "Zalo")], false)], true, true, false);
+    m.input(PanelInput::Page(-2));
+    post(&mut m, TAG_NOTIFS, Some(vec![notif(8, "")]));
+    assert_eq!(
+        m.input(PanelInput::Click(WidgetId(NOTIF_BASE))),
+        vec![Action::DismissNotification(8), Action::Switch(SwitchCmd::Activate(5)), Action::Close]
+    );
 }
 
 #[test]
@@ -199,6 +213,13 @@ fn notification_delete_button_only_dismisses() {
 #[test]
 fn notification_clear_all_dismisses_every_one() {
     let mut m = notif_model();
+    let label = |m: &DashboardModel| m.rows().into_iter().find_map(|r| if let Row::HeaderAction { button, .. } = r { Some(button.label) } else { None });
+    // Lần một chỉ hỏi lại; bấm chỗ khác thì thôi.
+    assert!(m.input(PanelInput::Click(NOTIF_CLEAR)).is_empty());
+    assert_eq!(label(&m).as_deref(), Some("Xoá?"));
+    m.input(PanelInput::Click(SEARCH));
+    assert_eq!(label(&m).as_deref(), Some("Xoá tất cả"));
+    assert!(m.input(PanelInput::Click(NOTIF_CLEAR)).is_empty());
     assert_eq!(
         m.input(PanelInput::Click(NOTIF_CLEAR)),
         vec![Action::DismissNotification(7), Action::DismissNotification(8), Action::DismissNotification(9)]
@@ -519,20 +540,30 @@ fn tile_click_opens_panel() {
             ("Pin", "82% · Đang sạc"),
             ("Đồng hồ", "Thứ Ba, 1/12"),
             ("Nhạc", "Không có nhạc"),
-            ("Hẹn giờ", "Chạm để đặt 25 phút"),
-            ("Giữ máy thức", "Chạm để giữ thức"),
-            ("Text Transform", "Clipboard"),
-            ("Chụp màn hình", "Chọn vùng"),
+            ("Hẹn giờ", ""),
+            ("Giữ máy thức", ""),
+            ("Text Transform", ""),
+            ("Chụp màn hình", ""),
             ("Độ sáng", "…"),
             ("Audio out", "…"),
             ("Audio in", "…"),
+            ("Image to text", "Thiếu bộ OCR"),
+            ("Lấy màu", ""),
+            ("Hẹn tắt máy", ""),
+            ("Thước đo", ""),
+            ("Tải xuống", ""),
+            ("Claude", ""),
+            ("Dấu trang", ""),
+            ("Bấm giờ", ""),
+            ("Ghi âm", ""),
+            ("Chỉnh ảnh", ""), ("Quay màn hình", ""), ("Clipboard", ""),
         ]
     );
     assert_eq!(m.input(PanelInput::Click(tile_id(0))), vec![Action::OpenPanel(PanelKind::Network)]);
     assert_eq!(m.input(PanelInput::Click(tile_id(1))), vec![Action::OpenPanel(PanelKind::Bluetooth)]);
     assert_eq!(m.input(PanelInput::Click(tile_id(2))), vec![Action::OpenPanel(PanelKind::Volume)]);
     assert_eq!(m.input(PanelInput::Click(tile_id(3))), vec![Action::OpenPanel(PanelKind::Battery)]);
-    assert_eq!(m.input(PanelInput::Click(tile_id(4))), vec![Action::OpenSettings("ms-settings:dateandtime"), Action::Close]);
+    assert_eq!(m.input(PanelInput::Click(tile_id(4))), vec![Action::OpenPanel(PanelKind::Calendar)]);
 }
 
 #[test]
@@ -591,7 +622,7 @@ fn secondary_tile_menu_and_unpin_saves() {
     // Kéo Pin tới trước Âm lượng.
     let a = m.input(PanelInput::Drop { src: tile_id(3), to: DropSpot::Before(tile_id(2)) });
     assert!(matches!(a.as_slice(), [Action::SaveBoard(_)]));
-    assert_eq!(tiles(&m).0.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Wi-Fi", "Bluetooth", "Pin", "Âm lượng", "Đồng hồ", "Nhạc", "Hẹn giờ", "Giữ máy thức", "Text Transform", "Chụp màn hình", "Độ sáng", "Audio out", "Audio in"]);
+    assert_eq!(tiles(&m).0.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Wi-Fi", "Bluetooth", "Pin", "Âm lượng", "Đồng hồ", "Nhạc", "Hẹn giờ", "Giữ máy thức", "Text Transform", "Chụp màn hình", "Độ sáng", "Audio out", "Audio in", "Image to text", "Lấy màu", "Hẹn tắt máy", "Thước đo", "Tải xuống", "Claude", "Dấu trang", "Bấm giờ", "Ghi âm", "Chỉnh ảnh", "Quay màn hình", "Clipboard"]);
     let mut expect = ModuleLayout::default_core();
     // Bỏ ghim Bluetooth: ô biến mất, ô `+` hiện.
     m.input(PanelInput::Secondary(tile_id(1)));
@@ -599,13 +630,13 @@ fn secondary_tile_menu_and_unpin_saves() {
     expect.unpin(BLUETOOTH);
     assert!(matches!(a.as_slice(), [Action::SaveModules(l), Action::SaveBoard(_)] if *l == expect));
     let (t, plus) = tiles(&m);
-    assert_eq!(t.len(), 12);
+    assert_eq!(t.len(), 24);
     assert_eq!(plus, Some(PLUS));
     // Thả lên chính mình: không có gì để lưu.
     assert!(m.input(PanelInput::Drop { src: tile_id(0), to: DropSpot::Onto(tile_id(0)) }).is_empty());
     // Chọn menu khi không có ô đích (menu đã dùng): bỏ qua.
     assert!(m.input(PanelInput::TileMenuPick(TileCmd::Unpin)).is_empty());
-    assert_eq!(tiles(&m).0.len(), 12);
+    assert_eq!(tiles(&m).0.len(), 24);
 }
 
 #[test]
@@ -749,7 +780,7 @@ fn back_wrapper_prepends_link_and_returns_open_dashboard() {
     let mut w = WithBack::new(Box::new(CustomizeModel::new(Appearance::default())));
     assert_eq!(w.kind(), PanelKind::Customize);
     let rows = w.rows();
-    assert!(matches!(&rows[0], Row::Link { id, title, .. } if *id == BACK_ID && title == "Dashboard"));
+    assert!(matches!(&rows[0], Row::Link { id, title, .. } if *id == BACK_ID && title == "Quay lại"));
     assert_eq!(rows.len(), CustomizeModel::new(Appearance::default()).rows().len() + 1);
     assert_eq!(w.input(PanelInput::Click(BACK_ID)), vec![Action::OpenDashboard]);
     // Còn lại chuyển cho bảng bên trong.
@@ -757,7 +788,7 @@ fn back_wrapper_prepends_link_and_returns_open_dashboard() {
     assert!(a.is_empty());
     let a = w.input(PanelInput::Slide(windypill_core::panel::customize::PILL_WIDTH, 1.0));
     assert!(matches!(a.as_slice(), [Action::PreviewAppearance(_)]));
-    assert!(w.on_close().iter().any(|a| matches!(a, Action::PreviewAppearance(_))));
+    assert!(w.on_close().iter().any(|a| matches!(a, Action::SaveAppearance(_))));
 }
 
 #[test]
@@ -877,7 +908,7 @@ fn no_usage(v: Vec<Action>) -> Vec<Action> {
 
 fn media_snapshot(playing: bool) -> SysSnapshot {
     use windypill_core::module::MediaInfo;
-    SysSnapshot { media: Some(MediaInfo { title: "Song".into(), artist: "Band".into(), playing }), ..snapshot() }
+    SysSnapshot { media: Some(MediaInfo { title: "Song".into(), artist: "Band".into(), playing, art: None }), ..snapshot() }
 }
 
 #[test]
@@ -907,7 +938,7 @@ fn timer_tile_starts_default_then_cancels() {
     assert_eq!(m.input(PanelInput::Click(tile_id(6))), vec![Action::SetTimer(Some(25))]);
     assert_eq!(tiles(&m).0[6].subtitle, "Còn 25:00");
     assert_eq!(m.input(PanelInput::Click(tile_id(6))), vec![Action::SetTimer(None)]);
-    assert_eq!(tiles(&m).0[6].subtitle, "Chạm để đặt 25 phút");
+    assert_eq!(tiles(&m).0[6].subtitle, "");
 }
 
 #[test]
@@ -930,7 +961,7 @@ fn music_page_has_track_and_transport_buttons() {
     m.input(PanelInput::Page(2));
     assert_eq!(m.page_kind(), PageKind::Music);
     let rows = m.rows();
-    assert!(rows.iter().any(|r| matches!(r, Row::Item { id, .. } if *id == MUSIC_TRACK)));
+    assert!(rows.iter().any(|r| matches!(r, Row::Track { id, .. } if *id == MUSIC_TRACK)));
     let Some(Row::Actions(b)) = rows.iter().find(|r| matches!(r, Row::Actions(_))) else { panic!("no transport row") };
     assert_eq!(b.iter().map(|x| x.id).collect::<Vec<_>>(), vec![MUSIC_PREV, MUSIC_PLAY, MUSIC_NEXT]);
     assert!(b.iter().all(|x| x.label.starts_with("<svg")), "nút Nhạc là icon, không chữ");
@@ -955,11 +986,12 @@ fn page_order_is_normalised_and_used() {
         PageKind::Apps,
         PageKind::Notifs,
         PageKind::Tiles,
-        PageKind::Music
+        PageKind::Music,
+        PageKind::Ai
     ]);
-    assert_eq!(parse_page_order("music,x,tiles"), vec![PageKind::Apps, PageKind::Music, PageKind::Tiles, PageKind::Notifs]);
+    assert_eq!(parse_page_order("music,x,tiles"), vec![PageKind::Apps, PageKind::Music, PageKind::Tiles, PageKind::Notifs, PageKind::Ai]);
     assert_eq!(parse_page_order(""), PageKind::DEFAULT_ORDER.to_vec());
-    assert_eq!(serialize_page_order(&parse_page_order("notifs,music")), "notifs,music,tiles");
+    assert_eq!(serialize_page_order(&parse_page_order("notifs,music")), "notifs,music,tiles,ai");
     let mut m = model().with_page_order(&parse_page_order("notifs,tiles,music"));
     assert_eq!(m.input(PanelInput::Page(1)), vec![Action::LoadNotifications]);
     assert_eq!(m.page_kind(), PageKind::Notifs);
@@ -977,10 +1009,11 @@ fn arrow_keys_flip_pages_when_search_is_empty() {
     press(&mut m, EditKey::Left);
     assert_eq!(m.page(), 0);
     press(&mut m, EditKey::Left);
-    assert_eq!(m.page(), 3, "vòng tròn");
-    // Trang Thông báo: lên/xuống không lật (danh sách tự cuộn bằng con lăn).
-    press(&mut m, EditKey::Down);
-    assert_eq!(m.page(), 3);
+    assert_eq!(m.page(), 4, "vòng tròn");
+    // Trang Thông báo: lên/xuống cuộn danh sách, không lật trang.
+    assert_eq!(m.input(PanelInput::Key(EditKey::Down)), vec![Action::ScrollPanel(1)]);
+    assert_eq!(m.input(PanelInput::Key(EditKey::Up)), vec![Action::ScrollPanel(-1)]);
+    assert_eq!(m.page(), 4);
 }
 
 #[test]
@@ -1005,36 +1038,31 @@ fn timer_countdown_reaches_the_tile() {
     post(&mut m, TAG_TIMER, Some(90u32));
     assert_eq!(tiles(&m).0[6].subtitle, "Còn 01:30");
     post(&mut m, TAG_TIMER, None::<u32>);
-    assert_eq!(tiles(&m).0[6].subtitle, "Chạm để đặt 25 phút");
+    assert_eq!(tiles(&m).0[6].subtitle, "");
 }
 
 #[test]
-fn text_transform_sheet_applies_case_and_flashes_done() {
-    use windypill_core::module::TextCase;
+fn text_transform_sheet_sends_case_and_closes() {
+    use windypill_core::module::{ClipState, TextCase};
+    let open = |m: &mut DashboardModel| {
+        m.input(PanelInput::Page(1));
+        let idx = tiles(m).0.iter().position(|t| t.title == "Text Transform").unwrap();
+        // Bấm ô: mở màn bốn nút, chưa làm gì với clipboard.
+        assert!(m.input(PanelInput::Click(tile_id(idx))).is_empty());
+        assert_eq!(m.screen(), Screen::TextFx);
+    };
+    let buttons = |m: &DashboardModel| m.rows().into_iter().find_map(|r| if let Row::Actions(b) = r { Some(b) } else { None }).unwrap();
     let mut m = model();
-    m.input(PanelInput::Page(1));
-    let sub = |m: &DashboardModel| tiles(m).0.iter().find(|t| t.title == "Text Transform").unwrap().subtitle.clone();
-    let idx = tiles(&m).0.iter().position(|t| t.title == "Text Transform").unwrap();
-    // Bấm ô: mở màn ba nút, chưa làm gì với clipboard.
-    assert!(m.input(PanelInput::Click(tile_id(idx))).is_empty());
-    assert_eq!(m.screen(), Screen::TextFx);
-    let btns = m.rows().into_iter().find_map(|r| if let Row::Actions(b) = r { Some(b) } else { None }).unwrap();
-    assert_eq!(btns.iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), vec!["ABC", "abc", "Abc Abc", "Abc."]);
-    assert!(btns.iter().all(|b| b.enabled));
-    // Chọn kiểu: gửi hành động, về trang ô, ô báo "Đã xong" rồi tự về "Clipboard" sau 1,5 s.
-    assert_eq!(m.input(PanelInput::Click(TF_UPPER)), vec![Action::TransformClipboard(TextCase::Upper)]);
-    assert_eq!(m.screen(), Screen::Page);
-    assert_eq!(sub(&m), "Đã xong");
-    m.arm(1000);
-    assert_eq!(m.deadline(), Some(2500));
-    m.tick(2500);
-    assert_eq!(sub(&m), "Clipboard");
-    // Clipboard thật ra trống: ô về "Clipboard trống"; mở lại thì nút mờ kèm dòng báo.
-    post(&mut m, TAG_TEXT_EMPTY, ());
-    assert_eq!(sub(&m), "Clipboard trống");
-    m.input(PanelInput::Click(tile_id(idx)));
-    let rows = m.rows();
-    assert!(rows.iter().any(|r| matches!(r, Row::Status { text, .. } if text.contains("không có chữ"))));
+    open(&mut m);
+    assert_eq!(buttons(&m).iter().map(|b| b.label.as_str()).collect::<Vec<_>>(), vec!["ABC", "abc", "Abc Abc", "Abc."]);
+    assert!(buttons(&m).iter().all(|b| b.enabled));
+    // Chọn kiểu: gửi hành động rồi thu dashboard (cửa sổ soạn chữ là phản hồi).
+    assert_eq!(m.input(PanelInput::Click(TF_UPPER)), vec![Action::TransformClipboard(TextCase::Upper), Action::Close]);
+    // Clipboard trống: nút mờ kèm dòng báo, bấm không làm gì.
+    let mut m = DashboardModel::new(SysSnapshot { clip: ClipState::NoText, ..snapshot() }, ModuleLayout::default_core(), three_apps(), true, true, false);
+    open(&mut m);
+    assert!(buttons(&m).iter().all(|b| !b.enabled));
+    assert!(m.rows().iter().any(|r| matches!(r, Row::Status { text, .. } if text.contains("không có chữ"))));
     assert!(m.input(PanelInput::Click(TF_LOWER)).is_empty());
     assert_eq!(m.screen(), Screen::TextFx);
 }
@@ -1051,7 +1079,7 @@ fn text_case_handles_vietnamese_and_words() {
 }
 #[test]
 fn dashboard_tags_are_distinct() {
-    let tags = [TAG_FILL, TAG_QUICK, TAG_APPS, TAG_FILES, TAG_NOTIFS, TAG_TIMER, TAG_TEXT_EMPTY];
+    let tags = [TAG_FILL, TAG_QUICK, TAG_APPS, TAG_FILES, TAG_NOTIFS, TAG_TIMER];
     for (i, a) in tags.iter().enumerate() {
         assert!(!tags[i + 1..].contains(a), "tag trùng: {a:#x}");
     }
@@ -1210,9 +1238,9 @@ fn board_grid_drop_spots_and_motion() {
     use windypill_core::geometry::Rect;
     use windypill_core::panel::layout::{board_motion, layout_dashboard, zoom_between, Motion, PanelLayout};
     use windypill_core::panel::widgets::{GroupCell, Tile, Tone};
-    let t = |n: usize, name: &str| BoardCell::Tool(Tile { id: tile_id(n), icon: String::new(), title: name.into(), subtitle: String::new() });
+    let t = |n: usize, name: &str| BoardCell::Tool(Tile { id: tile_id(n), icon: String::new(), title: name.into(), subtitle: String::new(), live: false });
     let folder = |id: u32, name: &str, n: usize| {
-        BoardCell::Group(GroupCell { id: WidgetId(id), name: name.into(), icons: vec!["x".into(); n] })
+        BoardCell::Group(GroupCell { id: WidgetId(id), name: name.into(), icons: vec!["x".into(); n], live: false })
     };
     let board = |cells: Vec<BoardCell>| {
         let rows = vec![Row::Board { cells, plus: None }];
@@ -1254,4 +1282,85 @@ fn board_grid_drop_spots_and_motion() {
     assert_eq!(zoom_between((&sub, &sl, 0), (&old.0, &old.1, 0)), Some((false, mid(a))));
     assert_eq!(zoom_between((&old.0, &old.1, 0), (&new.0, &new.1, 0)), None);
     assert!(board_motion((&old.0, &old.1), (&sub, &sl)).is_empty());
+}
+
+#[test]
+fn ocr_and_color_tiles_act() {
+    let click = |m: &mut DashboardModel, name: &str| {
+        let i = tiles(m).0.iter().position(|t| t.title == name).unwrap();
+        m.input(PanelInput::Click(tile_id(i)))
+    };
+    let mut m = model();
+    m.input(PanelInput::Page(1));
+    assert!(click(&mut m, "Image to text").is_empty());
+    assert_eq!(click(&mut m, "Lấy màu"), vec![Action::OpenPanel(PanelKind::Colors)]);
+    let ready = SysSnapshot { ocr_ready: true, ..snapshot() };
+    let mut m = DashboardModel::new(ready, ModuleLayout::default_core(), Vec::new(), true, true, false);
+    m.input(PanelInput::Page(1));
+    assert_eq!(click(&mut m, "Image to text"), vec![Action::Ocr, Action::Close]);
+    let mut m = model();
+    ty(&mut m, "lay mau");
+    assert_eq!(selected_title(&m), "Lấy màu");
+    assert_eq!(m.input(PanelInput::Key(EditKey::Enter)), vec![Action::PickColor, Action::Close]);
+}
+#[test]
+fn apps_with_notifications_lead_the_cluster() {
+    use windypill_core::panel::dashboard::cluster_order;
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    assert_eq!(cluster_order(&s(&["a", "b", "c", "d"]), &s(&["c", "a"])), vec![2, 0, 1, 3]);
+    assert_eq!(cluster_order(&s(&["a", "b"]), &s(&["gone"])), vec![0, 1]);
+    assert_eq!(cluster_order(&s(&[]), &s(&["a"])), Vec::<usize>::new());
+}
+
+#[test]
+fn case_command_reaches_the_app_even_when_the_clipboard_looked_empty() {
+    use windypill_core::module::{ClipState, TextCase};
+    let snap = SysSnapshot { clip: ClipState::NoText, ..snapshot() };
+    let mut m = DashboardModel::new(snap, ModuleLayout::default_core(), vec![], true, true, false);
+    ty(&mut m, "UPPERCASE");
+    // App đọc clipboard lúc đó và tự báo "Clipboard không có chữ"; dashboard không được đóng im lặng.
+    assert_eq!(no_usage(m.input(PanelInput::Key(EditKey::Enter))), vec![Action::TransformClipboard(TextCase::Upper), Action::Close]);
+}
+
+/// Quay lại từ một tool: về đúng trang hoặc nhóm đã mở nó, kể cả khi thứ tự trang vừa đổi.
+#[test]
+fn returns_to_the_place_a_tool_was_opened_from() {
+    let mut m = model();
+    m.input(PanelInput::Page(1));
+    let at = m.place().unwrap();
+    assert_eq!(at, Place { page: PageKind::Tiles, group: None });
+    let order = [PageKind::Apps, PageKind::Ai, PageKind::Notifs, PageKind::Tiles, PageKind::Music];
+    assert_eq!(model().with_page_order(&order).start_at(at).page_kind(), PageKind::Tiles);
+    // Nhóm đã bị xoá trong lúc đó: về trang Tiện ích.
+    let gone = model().start_at(Place { page: PageKind::Tiles, group: Some(9) });
+    assert_eq!((gone.screen(), gone.page_kind()), (Screen::Page, PageKind::Tiles));
+    // Trang cần đọc dữ liệu thì app đọc khi mở.
+    assert_eq!(Place { page: PageKind::Notifs, group: None }.load(), Some(Action::LoadNotifications));
+    assert_eq!(Place { page: PageKind::Ai, group: None }.load(), Some(Action::LoadAi));
+    assert_eq!(at.load(), None);
+}
+
+/// Cụm icon trên hàng 1 xếp app có thông báo lên đầu: icon thứ i của cụm phải ra đúng app, không phải app thứ i của
+/// danh sách cửa sổ.
+#[test]
+fn cluster_icon_maps_to_the_app_it_shows() {
+    let apps = three_apps();
+    let shown: Vec<String> = ["notes", "code", "chrome"].map(String::from).to_vec();
+    assert_eq!(cluster_to_list(cluster_id(0), &shown, &apps), cluster_id(2));
+    assert_eq!(cluster_to_list(cluster_id(2), &shown, &apps), cluster_id(1));
+    // Widget khác giữ nguyên; app vừa đóng không trỏ sang app khác.
+    assert_eq!(cluster_to_list(app_id(1), &shown, &apps), app_id(1));
+    let mut m = model();
+    let gone = cluster_to_list(cluster_id(0), &["dead".to_owned()], &apps);
+    assert!(m.input(PanelInput::Hover(Some(gone))).is_empty());
+}
+
+/// Alt+Shift+Space lần hai thu dashboard: nhận ra cả lưới lẫn bên trong nhóm.
+#[test]
+fn tools_page_is_recognised() {
+    use windypill_core::panel::widgets::shows_tools;
+    let mut m = model();
+    assert!(!shows_tools(&m.rows()));
+    m.input(PanelInput::ShowTools);
+    assert!(shows_tools(&m.rows()));
 }

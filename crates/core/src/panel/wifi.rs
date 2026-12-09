@@ -353,6 +353,8 @@ pub struct WifiModel {
     cancelled: Option<Vec<u8>>,
     /// SSID có dải nút đang mở (một hàng một lúc).
     expanded: Option<Vec<u8>>,
+    /// Mạng vừa bấm "Quên" lần một (nút đang hỏi lại).
+    forget_asked: Option<Vec<u8>>,
     /// SSID có ô mật khẩu đang mở.
     entry: Option<Vec<u8>>,
     /// Lệnh phát ra trong lúc xử lý một cập nhật (trả về từ `posted`).
@@ -381,6 +383,7 @@ impl WifiModel {
             connecting: None,
             cancelled: None,
             expanded: None,
+            forget_asked: None,
             entry: None,
             out: Vec::new(),
             field: TextField::new(FieldKind::WpaPassword),
@@ -498,7 +501,7 @@ impl WifiModel {
     fn failure_text(a: &Attempt, o: ConnectOutcome) -> &'static str {
         match a.kind {
             AttemptKind::NewSecured if o == ConnectOutcome::WrongPassword || a.auth_failed => "Sai mật khẩu",
-            AttemptKind::NewSecured => "Không kết nối được — kiểm tra mật khẩu",
+            AttemptKind::NewSecured => "Không kết nối được, kiểm tra mật khẩu",
             AttemptKind::Saved | AttemptKind::NewOpen => "Không kết nối được",
         }
     }
@@ -711,8 +714,9 @@ impl WifiModel {
         }
     }
 
-    /// "Quên": xoá profile (lớp app đọc lại danh sách). Lạc quan: mạng hiện như chưa lưu ngay.
-    fn forget_expanded(&mut self) -> Vec<Action> {
+    /// "Quên": lần một hỏi lại ("Quên?"), lần hai xoá profile (lớp app đọc lại danh sách). Lạc quan: mạng hiện như chưa
+    /// lưu ngay.
+    fn forget_expanded(&mut self, asked: Option<Vec<u8>>) -> Vec<Action> {
         if !self.usable() {
             return Vec::new();
         }
@@ -720,7 +724,11 @@ impl WifiModel {
         if self.connecting.as_ref().is_some_and(|a| a.ssid == ssid) {
             return Vec::new();
         }
-        let Some(n) = self.networks.iter_mut().find(|n| n.ssid == ssid) else { return Vec::new() };
+        let Some(n) = self.networks.iter_mut().find(|n| n.ssid == ssid && n.profile.is_some()) else { return Vec::new() };
+        if asked.as_ref() != Some(&ssid) {
+            self.forget_asked = Some(ssid);
+            return Vec::new();
+        }
         let Some(profile) = n.profile.take() else { return Vec::new() };
         n.connected = false;
         if self.error_on(&ssid) {
@@ -770,7 +778,8 @@ impl WifiModel {
             v.push(button(OPEN_SETTINGS, "Mở Cài đặt", true));
         }
         if n.profile.is_some() {
-            v.push(button(FORGET, "Quên", true));
+            let asked = self.forget_asked.as_ref() == Some(&n.ssid);
+            v.push(button(FORGET, if asked { "Quên?" } else { "Quên" }, true));
         }
         v
     }
@@ -910,6 +919,8 @@ impl PanelModel for WifiModel {
                 return Vec::new();
             }
         }
+        // Bấm hay gõ gì khác là thôi hỏi quên mạng.
+        let asked = self.forget_asked.take();
         match i {
             PanelInput::Click(SETTINGS) => vec![Action::OpenSettings(SETTINGS_URI)],
             PanelInput::Click(TOGGLE) => self.toggle_radio(),
@@ -928,7 +939,7 @@ impl PanelModel for WifiModel {
             }
             PanelInput::Click(SUBMIT) => self.submit(),
             PanelInput::Click(CONNECT) => self.connect_expanded(),
-            PanelInput::Click(FORGET) => self.forget_expanded(),
+            PanelInput::Click(FORGET) => self.forget_expanded(asked),
             PanelInput::Click(CANCEL) => self.cancel(),
             PanelInput::Click(OPEN_SETTINGS) => self.open_settings_expanded(),
             PanelInput::Click(WidgetId(id)) if id >= NET_BASE => self.click_network((id - NET_BASE) as usize),

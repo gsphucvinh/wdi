@@ -1,7 +1,7 @@
 //! Logic thuần của hiệu ứng island: độ đậm từng phần nội dung theo trạng thái và tiến độ, cuộn bảng
 //! bằng con lăn. Hình viên thuốc nội suy bằng `geometry::lerp_shape`; island chỉ ghép các hàm này.
 
-use crate::geometry::{input_region, window_height_for, PillState, Rect, Shape, PILL_EXPANDED_DIP, PILL_IDLE_DIP};
+use crate::geometry::{expanded_w_dip, input_region, window_height_for, PillState, Rect, Shape};
 use crate::panel::layout::{PanelLayout, ROW_DIP};
 
 /// Nội dung cũ mờ hẳn ở 40% đầu tiến độ; nội dung mới hiện ra trong 60% cuối.
@@ -17,9 +17,32 @@ pub fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Độ giãn ngang của hình: 0 = rộng như idle, 1 = rộng như mở rộng/bảng (spring nảy có thể vượt 1).
-pub fn widen(shape: Shape) -> f32 {
-    (shape.w - PILL_IDLE_DIP.0) / (PILL_EXPANDED_DIP.0 - PILL_IDLE_DIP.0)
+/// Độ giãn ngang của hình: 0 = rộng như viên thuốc idle hiện hành (`idle_w` DIP), 1 = rộng như mở rộng/bảng (spring
+/// nảy có thể vượt 1).
+pub fn widen(shape: Shape, idle_w: f32) -> f32 {
+    (shape.w - idle_w) / (expanded_w_dip() - idle_w).max(1.0)
+}
+
+/// Đồng hồ trượt khi chỗ của nó đổi (bật tool, có thông báo, hiện ngày) thay vì nhảy. Đơn vị DIP, tính từ tâm pill.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClockSlide {
+    /// Chỗ đã vẽ ở khung gần nhất.
+    drawn: f32,
+    /// Độ lệch so với chỗ đúng lúc hiệu ứng bắt đầu.
+    lag: f32,
+}
+
+impl ClockSlide {
+    /// Một hiệu ứng đổi hình bắt đầu; `natural` là chỗ đúng của đồng hồ theo hình đang vẽ và cấu hình mới.
+    pub fn retarget(&mut self, natural: f32) {
+        self.lag = self.drawn - natural;
+    }
+
+    /// Chỗ vẽ ở tiến độ `p` của hiệu ứng (1 = đứng yên).
+    pub fn at(&mut self, natural: f32, p: f32) -> f32 {
+        self.drawn = natural + self.lag * (1.0 - p);
+        self.drawn
+    }
 }
 
 /// Độ đậm hàng 1 mở rộng (ngày, icon hệ thống) theo độ giãn: chỉ hiện khi gần giãn xong.
@@ -64,8 +87,11 @@ fn is_panel(s: PillState) -> bool {
 /// - Hàng 1 theo độ giãn ngang (như hiệu ứng idle ↔ mở rộng cũ): luôn đủ khi rộng 380 DIP.
 /// - Hàng khay: idle ↔ mở rộng theo độ giãn; mở rộng ↔ bảng thì mờ đi ở 40% đầu / hiện ra ở 60% cuối.
 /// - Bảng: bảng cũ mờ đi ở 40% đầu, bảng mới hiện ra ở 60% cuối; cùng một bảng thì giữ nguyên.
-pub fn alphas(from: PillState, to: PillState, p: f32, shape: Shape) -> Alphas {
-    let open = content_alpha(widen(shape));
+///
+/// `idle_w`: bề rộng viên thuốc idle hiện hành (DIP). `shown`: bảng cũ đang đậm bao nhiêu lúc bắt đầu chuyển (dưới 1
+/// khi nó chưa kịp hiện hết), để độ đậm đi tiếp từ đó.
+pub fn alphas(from: PillState, to: PillState, p: f32, shape: Shape, idle_w: f32, shown: f32) -> Alphas {
+    let open = content_alpha(widen(shape, idle_w));
     let fade_out = 1.0 - smoothstep(0.0, FADE_SPLIT, p);
     let fade_in = smoothstep(FADE_SPLIT, 1.0, p);
     let tray = match (shows_tray(from), shows_tray(to)) {
@@ -82,7 +108,7 @@ pub fn alphas(from: PillState, to: PillState, p: f32, shape: Shape) -> Alphas {
         (true, true) => 1.0,
         (true, false) => fade_in,
     };
-    let old_panel = if is_panel(from) && from != to { fade_out } else { 0.0 };
+    let old_panel = if is_panel(from) && from != to { fade_out * shown } else { 0.0 };
     Alphas { row1: open, tray: tray * open, old_panel, new_panel }
 }
 

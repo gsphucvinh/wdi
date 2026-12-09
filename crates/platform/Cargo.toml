@@ -8,6 +8,7 @@ publish.workspace = true
 windypill-core.workspace = true
 # Nối/ngắt tai nghe Bluetooth (KS one-shot, spike 2): SetupAPI + DEVPKEY + CreateFile/DeviceIoControl overlapped.
 windows = { workspace = true, features = [
+  "Win32_UI_Controls", "Win32_UI_Controls_RichEdit",
   "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_Storage_FileSystem", "Win32_System_IO",
   # Wi-Fi có Internet không (Ruling C5): NetworkInformation / ConnectionProfile.
   "Networking_Connectivity",
@@ -21,6 +22,14 @@ windows = { workspace = true, features = [
   "UI_Notifications", "UI_Notifications_Management", "ApplicationModel", "Win32_System_Time",
   # Nhạc đang phát (1c): SMTC.
   "Media_Control",
+  # Ảnh bìa trang Nhạc: đọc stream của SMTC, giải mã bằng WIC.
+  "Storage_Streams", "Win32_Graphics_Imaging",
+  # Ghi âm: WASAPI thu, Media Foundation mã hoá AAC.
+  "Win32_Media_Audio", "Win32_Media_MediaFoundation",
+  # Đổi cỡ ảnh: đọc hướng xoay EXIF (PROPVARIANT).
+  "Win32_System_Com_StructuredStorage", "Win32_System_Variant",
+  # Lịch sử clipboard (Win+V).
+  "ApplicationModel_DataTransfer", "Foundation_Collections",
   # Toast hết giờ Hẹn giờ.
   "Data_Xml_Dom",
   # Chữ thuần: đọc/ghi clipboard (CF_UNICODETEXT).

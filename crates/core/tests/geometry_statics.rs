@@ -14,4 +14,15 @@ fn countdown_widens_idle_pill_and_back() {
     set_clock_wide(false);
     set_timer_ext_dip(false);
     assert_eq!(shape_idle_for(&a).w, base);
+
+    // Pill đang mở rộng 380 thì bật đếm ngược (438): hàng 1 bám mép đang vẽ, không nhảy sang chỗ cuối.
+    use windypill_core::geometry::{expanded_w_dip, row_width_dip, set_row_floor_dip};
+    set_timer_ext_dip(true);
+    assert_eq!(row_width_dip(380.0), expanded_w_dip());
+    set_row_floor_dip(Some(380.0));
+    assert_eq!(row_width_dip(380.0), 380.0);
+    assert_eq!(row_width_dip(400.0), 400.0);
+    set_row_floor_dip(None);
+    assert_eq!(row_width_dip(380.0), expanded_w_dip());
+    set_timer_ext_dip(false);
 }

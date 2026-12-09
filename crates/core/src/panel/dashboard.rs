@@ -7,8 +7,12 @@
 
 use std::any::Any;
 
+use super::bookmarks::{is_web, Bookmark};
+use super::ai::{self, AiState};
+use crate::ai::AiSnapshot;
+use crate::claude_context::Context;
 use super::layout::{app_capacity, DropSpot, PAGE_DOTS_DIP, PANEL_SIDE_PAD_DIP};
-use super::notice::{earliest, Deadline, Notice};
+use super::notice::{earliest, Notice};
 use super::text_field::{FieldEvent, FieldKind, TextField};
 use super::widgets::{AppCell, BoardCell, Button, GroupCell, Row, Tile, Tone, BOARD_BG};
 use super::{Action, EditKey, PanelInput, PanelKind, PanelModel, WidgetId};
@@ -20,18 +24,14 @@ use crate::module::search::{
     build_results_with_usage, web_url, FileHit, FileState, Group, InstalledApp, SearchItem, Target, WebEngine,
 };
 use crate::module::{
-    commands, fold, tile, title, ClipState, Cmd, CommandSpec, MediaCmd, TextCase, ModuleId, ModuleLayout, SnapshotFill, SysSnapshot,
-    BoardDrop, BoardItem, BoardKey, GroupCmd, ToolBoard, ToolGroup, TileCmd, TileSpec, TimerInfo, Brightness, AUDIO_IN, AUDIO_OUT, BATTERY, BLUETOOTH, BRIGHTNESS, SCREENSHOT, AWAKE, CLOCK, MEDIA, MIC, TEXTFX, TIMER, TIMER_DEFAULT_MIN, VOLUME, WIFI,
+    commands, fold, is_running, tile, title, ClipState, Cmd, CommandSpec, MediaCmd, TextCase, ModuleId, ModuleLayout, SnapshotFill, SysSnapshot,
+    BoardDrop, BoardItem, BoardKey, GroupCmd, ToolBoard, ToolGroup, TileCmd, TileSpec, TimerInfo, Brightness, AUDIO_IN, AUDIO_OUT, BATTERY, BLUETOOTH, BRIGHTNESS, SCREENSHOT, OCR, PICKCOLOR, SHUTDOWN, shutdown_minutes, AWAKE, CLOCK, MEDIA, MIC, TEXTFX, TIMER, TIMER_DEFAULT_MIN, VOLUME, WIFI, RULER, DOWNLOADS, CLAUDE, BOOKMARKS, STOPWATCH, RECORDER, RESIZE, SCREENREC, CLIPHIST,
 };
 
 /// `TAG_FILL`: `SnapshotFill` đọc ở luồng phụ khi dashboard mở.
 pub const TAG_FILL: u32 = 0x0F01;
 /// `TAG_QUICK`: `Result<(), String>` của lệnh nhanh (`Action::Quick`).
 pub const TAG_QUICK: u32 = 0x0F02;
-/// `TAG_TEXT_EMPTY`: clipboard không có chữ để đổi kiểu (payload không dùng).
-pub const TAG_TEXT_EMPTY: u32 = 0x0F07;
-/// Thời gian ô hiện trạng thái tạm ("Đã xong", "Không ghim được").
-const FLASH_MS: u64 = 1500;
 /// `TAG_APPS`: `Vec<InstalledApp>` (kết quả `Action::LoadApps`; cũng nhận qua `PanelInput::InstalledApps`).
 pub const TAG_APPS: u32 = 0x0F03;
 /// `TAG_FILES`: `(u32, Option<Vec<FileHit>>)` = (`seq`, kết quả) của `Action::SearchFiles` (cũng nhận qua
@@ -41,8 +41,8 @@ pub const TAG_FILES: u32 = 0x0F04;
 /// `TAG_NOTIFS`: `Option<Vec<Notif>>` (kết quả `Action::LoadNotifications`; `None` = Windows không cho đọc).
 pub const TAG_NOTIFS: u32 = 0x0F05;
 
-/// Số trang: App, Điều khiển nhanh, Nhạc, Thông báo.
-pub const PAGES: i8 = 4;
+/// Số trang: App, Điều khiển nhanh, Nhạc, Thông báo, AI.
+pub const PAGES: i8 = 5;
 
 /// Loại trang của dashboard. Thứ tự hiện do người dùng chọn (`DashboardModel::with_page_order`); App luôn đứng đầu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,11 +51,12 @@ pub enum PageKind {
     Tiles,
     Music,
     Notifs,
+    Ai,
 }
 
 impl PageKind {
     /// Thứ tự mặc định.
-    pub const DEFAULT_ORDER: [PageKind; 4] = [PageKind::Apps, PageKind::Tiles, PageKind::Music, PageKind::Notifs];
+    pub const DEFAULT_ORDER: [PageKind; 5] = [PageKind::Apps, PageKind::Tiles, PageKind::Music, PageKind::Notifs, PageKind::Ai];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -63,6 +64,7 @@ impl PageKind {
             PageKind::Tiles => "Tiện ích",
             PageKind::Music => "Nhạc",
             PageKind::Notifs => "Thông báo",
+            PageKind::Ai => "AI",
         }
     }
 
@@ -73,6 +75,7 @@ impl PageKind {
             PageKind::Tiles => "tiles",
             PageKind::Music => "music",
             PageKind::Notifs => "notifs",
+            PageKind::Ai => "ai",
         }
     }
 
@@ -124,6 +127,8 @@ pub const NOTIF_BASE: u32 = 0x7_0000;
 pub const NOTIF_DEL_BASE: u32 = 0x8_0000;
 /// Nút `Xoá tất cả` của trang Thông báo.
 pub const NOTIF_CLEAR: WidgetId = WidgetId(0x20);
+/// Windows chặn đọc thông báo: mở đúng trang cho phép.
+pub const NOTIF_SETTINGS: WidgetId = WidgetId(0x2F);
 /// Nút Trước / Phát-Dừng / Sau của trang Nhạc.
 pub const MUSIC_PREV: WidgetId = WidgetId(0x21);
 pub const MUSIC_PLAY: WidgetId = WidgetId(0x22);
@@ -135,6 +140,13 @@ pub const TF_UPPER: WidgetId = WidgetId(0x25);
 pub const TF_LOWER: WidgetId = WidgetId(0x26);
 pub const TF_TITLE: WidgetId = WidgetId(0x27);
 pub const TF_SENTENCE: WidgetId = WidgetId(0x28);
+/// Màn Hẹn tắt máy: bốn mốc có sẵn, ô gõ số phút, nút Đặt.
+pub const SHUT_15: WidgetId = WidgetId(0x29);
+pub const SHUT_30: WidgetId = WidgetId(0x2A);
+pub const SHUT_60: WidgetId = WidgetId(0x2B);
+pub const SHUT_120: WidgetId = WidgetId(0x2C);
+pub const SHUT_SET: WidgetId = WidgetId(0x2D);
+pub const SHUT_INPUT: WidgetId = WidgetId(0x2E);
 /// `TAG_TIMER`: `Option<u32>` = số giây còn lại của hẹn giờ (`None` = không chạy), app gửi mỗi giây khi đang chạy.
 pub const TAG_TIMER: u32 = 0x0F06;
 /// Số thông báo hiện tối đa.
@@ -172,6 +184,22 @@ pub fn badge_apps(notifs: &[Notif], apps: &[(String, String)]) -> Vec<(usize, us
         .collect();
     out.sort();
     out.into_iter().map(|(_, i, c)| (i, c)).collect()
+}
+
+/// Thứ tự cụm app trái của hàng 1 (chỉ số trong `apps`, là khoá app): app có huy hiệu đứng đầu theo thứ tự trên
+/// viên thuốc idle (`badge_keys`), app còn lại giữ thứ tự cũ.
+pub fn cluster_order(apps: &[String], badge_keys: &[String]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..apps.len()).collect();
+    order.sort_by_key(|&i| badge_keys.iter().position(|k| *k == apps[i]).unwrap_or(badge_keys.len()));
+    order
+}
+
+/// Đổi icon thứ i của cụm trên hàng 1 (xếp theo `shown`, khoá app) sang chỉ số của app đó trong `apps`. Widget khác giữ
+/// nguyên; app không còn thì trỏ ra ngoài danh sách.
+pub fn cluster_to_list(id: WidgetId, shown: &[String], apps: &[AppEntry]) -> WidgetId {
+    let Some(i) = cluster_index(id) else { return id };
+    let at = shown.get(i).and_then(|k| apps.iter().position(|a| a.app_key == *k));
+    cluster_id(at.unwrap_or(apps.len()))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,9 +344,31 @@ pub enum Screen {
     Group(u8),
     /// Gõ tên nhóm thứ `n`.
     GroupName(u8),
+    /// Chọn thời gian hẹn tắt máy.
+    Shutdown,
+    /// Context nạp đầu phiên của một dự án (từ trang AI).
+    AiContext,
+    /// Gõ phần trăm thật để hiệu chỉnh hạn mức AI.
+    AiCalibrate,
 }
 
-const SETTINGS_CLOCK: &str = "ms-settings:dateandtime";
+/// Chỗ đang xem trên dashboard: trang, và nhóm tiện ích nếu đang ở trong một nhóm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub page: PageKind,
+    pub group: Option<u8>,
+}
+
+impl Place {
+    /// Lệnh đọc dữ liệu của trang này khi mở thẳng vào nó.
+    pub fn load(self) -> Option<Action> {
+        match self.page {
+            PageKind::Notifs => Some(Action::LoadNotifications),
+            PageKind::Ai => Some(Action::LoadAi),
+            _ => None,
+        }
+    }
+}
 
 pub struct DashboardModel {
     snapshot: SysSnapshot,
@@ -351,13 +401,20 @@ pub struct DashboardModel {
     quick_running: bool,
     quick_notice: Option<Notice<()>>,
     hotkey_notice: Option<Notice<()>>,
-    /// Hạn 1,5 s: ô Text Transform "Đã xong" tự về "Clipboard".
-    plain_done: Option<Deadline>,
     notifs: NotifState,
+    ai: AiState,
+    /// Cột biểu đồ đang rê chuột ở trang AI.
+    ai_hover: Option<WidgetId>,
+    /// Dự án đang xem context: đường dẫn, và kết quả khi đã đọc xong.
+    ai_context: Option<(String, Option<Context>)>,
     /// Thứ tự trang (phần tử 0 luôn là App).
     order: Vec<PageKind>,
     /// Lượt mở app qua ô tìm: cùng hạng khớp thì app hay mở xếp trước.
     usage: Usage,
+    /// Dấu trang đã lưu lúc mở dashboard.
+    bookmarks: Vec<Bookmark>,
+    /// Đã bấm "Xoá tất cả" lần một: nút đang hỏi lại.
+    clear_asked: bool,
 }
 
 impl DashboardModel {
@@ -397,10 +454,14 @@ impl DashboardModel {
             quick_running: false,
             quick_notice: None,
             hotkey_notice: hotkey_failed.then(|| Notice::new((), "Alt+Space đang bị app khác dùng")),
-            plain_done: None,
             notifs: NotifState::Loading,
+            ai: AiState::Loading,
+            ai_hover: None,
+            ai_context: None,
             order: PageKind::DEFAULT_ORDER.to_vec(),
             usage: Usage::new(),
+            bookmarks: Vec::new(),
+            clear_asked: false,
         }
     }
 
@@ -427,6 +488,36 @@ impl DashboardModel {
         self
     }
 
+    /// Gắn dấu trang đã lưu để ô tìm thấy chúng.
+    pub fn with_bookmarks(mut self, bookmarks: Vec<Bookmark>) -> Self {
+        self.bookmarks = bookmarks;
+        self
+    }
+
+    /// Dấu trang khớp chữ gõ (tên, hoặc đích khi gõ từ 3 ký tự), tối đa 3.
+    fn bookmark_hits(&self) -> Vec<SearchItem> {
+        let q = fold(&self.field.display(true));
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let long = q.chars().count() >= 3;
+        self.bookmarks
+            .iter()
+            .filter(|b| fold(&b.name).contains(&q) || (long && fold(&b.target).contains(&q)))
+            .take(3)
+            .map(|b| {
+                let target = if is_web(&b.target) {
+                    Target::Url(b.target.clone())
+                } else {
+                    // Chỉ để chọn icon: đoạn cuối không có dấu chấm coi là thư mục.
+                    let is_dir = !b.target.rsplit('\\').next().unwrap_or_default().contains('.');
+                    Target::File { path: b.target.clone(), is_dir }
+                };
+                SearchItem { target, title: b.name.clone(), secondary: b.target.clone() }
+            })
+            .collect()
+    }
+
     /// Gắn bảng đếm lượt mở đã lưu (đọc ở lớp app).
     pub fn with_usage(mut self, usage: Usage) -> Self {
         self.usage = usage;
@@ -447,6 +538,15 @@ impl DashboardModel {
     pub fn start_on_tray(mut self) -> Self {
         self.screen = Screen::Tray;
         self.focused = false;
+        self
+    }
+
+    /// Mở ngay chỗ đã rời đi (gọi sau `with_page_order` và `with_board`). Nhóm không còn thì về trang của nó.
+    pub fn start_at(mut self, at: Place) -> Self {
+        self.page = self.page_of(at.page);
+        if let Some(n) = at.group.filter(|n| self.board.group(usize::from(*n)).is_some()) {
+            self.screen = Screen::Group(n);
+        }
         self
     }
 
@@ -534,8 +634,9 @@ impl DashboardModel {
         }
     }
 
-    fn widget_tile(i: usize, t: TileSpec) -> Tile {
-        Tile { id: tile_id(i), icon: t.icon, title: t.title, subtitle: t.subtitle }
+    fn widget_tile(&self, i: usize, t: TileSpec) -> Tile {
+        let live = is_running(t.module, &self.snapshot);
+        Tile { id: tile_id(i), icon: t.icon, title: t.title, subtitle: t.subtitle, live }
     }
 
     fn board_cells(&self) -> Vec<BoardCell> {
@@ -546,7 +647,7 @@ impl DashboardModel {
             match item {
                 BoardItem::Tool(id) => {
                     if let Some(t) = spec(id) {
-                        cells.push(BoardCell::Tool(Self::widget_tile(next, t)));
+                        cells.push(BoardCell::Tool(self.widget_tile(next, t)));
                         next += 1;
                     }
                 }
@@ -561,7 +662,8 @@ impl DashboardModel {
 
     fn group_cell(&self, g: &ToolGroup, n: usize) -> GroupCell {
         let icons = g.tiles.iter().filter_map(|id| tile(*id, &self.snapshot)).take(4).map(|t| t.icon).collect();
-        GroupCell { id: group_id(n), name: g.name.clone(), icons }
+        let live = g.tiles.iter().any(|id| is_running(*id, &self.snapshot));
+        GroupCell { id: group_id(n), name: g.name.clone(), icons, live }
     }
 
     /// Làm `f` trên lưới; đổi được thì lưu.
@@ -656,7 +758,7 @@ impl DashboardModel {
     fn search_row(&self) -> Row {
         Row::Search {
             id: SEARCH,
-            placeholder: "Tìm app, cài đặt, file hoặc web…".to_owned(),
+            placeholder: "Tìm app, file, web".to_owned(),
             display: self.field.display(true),
             cursor: self.field.cursor(),
             focused: self.focused,
@@ -709,7 +811,7 @@ impl DashboardModel {
             .chain(self.layout.hidden())
             .flat_map(|id| commands(id, &self.snapshot))
             .collect();
-        build_results_with_usage(
+        let mut out = build_results_with_usage(
             &self.field.display(true),
             &windows,
             &self.installed,
@@ -717,7 +819,13 @@ impl DashboardModel {
             &self.files,
             self.engine,
             &self.usage,
-        )
+        );
+        let saved = self.bookmark_hits();
+        if !saved.is_empty() {
+            let at = out.iter().take_while(|(g, _)| matches!(g, Group::Calc | Group::Windows | Group::Apps)).count();
+            out.insert(at, (Group::Bookmarks, saved));
+        }
+        out
     }
 
     fn flat(&self) -> Vec<SearchItem> {
@@ -796,7 +904,7 @@ impl DashboardModel {
     }
 
     fn edit(&mut self, i: &PanelInput) -> Vec<Action> {
-        if matches!(self.screen, Screen::GroupName(_)) {
+        if matches!(self.screen, Screen::GroupName(_) | Screen::Shutdown | Screen::AiCalibrate) {
             let _ = self.name_field.apply(i);
             return Vec::new();
         }
@@ -831,6 +939,8 @@ impl DashboardModel {
                 vec![Action::OpenUrl(format!("search-ms:query={q}")), Action::Close]
             }
             Target::Web(engine) => vec![Action::OpenUrl(web_url(engine, &self.query_trimmed())), Action::Close],
+            Target::Calc(value) => vec![Action::CopyResult(value), Action::Close],
+            Target::Url(url) => vec![Action::OpenUrl(url), Action::Close],
             Target::Pending => Vec::new(),
         }
     }
@@ -853,11 +963,8 @@ impl DashboardModel {
                 out.push(Action::Close);
                 out
             }
-            Cmd::Text(c) => {
-                let mut out = self.transform_cmd(c);
-                out.push(Action::Close);
-                out
-            }
+            // Lệnh tìm luôn tới app (không theo bản chụp lúc mở): app đọc clipboard và tự báo khi không có chữ.
+            Cmd::Text(c) => vec![Action::TransformClipboard(c), Action::Close],
             Cmd::Output(i) => {
                 let mut out = self.pick_device(false, usize::from(i));
                 out.push(Action::Close);
@@ -865,6 +972,12 @@ impl DashboardModel {
             }
             Cmd::Input(i) => {
                 let mut out = self.pick_device(true, usize::from(i));
+                out.push(Action::Close);
+                out
+            }
+            Cmd::PickColor => vec![Action::PickColor, Action::Close],
+            Cmd::Shutdown(n) => {
+                let mut out = self.shutdown_cmd(n);
                 out.push(Action::Close);
                 out
             }
@@ -891,8 +1004,8 @@ impl DashboardModel {
             BLUETOOTH => vec![Action::OpenPanel(PanelKind::Bluetooth)],
             VOLUME => vec![Action::OpenPanel(PanelKind::Volume)],
             BATTERY => vec![Action::OpenPanel(PanelKind::Battery)],
-            // Cùng một đường cho ô và lệnh tìm: mở Settings rồi đóng dashboard.
-            CLOCK => vec![Action::OpenSettings(SETTINGS_CLOCK), Action::Close],
+            // Lịch tháng; trong đó có đường sang Settings ngày giờ.
+            CLOCK => vec![Action::OpenPanel(PanelKind::Calendar)],
             // Chạm ô: phát/dừng nhạc; bật hẹn giờ mặc định hoặc huỷ nếu đang chạy. Dashboard giữ nguyên.
             MEDIA => self.media_cmd(MediaCmd::PlayPause),
             TIMER => {
@@ -906,6 +1019,25 @@ impl DashboardModel {
             AWAKE => self.awake_cmd(!self.snapshot.awake),
             // Thu dashboard trước rồi mới mở công cụ chụp.
             SCREENSHOT => vec![Action::Screenshot, Action::Close],
+            OCR if self.snapshot.ocr_ready => vec![Action::Ocr, Action::Close],
+            PICKCOLOR => vec![Action::OpenPanel(PanelKind::Colors)],
+            RULER => vec![Action::Ruler, Action::Close],
+            DOWNLOADS => vec![Action::OpenPanel(PanelKind::Downloads)],
+            CLAUDE => self.show_ai(),
+            BOOKMARKS => vec![Action::OpenPanel(PanelKind::Bookmarks)],
+            STOPWATCH => vec![Action::OpenPanel(PanelKind::Stopwatch)],
+            RECORDER => vec![Action::OpenPanel(PanelKind::Recorder)],
+            RESIZE => vec![Action::OpenPanel(PanelKind::Resize)],
+            SCREENREC => vec![Action::OpenPanel(PanelKind::ScreenRecorder)],
+            CLIPHIST => vec![Action::OpenPanel(PanelKind::ClipHistory)],
+            // Đang hẹn: chạm là huỷ ngay. Chưa hẹn: mở màn chọn giờ.
+            SHUTDOWN if self.snapshot.shutdown_at.is_some() => self.shutdown_cmd(None),
+            SHUTDOWN => {
+                self.name_field = TextField::new(FieldKind::Search);
+                let mut out = Vec::new();
+                self.set_screen(Screen::Shutdown, &mut out);
+                out
+            }
             BRIGHTNESS => match self.snapshot.brightness {
                 Brightness::Level(_) => vec![Action::OpenPanel(PanelKind::Brightness)],
                 Brightness::Pending | Brightness::Unsupported => Vec::new(),
@@ -941,14 +1073,40 @@ impl DashboardModel {
         vec![Action::SwitchDevice(list[i].id.clone())]
     }
 
-    /// Đổi kiểu chữ của clipboard; ô báo "Đã xong" 1,5 s. Clipboard không có chữ thì không làm gì.
+    /// Đổi kiểu chữ của clipboard (app mở cửa sổ soạn chữ). Clipboard không có chữ thì không làm gì.
     fn transform_cmd(&mut self, c: TextCase) -> Vec<Action> {
         if self.snapshot.clip == ClipState::NoText {
             return Vec::new();
         }
-        self.snapshot.clip = ClipState::Done;
-        self.plain_done = Some(Deadline::after(FLASH_MS));
         vec![Action::TransformClipboard(c)]
+    }
+
+    /// Đặt (`Some(phút)`) hoặc huỷ lịch tắt máy. Huỷ thì ô đổi ngay; giờ tắt do app báo sau khi Windows nhận lịch.
+    fn shutdown_cmd(&mut self, minutes: Option<u32>) -> Vec<Action> {
+        if minutes.is_none() {
+            self.snapshot.shutdown_at = None;
+        }
+        vec![Action::ScheduleShutdown(minutes)]
+    }
+
+    /// Nút Đặt / Enter ở màn hẹn tắt máy: chữ không phải 1..=1440 thì không làm gì.
+    fn commit_shutdown(&mut self) -> Vec<Action> {
+        let Some(m) = shutdown_minutes(&self.name_field.display(true)) else { return Vec::new() };
+        let mut out = self.shutdown_cmd(Some(m));
+        out.push(Action::Close);
+        out
+    }
+
+    /// Lưu phần trăm đã gõ rồi về trang AI; chưa gõ được số hợp lệ thì ở lại.
+    fn commit_calibration(&mut self) -> Vec<Action> {
+        let (five, week) = ai::parse_percents(&self.name_field.display(true));
+        if five.is_none() && week.is_none() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        self.goto_page(&mut out);
+        out.push(Action::CalibrateAi(five, week));
+        out
     }
 
     /// Bật/tắt giữ máy thức; ô đổi ngay.
@@ -1034,6 +1192,7 @@ impl DashboardModel {
 
     fn hover(&mut self, id: Option<WidgetId>) -> Vec<Action> {
         let mut out = Vec::new();
+        self.ai_hover = id;
         let Some(id) = id else {
             self.hide_thumbs(&mut out);
             return out;
@@ -1111,6 +1270,15 @@ impl DashboardModel {
         }
     }
 
+    /// Nhảy tới trang AI và đọc lại số liệu.
+    fn show_ai(&mut self) -> Vec<Action> {
+        let mut out = Vec::new();
+        self.set_screen(Screen::Page, &mut out);
+        self.page = self.page_of(PageKind::Ai);
+        out.push(Action::LoadAi);
+        out
+    }
+
     fn page_to(&mut self, delta: i8) -> Vec<Action> {
         if self.screen != Screen::Page {
             return Vec::new();
@@ -1122,12 +1290,14 @@ impl DashboardModel {
         }
         let mut out = Vec::new();
         self.hide_thumbs(&mut out);
+        self.clear_asked = false;
         self.page = next;
         match self.page_kind() {
             // Đọc lại mỗi lần vào trang (danh sách cũ vẫn hiện trong lúc chờ).
             PageKind::Notifs => out.push(Action::LoadNotifications),
             // Bài đang phát có thể đã đổi từ lúc mở dashboard.
             PageKind::Music => out.push(Action::ReadFill),
+            PageKind::Ai => out.push(Action::LoadAi),
             _ => {}
         }
         out
@@ -1149,6 +1319,8 @@ impl DashboardModel {
 
     fn click(&mut self, id: WidgetId) -> Vec<Action> {
         let mut out = Vec::new();
+        // Bấm chỗ khác là thôi hỏi "Xoá tất cả".
+        let asked = std::mem::take(&mut self.clear_asked);
         match id {
             SEARCH if self.search_visible() => self.focused = true,
             MORE if self.screen == Screen::Page && self.page_kind() == PageKind::Apps && self.apps.len() > self.shown_apps() => {
@@ -1164,6 +1336,16 @@ impl DashboardModel {
                 self.set_screen(Screen::AddTiles, &mut out);
             }
             PAGE_BACK if self.screen != Screen::Page => self.goto_page(&mut out),
+            _ if self.screen == Screen::Page && self.page_kind() == PageKind::Ai && ai::clicked_project(&self.ai, id).is_some() => {
+                if let Some(path) = ai::clicked_project(&self.ai, id) {
+                    self.set_screen(Screen::AiContext, &mut out);
+                    self.ai_context = Some((path.clone(), None));
+                    out.push(Action::LoadClaudeContext(path));
+                }
+            }
+            _ if self.screen == Screen::AiContext && ai::clicked_file(self.ai_context.as_ref().and_then(|c| c.1.as_ref()), id).is_some() => {
+                out.extend(ai::clicked_file(self.ai_context.as_ref().and_then(|c| c.1.as_ref()), id).unwrap_or_default());
+            }
             FOOT_SETTINGS if self.footer => out.push(Action::OpenCustomize),
             FOOT_TRAY if self.footer => {
                 self.set_screen(Screen::Tray, &mut out);
@@ -1185,6 +1367,22 @@ impl DashboardModel {
                 out = self.pick_device(input, i);
                 out.extend(self.input(PanelInput::Click(PAGE_BACK)));
             }
+            SHUT_15 | SHUT_30 | SHUT_60 | SHUT_120 if self.screen == Screen::Shutdown => {
+                let m = match id {
+                    SHUT_15 => 15,
+                    SHUT_30 => 30,
+                    SHUT_60 => 60,
+                    _ => 120,
+                };
+                out = self.shutdown_cmd(Some(m));
+                out.push(Action::Close);
+            }
+            SHUT_SET if self.screen == Screen::Shutdown => out = self.commit_shutdown(),
+            ai::CALIBRATE if self.screen == Screen::Page && self.page_kind() == PageKind::Ai => {
+                self.name_field = TextField::new(FieldKind::Search);
+                self.set_screen(Screen::AiCalibrate, &mut out);
+            }
+            ai::CALIBRATE_SAVE if self.screen == Screen::AiCalibrate => out = self.commit_calibration(),
             TF_UPPER | TF_LOWER | TF_TITLE | TF_SENTENCE if self.screen == Screen::TextFx => {
                 let case = match id {
                     TF_UPPER => TextCase::Upper,
@@ -1193,13 +1391,18 @@ impl DashboardModel {
                     _ => TextCase::Title,
                 };
                 out.extend(self.transform_cmd(case));
-                // Đổi xong về trang ô để thấy dấu tích; clipboard trống thì ở lại với dòng báo.
-                if self.snapshot.clip == ClipState::Done {
-                    self.goto_page(&mut out);
+                // Thu dashboard để thấy cửa sổ soạn chữ; clipboard trống thì ở lại với dòng báo.
+                if !out.is_empty() {
+                    out.push(Action::Close);
                 }
             }
+            NOTIF_SETTINGS if self.page_kind() == PageKind::Notifs && self.notifs == NotifState::Unavailable => {
+                out = vec![Action::OpenSettings("ms-settings:privacy-notifications"), Action::Close];
+            }
             NOTIF_CLEAR if self.screen == Screen::Page && self.page_kind() == PageKind::Notifs => {
-                if let NotifState::Ready(list) = &mut self.notifs {
+                if !asked {
+                    self.clear_asked = matches!(&self.notifs, NotifState::Ready(list) if !list.is_empty());
+                } else if let NotifState::Ready(list) = &mut self.notifs {
                     out.extend(list.drain(..).map(|n| Action::DismissNotification(n.id)));
                 }
             }
@@ -1238,21 +1441,28 @@ impl DashboardModel {
         }
         let notif_index = index_in(id, NOTIF_BASE).map(|i| (i, true)).or_else(|| index_in(id, NOTIF_DEL_BASE).map(|i| (i, false)));
         if let Some((i, open)) = notif_index {
-            // Bấm hàng: mở app của thông báo rồi xoá nó; bấm nút `Xoá`: chỉ xoá (khỏi Windows và khỏi danh sách).
-            if self.screen == Screen::Page && self.page_kind() == PageKind::Notifs {
-                if let NotifState::Ready(list) = &mut self.notifs {
-                    if i < list.len() {
-                        let n = list.remove(i);
-                        let mut out = vec![Action::DismissNotification(n.id)];
-                        if open && !n.aumid.is_empty() {
-                            out.push(Action::Launch(n.aumid));
-                            out.push(Action::Close);
-                        }
-                        return out;
-                    }
-                }
+            // Bấm hàng: mở app của thông báo (hoặc chuyển tới cửa sổ của nó) rồi xoá; không biết mở gì thì giữ nguyên.
+            // Bấm nút `Xoá`: chỉ xoá (khỏi Windows và khỏi danh sách).
+            if self.screen != Screen::Page || self.page_kind() != PageKind::Notifs {
+                return Vec::new();
             }
-            return Vec::new();
+            let NotifState::Ready(list) = &mut self.notifs else { return Vec::new() };
+            let Some(n) = list.get(i) else { return Vec::new() };
+            let goto = if !n.aumid.is_empty() {
+                Some(Action::Launch(n.aumid.clone()))
+            } else {
+                let app = self.apps.iter().find(|a| notif_matches(n, &a.app_key, &fold(&a.app_name)));
+                app.and_then(|a| a.windows.first()).map(|w| Action::Switch(SwitchCmd::Activate(w.wid)))
+            };
+            if open && goto.is_none() {
+                return Vec::new();
+            }
+            let mut out = vec![Action::DismissNotification(list.remove(i).id)];
+            if open {
+                out.extend(goto);
+                out.push(Action::Close);
+            }
+            return out;
         }
         if let Some(i) = index_in(id, ADD_BASE) {
             if self.screen != Screen::AddTiles {
@@ -1331,6 +1541,12 @@ impl DashboardModel {
                 if let Screen::GroupName(n) = self.screen {
                     return self.commit_name(n);
                 }
+                if self.screen == Screen::Shutdown {
+                    return self.commit_shutdown();
+                }
+                if self.screen == Screen::AiCalibrate {
+                    return self.commit_calibration();
+                }
                 if self.screen != Screen::Results || self.quick_running {
                     return Vec::new();
                 }
@@ -1344,9 +1560,12 @@ impl DashboardModel {
                     self.step_selection(k == EditKey::Down);
                     Vec::new()
                 }
-                // Trang không có hàng để chọn: lên = trang trước, xuống = trang sau. Danh sách thông báo không lật
-                // (hàng dài cuộn bằng con lăn).
-                Screen::Page if self.page_kind() != PageKind::Notifs => self.page_to(if k == EditKey::Down { 1 } else { -1 }),
+                // Trang không có hàng để chọn: lên = trang trước, xuống = trang sau.
+                Screen::Page if !matches!(self.page_kind(), PageKind::Notifs | PageKind::Ai) => self.page_to(if k == EditKey::Down { 1 } else { -1 }),
+                // Danh sách dài (thông báo, app thừa, ô ghim lại, thiết bị): cuộn, không lật trang.
+                Screen::Page | Screen::MoreApps | Screen::AddTiles | Screen::Devices(_) | Screen::AiContext => {
+                    vec![Action::ScrollPanel(if k == EditKey::Down { 1 } else { -1 })]
+                }
                 _ => Vec::new(),
             },
             EditKey::Tab => {
@@ -1377,26 +1596,30 @@ impl DashboardModel {
             vec![self.search_row(), Row::AppStrip { apps: (0..shown).map(|i| self.app_cell(i)).collect(), more }]
         } else if self.page_kind() == PageKind::Music {
             self.music_rows()
+        } else if self.page_kind() == PageKind::Ai {
+            let mut rows = vec![self.search_row()];
+            rows.extend(ai::page_rows(&self.ai, self.ai_hover));
+            rows
         } else if self.page_kind() == PageKind::Notifs {
             let mut rows = vec![self.search_row(), Row::Header { title: "Thông báo".to_owned(), toggle: None }];
             match &self.notifs {
                 NotifState::Loading => rows.push(Row::Status { text: "Đang đọc thông báo…".to_owned(), tone: Tone::Busy }),
-                NotifState::Unavailable => rows.push(Row::Status {
-                    text: "Windows không cho đọc thông báo. Bật ở Settings › Quyền riêng tư › Thông báo.".to_owned(),
-                    tone: Tone::Error,
-                }),
+                NotifState::Unavailable => {
+                    rows.push(Row::Status { text: "Windows đang chặn thông báo".to_owned(), tone: Tone::Normal });
+                    rows.push(Row::Link { id: NOTIF_SETTINGS, icon: gear_svg(), title: "Bật trong Cài đặt".to_owned() });
+                }
                 NotifState::Ready(list) if list.is_empty() => {
-                    rows.push(Row::Status { text: "Không có thông báo.".to_owned(), tone: Tone::Normal })
+                    rows.push(Row::Status { text: "Không có thông báo".to_owned(), tone: Tone::Normal })
                 }
                 NotifState::Ready(list) => {
                     // "Xoá tất cả" nhỏ, ở góc tiêu đề (xa hàng thông báo, tránh bấm nhầm).
                     rows[1] = Row::HeaderAction {
                         title: "Thông báo".to_owned(),
-                        button: Button { id: NOTIF_CLEAR, label: "Xoá tất cả".to_owned(), enabled: true },
+                        button: Button { id: NOTIF_CLEAR, label: if self.clear_asked { "Xoá?" } else { "Xoá tất cả" }.to_owned(), enabled: true },
                     };
                     for (i, n) in list.iter().enumerate() {
                         let text = match (n.title.is_empty(), n.body.is_empty()) {
-                            (false, false) => format!("{} — {}", n.title, n.body),
+                            (false, false) => format!("{}: {}", n.title, n.body),
                             (false, true) => n.title.clone(),
                             _ => n.body.clone(),
                         };
@@ -1424,17 +1647,15 @@ impl DashboardModel {
     fn music_rows(&self) -> Vec<Row> {
         let mut rows = vec![self.search_row(), Row::Header { title: "Nhạc".to_owned(), toggle: None }];
         match &self.snapshot.media {
-            None => rows.push(Row::Status { text: "Không có nhạc đang phát.".to_owned(), tone: Tone::Normal }),
+            None => rows.push(Row::Status { text: "Không có nhạc đang phát".to_owned(), tone: Tone::Normal }),
             Some(m) => {
                 let icon = tile(MEDIA, &self.snapshot).map(|t| t.icon).unwrap_or_default();
-                rows.push(Row::Item {
+                rows.push(Row::Track {
                     id: MUSIC_TRACK,
                     icon,
+                    art: m.art,
                     title: if m.title.is_empty() { "Không rõ tên bài".to_owned() } else { m.title.clone() },
-                    subtitle: (!m.artist.is_empty()).then(|| m.artist.clone()),
-                    trailing: None,
-                    selected: false,
-                    enabled: true,
+                    subtitle: m.artist.clone(),
                 });
                 // Nút là icon (nhãn là chuỗi SVG, render nhận ra qua `<svg`): không chữ.
                 rows.push(Row::Actions(vec![
@@ -1469,8 +1690,11 @@ impl DashboardModel {
 
 fn group_title(g: Group) -> &'static str {
     match g {
+        Group::Calc => "Máy tính",
         Group::Windows => "Cửa sổ đang mở",
         Group::Apps => "App",
+        Group::Bookmarks => "Dấu trang",
+        Group::Address => "Địa chỉ web",
         Group::Settings => "Cài đặt",
         Group::Commands => "Lệnh",
         Group::Files => "File",
@@ -1509,13 +1733,20 @@ impl PanelModel for DashboardModel {
                 rows
             }
             Screen::Tray => vec![Self::back_row(), Row::TrayGrid],
+            Screen::AiContext => {
+                let mut rows = vec![Self::back_row()];
+                if let Some((path, context)) = &self.ai_context {
+                    rows.extend(ai::context_rows(path, context.as_ref()));
+                }
+                rows
+            }
             Screen::Devices(input) => {
                 let (list, name) =
                     if input { (&self.snapshot.inputs, "Audio in") } else { (&self.snapshot.outputs, "Audio out") };
                 let list = list.as_deref().unwrap_or_default();
                 let mut rows = vec![Self::back_row(), Row::Header { title: name.to_owned(), toggle: None }];
                 if list.is_empty() {
-                    rows.push(Row::Status { text: "Không có thiết bị.".to_owned(), tone: Tone::Normal });
+                    rows.push(Row::Status { text: "Không có thiết bị".to_owned(), tone: Tone::Normal });
                 }
                 rows.extend(list.iter().enumerate().map(|(i, d)| Row::Item {
                     id: device_row_id(i),
@@ -1531,10 +1762,10 @@ impl PanelModel for DashboardModel {
             }
             Screen::Group(n) => {
                 let name = self.board.group(usize::from(n)).map(|g| g.name.clone()).unwrap_or_default();
-                let tiles: Vec<Tile> = self.shown_tools().into_iter().enumerate().map(|(i, t)| Self::widget_tile(i, t)).collect();
+                let tiles: Vec<Tile> = self.shown_tools().into_iter().enumerate().map(|(i, t)| self.widget_tile(i, t)).collect();
                 let mut rows = vec![Self::back_row(), Row::Header { title: name, toggle: None }];
                 if tiles.is_empty() {
-                    rows.push(Row::Status { text: "Kéo tiện ích vào khối nhóm.".to_owned(), tone: Tone::Normal });
+                    rows.push(Row::Status { text: "Nhóm trống".to_owned(), tone: Tone::Normal });
                 } else {
                     rows.push(Row::TileGrid { tiles, plus: None });
                 }
@@ -1542,7 +1773,7 @@ impl PanelModel for DashboardModel {
             }
             Screen::GroupName(n) => vec![
                 Self::back_row(),
-                Row::Header { title: "Tên nhóm (Enter để lưu)".to_owned(), toggle: None },
+                Row::Header { title: "Tên nhóm".to_owned(), toggle: None },
                 Row::Search {
                     id: GROUP_NAME,
                     placeholder: self.board.group(usize::from(n)).map(|g| g.name.clone()).unwrap_or_default(),
@@ -1551,11 +1782,38 @@ impl PanelModel for DashboardModel {
                     focused: true,
                 },
             ],
+            Screen::AiCalibrate => {
+                let mut rows = vec![Self::back_row()];
+                rows.extend(ai::calibrate_rows(Row::Search {
+                    id: ai::CALIBRATE_INPUT,
+                    placeholder: "% 5 giờ và % tuần, ví dụ 16 54".to_owned(),
+                    display: self.name_field.display(true),
+                    cursor: self.name_field.cursor(),
+                    focused: true,
+                }));
+                rows
+            }
+            Screen::Shutdown => {
+                let button = |id, label: &str| Button { id, label: label.to_owned(), enabled: true };
+                vec![
+                    Self::back_row(),
+                    Row::Header { title: "Hẹn tắt máy sau".to_owned(), toggle: None },
+                    Row::Actions(vec![button(SHUT_15, "15 phút"), button(SHUT_30, "30 phút"), button(SHUT_60, "1 giờ"), button(SHUT_120, "2 giờ")]),
+                    Row::Search {
+                        id: SHUT_INPUT,
+                        placeholder: "Số phút khác (1–1440)".to_owned(),
+                        display: self.name_field.display(true),
+                        cursor: self.name_field.cursor(),
+                        focused: true,
+                    },
+                    Row::Actions(vec![button(SHUT_SET, "Đặt")]),
+                ]
+            }
             Screen::TextFx => {
                 let empty = self.snapshot.clip == ClipState::NoText;
                 let mut rows = vec![Self::back_row(), Row::Header { title: "Text Transform".to_owned(), toggle: None }];
                 if empty {
-                    rows.push(Row::Status { text: "Clipboard không có chữ.".to_owned(), tone: Tone::Error });
+                    rows.push(Row::Status { text: "Clipboard không có chữ".to_owned(), tone: Tone::Error });
                 }
                 rows.push(Row::Actions(vec![
                     Button { id: TF_UPPER, label: "ABC".to_owned(), enabled: !empty },
@@ -1600,6 +1858,7 @@ impl PanelModel for DashboardModel {
             PanelInput::GroupMenuPick(cmd) => self.group_cmd(cmd),
             PanelInput::Drop { src, to } => self.drop_item(src, to),
             PanelInput::ShowTools => self.show_tools(),
+            PanelInput::ShowAi => self.show_ai(),
             PanelInput::Windows(apps) => self.windows_changed(apps),
             PanelInput::InstalledApps(apps) => self.apps_loaded(apps),
             PanelInput::Files { seq, result } => self.files_loaded(seq, result),
@@ -1613,7 +1872,18 @@ impl PanelModel for DashboardModel {
         if matches!(self.screen, Screen::GroupName(_)) {
             return Some(GROUP_NAME);
         }
+        if self.screen == Screen::Shutdown {
+            return Some(SHUT_INPUT);
+        }
+        if self.screen == Screen::AiCalibrate {
+            return Some(ai::CALIBRATE_INPUT);
+        }
         (self.focused && self.search_visible()).then_some(SEARCH)
+    }
+
+    fn place(&self) -> Option<Place> {
+        let group = if let Screen::Group(n) = self.screen { Some(n) } else { None };
+        Some(Place { page: self.page_kind(), group })
     }
 
     fn page_dots(&self) -> Option<(usize, usize)> {
@@ -1624,37 +1894,25 @@ impl PanelModel for DashboardModel {
         !self.field.display(true).is_empty()
             || self.quick_running
             || self.thumbs.is_some()
-            || matches!(self.screen, Screen::GroupName(_))
+            || matches!(self.screen, Screen::GroupName(_) | Screen::Shutdown | Screen::AiCalibrate)
     }
 
     fn arm(&mut self, now: u64) {
         for n in [&mut self.quick_notice, &mut self.hotkey_notice].into_iter().flatten() {
             n.arm(now);
         }
-        if let Some(d) = self.plain_done.as_mut() {
-            d.arm(now);
-        }
     }
 
     fn deadline(&self) -> Option<u64> {
         earliest(
-            earliest(
-                self.quick_notice.as_ref().and_then(Notice::deadline),
-                self.hotkey_notice.as_ref().and_then(Notice::deadline),
-            ),
-            self.plain_done.and_then(|d| d.at()),
+            self.quick_notice.as_ref().and_then(Notice::deadline),
+            self.hotkey_notice.as_ref().and_then(Notice::deadline),
         )
     }
 
     fn tick(&mut self, now: u64) -> Vec<Action> {
         tick_notice(&mut self.quick_notice, now);
         tick_notice(&mut self.hotkey_notice, now);
-        if self.plain_done.is_some_and(|d| d.passed(now)) {
-            self.plain_done = None;
-            if self.snapshot.clip == ClipState::Done {
-                self.snapshot.clip = ClipState::Ready;
-            }
-        }
         Vec::new()
     }
 
@@ -1682,18 +1940,14 @@ impl PanelModel for DashboardModel {
                 Ok(r) => self.quick_done(r.is_ok()),
                 Err(_) => Vec::new(),
             },
-            // Clipboard thật ra không có chữ (đổi sau lúc mở dashboard): ô về "Clipboard trống".
-            TAG_TEXT_EMPTY => {
-                self.snapshot.clip = ClipState::NoText;
-                self.plain_done = None;
-                Vec::new()
-            }
             TAG_APPS => match payload.downcast::<Vec<InstalledApp>>() {
                 Ok(apps) => self.apps_loaded(*apps),
                 Err(_) => Vec::new(),
             },
             TAG_NOTIFS => match payload.downcast::<Option<Vec<Notif>>>() {
                 Ok(r) => {
+                    // Danh sách vừa đổi: hỏi lại từ đầu, không xoá thứ chưa thấy.
+                    self.clear_asked = false;
                     self.notifs = match *r {
                         Some(mut list) => {
                             list.truncate(NOTIF_MAX);
@@ -1705,6 +1959,21 @@ impl PanelModel for DashboardModel {
                 }
                 Err(_) => Vec::new(),
             },
+            ai::TAG_AI => {
+                if let Ok(r) = payload.downcast::<Option<AiSnapshot>>() {
+                    self.ai = r.map_or(AiState::Missing, |s| AiState::Ready(Box::new(s)));
+                }
+                Vec::new()
+            }
+            ai::TAG_CONTEXT => {
+                // Kết quả của dự án đã rời đi thì bỏ.
+                if let (Ok(c), Some((path, slot))) = (payload.downcast::<Context>(), self.ai_context.as_mut()) {
+                    if c.project == *path {
+                        *slot = Some(*c);
+                    }
+                }
+                Vec::new()
+            }
             TAG_TIMER => match payload.downcast::<Option<u32>>() {
                 Ok(r) => {
                     if let Some(t) = self.snapshot.timer.as_mut() {
@@ -1730,6 +1999,10 @@ impl PanelModel for DashboardModel {
     fn worker_failed(&mut self, tag: u32) -> Vec<Action> {
         match tag {
             TAG_QUICK => self.quick_done(false),
+            ai::TAG_AI => {
+                self.ai = AiState::Missing;
+                Vec::new()
+            }
             TAG_NOTIFS => {
                 self.notifs = NotifState::Unavailable;
                 Vec::new()

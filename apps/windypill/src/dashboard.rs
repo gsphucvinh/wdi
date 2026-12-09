@@ -29,6 +29,7 @@ pub fn initial_snapshot(bt_present: bool, timer: Option<TimerInfo>) -> SysSnapsh
         timer,
         clip: if windypill_platform::plain_text::has_text() { ClipState::Ready } else { ClipState::NoText },
         awake: windypill_platform::awake::is_on(),
+        ocr_ready: windypill_platform::ocr::available(),
         battery: sysstatus::battery(),
         date: (t.wDayOfWeek as u8, t.wDay as u8, t.wMonth as u8),
         ..SysSnapshot::default()
@@ -78,7 +79,7 @@ pub fn run_quick(cmd: Cmd) -> bool {
         Cmd::Mute(m) => audio::set_mute(m),
         Cmd::Power(mode) => power::set_power_mode(mode),
         // Nhạc và hẹn giờ chạy qua `Action::Media` / `Action::SetTimer`, không qua đường lệnh nhanh.
-        Cmd::Open(_) | Cmd::Media(_) | Cmd::Timer(_) | Cmd::MicMute(_) | Cmd::Awake(_) | Cmd::Text(_) | Cmd::Output(_) | Cmd::Input(_) => {
+        Cmd::Open(_) | Cmd::Media(_) | Cmd::Timer(_) | Cmd::MicMute(_) | Cmd::Awake(_) | Cmd::Text(_) | Cmd::Output(_) | Cmd::Input(_) | Cmd::PickColor | Cmd::Shutdown(_) => {
             return false
         }
     };
@@ -99,6 +100,7 @@ pub fn wanted_icons(rows: &[Row]) -> Vec<u64> {
             Row::AppStrip { apps, .. } => keys.extend(apps.iter().map(|a| a.icon)),
             // Khoá giữ chỗ (tệp, thư mục) không có bitmap để nạp: bộ vẽ dùng SVG mặc định.
             Row::Result { icon: Some(k), .. } if *k > windypill_core::panel::dashboard::ICON_PLACEHOLDER_MAX => keys.push(*k),
+            Row::Track { art: Some(k), .. } => keys.push(*k),
             _ => {}
         }
     }
@@ -115,6 +117,9 @@ pub fn icon_source(key_or_launch: &str) -> String {
         format!("shell:AppsFolder\\{key_or_launch}")
     }
 }
+
+/// Nguồn giả của ảnh bìa: lớp app đọc từ SMTC thay vì từ shell.
+pub const ART_SOURCE: &str = "media-art:";
 
 /// Việc cần làm sau `IconBook::plan`.
 #[derive(Default)]
@@ -158,6 +163,15 @@ impl IconBook {
     pub fn note_installed(&mut self, apps: &[InstalledApp]) {
         for a in apps {
             self.sources.insert(icon_key(&a.launch), icon_source(&a.launch));
+        }
+    }
+
+    /// Ảnh bìa bài đang phát có khoá riêng theo bài, nạp ở luồng phụ như icon app đã cài.
+    pub fn note_art(&mut self, rows: &[Row]) {
+        for r in rows {
+            if let Row::Track { art: Some(k), .. } = r {
+                self.sources.insert(*k, ART_SOURCE.to_owned());
+            }
         }
     }
 

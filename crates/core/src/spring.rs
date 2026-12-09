@@ -12,6 +12,9 @@ impl Default for SpringSpec {
     }
 }
 
+/// Từ phần này của thời lượng, độ lệch còn lại của lò xo tan dần về 0.
+const SETTLE_FROM: f64 = 0.7;
+
 struct Params {
     zeta: f64,
     omega: f64,
@@ -38,6 +41,9 @@ pub fn spring_progress(spec: SpringSpec, from: f32, to: f32, t: f64) -> (f32, bo
     if t >= spec.duration_s {
         return (to, true);
     }
-    let x = spring_value(spec, t.max(0.0)) as f32;
-    (from + (to - from) * x, false)
+    let x = spring_value(spec, t.max(0.0));
+    // Lò xo chưa dừng hẳn ở `duration_s`: phần dư tan dần trong 30% cuối để khung cuối không nhảy.
+    let u = ((t / spec.duration_s - SETTLE_FROM) / (1.0 - SETTLE_FROM)).max(0.0).min(1.0);
+    let rest = 1.0 - u * u * (3.0 - 2.0 * u);
+    (from + (to - from) * (1.0 + (x - 1.0) * rest) as f32, false)
 }

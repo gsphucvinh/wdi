@@ -138,7 +138,7 @@ impl PanelModel for BatteryModel {
                 selected: MODES.iter().position(|(_, mode, _)| mode == m),
             }),
             ModeState::OtherScheme(name) => rows.push(Row::Status {
-                text: format!("Gói nguồn: {name} — đổi chế độ trong Settings"),
+                text: format!("Gói nguồn: {name}"),
                 tone: Tone::Normal,
             }),
             ModeState::Unavailable => {}

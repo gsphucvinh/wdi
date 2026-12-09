@@ -114,6 +114,9 @@ fn commands_follow_state() {
         assert_eq!(list[0].cmd, Cmd::Open(id));
         let open = match id.0 {
             "screenshot" => title(id).to_string(),
+            "ocr" => "Image to text".to_string(),
+            "pickcolor" => "Lịch sử màu".to_string(),
+            "ruler" => "Thước đo".to_string(),
             _ => format!("Mở {}", title(id)),
         };
         assert_eq!(list[0].title, open);
@@ -157,7 +160,7 @@ fn commands_follow_state() {
             (Cmd::Power(PowerMode::Saver), "Chế độ pin: Tiết kiệm".to_string()),
             (
                 Cmd::Power(PowerMode::Performance),
-                "Chế độ pin: Hiệu năng cao".to_string()
+                "Chế độ pin: Hiệu suất".to_string()
             ),
         ]
     );
@@ -422,4 +425,28 @@ fn usage_breaks_ties_within_same_rank_only() {
     }
     let r = build_results_with_usage("calc", &[], &apps, &[], &FileState::Done(vec![]), WebEngine::Google, &u);
     assert_eq!(r.iter().find(|(g, _)| *g == Group::Apps).unwrap().1[0].title, "Calculator");
+}
+
+#[test]
+fn ocr_and_color_tiles_and_commands() {
+    use windypill_core::module::{OCR, PICKCOLOR};
+    let mut s = full();
+    s.ocr_ready = true;
+    let t = tile(OCR, &s).unwrap();
+    assert_eq!((t.title.as_str(), t.subtitle.as_str()), ("Image to text", ""));
+    assert_eq!(cmds(OCR, &s), vec![(Cmd::Open(OCR), "Image to text".to_string())]);
+    // Tên cũ, tên mới và "ocr" đều tìm ra lệnh.
+    for q in ["trich chu", "ocr", "image"] {
+        let r = build_results(q, &[], &[], &commands(OCR, &s), &FileState::Done(vec![]), WebEngine::Google);
+        let found = r.iter().find(|(g, _)| *g == Group::Commands).map(|(_, i)| i[0].target.clone());
+        assert_eq!(found, Some(Target::Command(Cmd::Open(OCR))), "{q}");
+    }
+    s.ocr_ready = false;
+    let t = tile(OCR, &s).unwrap();
+    assert_eq!(t.subtitle, "Thiếu bộ OCR");
+    assert!(t.icon.contains("opacity=\"0.4\""));
+    assert_eq!(
+        cmds(PICKCOLOR, &s),
+        vec![(Cmd::Open(PICKCOLOR), "Lịch sử màu".to_string()), (Cmd::PickColor, "Lấy màu".to_string())]
+    );
 }

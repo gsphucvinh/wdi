@@ -1,4 +1,5 @@
-//! Low-level keyboard hook cho phím tắt dạng chord (` + Space, logic ở `windypill_core::chord`) và cho ô nhập
+//! Low-level keyboard hook cho phím công cụ Win+Shift+T / C (`windypill_core::tool_keys`), phím tắt dạng chord
+//! (` + Space, logic ở `windypill_core::chord`) và cho ô nhập
 //! của island khi có focus (`windypill_core::text_capture`: phím vật lý dịch sang ký tự, đưa thẳng vào ô, để bộ gõ
 //! tiếng Việt không biến đổi/xoá chữ trong ô mật khẩu).
 //!
@@ -24,13 +25,19 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, PeekMessageW, PostMessageW,
     PostThreadMessageW, SetWindowsHookExW, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED,
-    LLKHF_INJECTED, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYUP, WM_USER,
+    LLKHF_INJECTED, MSG, PM_NOREMOVE, WH_KEYBOARD_LL, WM_CHAR, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYUP, WM_USER,
 };
 use windypill_core::chord::{ChordAction, ChordMachine, Key, KeyInput};
 use windypill_core::log;
 use windypill_core::text_capture::{Deliver, KeyEvent, TextCapture};
+use windypill_core::tool_keys::{Mods, Tool, ToolKeyAction, ToolKeys};
 
+use crate::hotkey::{OCR_HOTKEY_ID, PICK_HOTKEY_ID, RULER_HOTKEY_ID};
 use crate::worker::guard_callback;
+
+/// Mã phím không gán cho phím nào: tiêm một lần nhả để Windows không coi Win là bấm một mình (mở Start), và để
+/// tiến trình này là nơi tạo sự kiện nhập mới nhất (được quyền đưa cửa sổ lên foreground).
+const MASK_VK: u16 = 0xFF;
 
 /// Message luồng: bật/tắt bắt phím cho ô nhập. `LPARAM` = HWND island (0 = tắt), `WPARAM` = bit 0 Caps Lock,
 /// bit 1 Num Lock (trạng thái bật/tắt đọc ở luồng island lúc ô nhận focus).
@@ -42,6 +49,7 @@ const TOUNICODE_NO_STATE_CHANGE: u32 = 0x4;
 
 struct HookState {
     machine: ChordMachine,
+    tools: ToolKeys,
     enabled: Arc<AtomicBool>,
     /// HWND (dạng số để qua được ranh giới luồng) và message báo phím tắt.
     target: isize,
@@ -68,7 +76,8 @@ pub struct ChordHook {
 }
 
 impl ChordHook {
-    /// Mở luồng hook; mỗi lần bắn `PostMessageW(target, msg, 0, 0)`.
+    /// Mở luồng hook; chord bắn `PostMessageW(target, msg, 0, 0)`, phím công cụ bắn `WM_HOTKEY` tới `target`
+    /// với `wParam` = `OCR_HOTKEY_ID` / `PICK_HOTKEY_ID` (không phụ thuộc `set_enabled`).
     /// Chờ luồng cài xong hook (vài ms, chỉ lúc khởi động) để trả lỗi nếu cài thất bại.
     pub fn install(target: HWND, msg: u32) -> Result<ChordHook> {
         let enabled = Arc::new(AtomicBool::new(true));
@@ -136,6 +145,7 @@ fn hook_thread(target: isize, msg: u32, enabled: Arc<AtomicBool>, tx: mpsc::Send
     STATE.with(|s| {
         *s.borrow_mut() = Some(HookState {
             machine: ChordMachine::default(),
+            tools: ToolKeys::default(),
             enabled,
             target,
             msg,
@@ -247,6 +257,37 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
 
+/// Tiêm một lần nhả `MASK_VK` (xem hằng số).
+pub(crate) fn tap_mask_key() {
+    replay(&[Key { vk: u32::from(MASK_VK), scan: 0, extended: false, up: true }]);
+}
+
+/// Phím công cụ. `Some(LRESULT(1))` = nuốt.
+fn tool_key(k: &KBDLLHOOKSTRUCT, up: bool, injected: bool) -> Option<LRESULT> {
+    let mods = Mods {
+        win: held(VK_LWIN) || held(VK_RWIN),
+        shift: held(VK_SHIFT),
+        ctrl: held(VK_CONTROL),
+        alt: held(VK_MENU),
+    };
+    let (action, target) = STATE.with(|s| s.borrow_mut().as_mut().map(|st| (st.tools.feed(k.vkCode, up, injected, mods), st.target)))?;
+    match action {
+        ToolKeyAction::Pass => None,
+        ToolKeyAction::Swallow => Some(LRESULT(1)),
+        ToolKeyAction::Fire(tool) => {
+            tap_mask_key();
+            let (id, name) = match tool {
+                Tool::Ocr => (OCR_HOTKEY_ID, "win_shift_t"),
+                Tool::PickColor => (PICK_HOTKEY_ID, "win_shift_c"),
+                Tool::Ruler => (RULER_HOTKEY_ID, "win_shift_m"),
+            };
+            let posted = unsafe { PostMessageW(Some(HWND(target as *mut _)), WM_HOTKEY, WPARAM(id as usize), LPARAM(0)) };
+            log::line(&format!("tool_key_fire {name} posted={}", posted.is_ok()));
+            Some(LRESULT(1))
+        }
+    }
+}
+
 /// `Some(r)`: hook trả `r` (nuốt phím); `None`: chuyển cho hook sau.
 unsafe fn handle(wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     let k = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
@@ -254,6 +295,9 @@ unsafe fn handle(wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
     let up = msg == WM_KEYUP || msg == WM_SYSKEYUP;
     let injected = k.flags.0 & LLKHF_INJECTED.0 != 0;
     if let Some(r) = capture(k, up, injected) {
+        return Some(r);
+    }
+    if let Some(r) = tool_key(k, up, injected) {
         return Some(r);
     }
     let input = KeyInput {

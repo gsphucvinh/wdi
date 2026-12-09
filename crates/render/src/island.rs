@@ -50,18 +50,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windypill_core::appearance::Appearance;
 use windypill_core::auto_hide::{Activity, AutoHide, Cmd, COLLAPSE_MS, REVEAL_MS};
-use windypill_core::geometry::{clock_rect_for, 
-    app_pitch, app_slot, apps_edge_px, apps_max_scroll, apps_region, clock_wide, expanded_w_dip, set_clock_wide, set_timer_ext_dip, APP_ICON_GAP_DIP,
+use windypill_core::leave_guard::LeaveGuard;
+use windypill_core::pill_clock::PillTool;
+use windypill_core::geometry::{clock_offset_dip, clock_rect_for, set_row_floor_dip, 
+    countdown_rect, app_pitch, app_slot, apps_edge_px, apps_max_scroll, apps_region, clock_wide, expanded_w_dip, set_clock_wide, set_timer_ext_dip, APP_ICON_GAP_DIP,
     badge_ext_for, badge_slot, set_badge_ext_dip, BADGE_GAP_DIP, BADGE_MAX_APPS, dashboard_content_max_px, dip_to_px, hit_test, hit_test_shown, idle_region, lerp_shape, panel_content_rect,
     pill_rect, set_row_height_dip, shape_expanded, shape_for_panel, shape_idle_for, shape_line,
     window_size_for_dashboard, Hit, PillState, Rect, Shape,
 };
-use windypill_core::island_anim::{alphas, wheel_scroll, window_plan, Alphas, LIVE_ALPHA};
+use windypill_core::island_anim::{alphas, ClockSlide, wheel_scroll, window_plan, Alphas, LIVE_ALPHA};
 use windypill_core::log;
 use windypill_core::panel::dashboard::{cluster_id, thumb_close_id, thumb_id};
 use windypill_core::panel::layout::{
-    board_motion, cell_by_key, cell_key, zoom_between, DropSpot, Motion, layout_dashboard, layout_panel_with, slider_track, DASH_VIEWPORT_DIP, slider_value_at, PanelLayout, PANEL_MAX_DIP,
+    board_motion, cell_by_key, cell_key, follow_selection, zoom_between, DropSpot, Motion, layout_dashboard, layout_panel_with, slider_track, DASH_VIEWPORT_DIP, slider_value_at, PanelLayout, PANEL_MAX_DIP,
 };
+use windypill_core::panel::tips::{self, Tip, TipCmd, TipHover, TIP_MS};
 use windypill_core::panel::widgets::{Row, BOARD_BG};
 use windypill_core::panel::{EditKey, PanelInput, PanelKind, WidgetId};
 use windypill_core::spring::{spring_progress, SpringSpec};
@@ -144,6 +147,12 @@ pub struct IslandDebug {
     pub visual: Rect,
 }
 
+/// Nền để vẽ theo giao diện đã chọn: (màu, độ đục, có phải kính).
+fn fill_of(a: &Appearance) -> ((u8, u8, u8), f32, bool) {
+    let (rgb, alpha) = windypill_core::appearance::pill_fill(a.color, a.opacity, a.brightness);
+    (rgb, alpha, a.color.is_glass())
+}
+
 struct ShapeAnim {
     from: Shape,
     to: Shape,
@@ -157,6 +166,8 @@ struct Fade {
     spec: SpringSpec,
     start: Instant,
     p: f32,
+    /// Bảng cũ đang đậm bao nhiêu lúc bắt đầu (dưới 1 khi nó chưa kịp hiện hết).
+    shown: f32,
 }
 
 #[derive(Clone)]
@@ -183,6 +194,8 @@ struct Flip {
     start: Instant,
     /// Tiến độ 0..=1 (đã làm mượt) của khung vẽ cuối.
     p: f32,
+    /// Trang cũ đang đậm bao nhiêu lúc bắt đầu (lật nhanh khi lượt trước chưa xong).
+    shown: f32,
 }
 
 /// Message đã dịch từ WndProc. Toạ độ chuột là toạ độ màn hình (cửa sổ nhận chuột dời theo hình viên thuốc,
@@ -216,6 +229,11 @@ const LIFT_S: f64 = 0.12;
 const DRAG_DIP: f32 = 6.0;
 const DRAG_TIMER: usize = 8;
 const DRAG_TICK_MS: u32 = 30;
+/// Nhịp viền của ô tool đang chạy: chỉ đặt khi bảng đang mở có ô như vậy.
+const PULSE_TIMER: usize = 9;
+const PULSE_TICK_MS: u32 = 40;
+/// Gợi ý khi rê: một lần, chỉ đặt khi con trỏ vào mục có gợi ý.
+const TIP_TIMER: usize = 10;
 const LIFT_TICK_MS: u32 = 15;
 const DRAG_EDGE_DIP: f32 = 24.0;
 const DRAG_STEP_DIP: f32 = 8.0;
@@ -268,6 +286,8 @@ enum Out {
     ContextMenu(i32, i32),
     /// Giữ chuột trái trên đồng hồ, kéo sang phải rồi thả.
     ClockSwipe,
+    /// Bấm vào số của tool đang chạy cạnh đồng hồ.
+    PillTool,
     /// Widget của bảng dưới con trỏ đổi (`None` = không trên widget nào / rời island).
     Hover(Option<WidgetId>),
     /// Island tự bỏ dải thumbnail mà app không yêu cầu (đổi DPI / màn hình, mọi cửa sổ đích đã đóng, đăng ký thất
@@ -286,6 +306,7 @@ struct Callbacks {
     on_focus: Option<Box<dyn FnMut(bool)>>,
     on_context_menu: Option<Box<dyn FnMut(i32, i32)>>,
     on_clock_swipe: Option<Box<dyn FnMut()>>,
+    on_pill_tool: Option<Box<dyn FnMut()>>,
     on_hover: Option<Box<dyn FnMut(Option<WidgetId>)>>,
     hook: Option<MessageHook>,
 }
@@ -298,7 +319,7 @@ struct Inner {
     /// Gfx vừa được dựng lại (bitmap icon khay đã mất): app cần đưa lại icon.
     gfx_rebuilt: bool,
     /// Nền viên thuốc (màu, độ đục) theo `set_appearance`; đặt lại cho Gfx mới sau khi dựng lại.
-    fill: ((u8, u8, u8), f32),
+    fill: ((u8, u8, u8), f32, bool),
     /// Giao diện đã kẹp (vạch: dày, rộng; tự ẩn).
     look: Appearance,
     /// Luật tự ẩn / toàn màn hình; lệnh của nó chạy ở `apply`, trạng thái báo lại ở `sync_auto`.
@@ -316,6 +337,11 @@ struct Inner {
     /// Hình đang vẽ (DIP).
     shape: Shape,
     anim: Option<ShapeAnim>,
+    /// Tiến độ của `anim` ở khung vẽ cuối, và chỗ đồng hồ đang vẽ.
+    anim_p: f32,
+    clock_slide: ClockSlide,
+    /// Độ cuộn của lưới Tiện ích lúc mở folder: đóng folder thì trả lại.
+    board_scroll: Option<i32>,
     fade: Option<Fade>,
     /// Bảng của trạng thái `Panel` hiện tại.
     panel: Option<PanelData>,
@@ -347,10 +373,16 @@ struct Inner {
     apps_hover: Option<usize>,
     /// Timer tự cuộn mép đang chạy.
     edge_armed: bool,
+    /// Mốc bắt đầu nhịp (`Some` = `PULSE_TIMER` đang chạy) và độ sáng viền đang vẽ.
+    pulse_since: Option<Instant>,
+    pulse: f32,
     /// Đếm ngược Hẹn giờ đang chạy ("" = không có).
     countdown: String,
+    /// Tool của số đang hiện (`countdown` khác rỗng).
+    countdown_tool: PillTool,
     /// Widget bảng đã báo cho `on_hover` lần trước.
     hover_sent: Option<WidgetId>,
+    tip: TipHover,
     /// Vùng nhận chuột đã đặt (toạ độ khung; tránh đặt lại cùng một vùng). Cửa sổ nhận chuột
     /// đúng bằng hình chữ nhật của vùng.
     region: Option<(Rect, i32)>,
@@ -386,10 +418,12 @@ struct Inner {
     /// chuột ra khỏi viên thuốc (hoặc rời cửa sổ).
     hover_block: bool,
     /// Chuột đã vào viên thuốc trong lần mở bảng này (bảng mở bằng phím lúc chuột ở xa thì chưa).
-    panel_entered: bool,
+    leave_guard: LeaveGuard,
     leave_armed: bool,
     grace_armed: bool,
     hold_open: bool,
+    /// App đang ghi âm: không tự thu về vạch.
+    recording: bool,
     /// Island đang nhận phím (ô nhập mở).
     focus: bool,
     /// Cửa sổ foreground trước khi island nhận phím: trả lại khi thôi.
@@ -450,6 +484,12 @@ fn strip_cell_of(id: WidgetId) -> Option<(usize, bool)> {
         _ => None,
     }
 }
+/// Chuột phải tại `hit` có mở menu của island không: thân viên thuốc thì có, icon app (cụm hàng 1, huy hiệu) thì
+/// không — app tự hiện menu của icon đó.
+fn island_menu_on_right(hit: Hit, on_app_icon: bool) -> bool {
+    matches!(hit, Hit::Pill | Hit::PanelHead | Hit::PanelBody) && !on_app_icon
+}
+
 /// Ghép đơn vị UTF-16 của `WM_CHAR` thành ký tự in được (cặp surrogate tới thành hai message).
 fn typed_char(high: &mut Option<u16>, unit: u16) -> Option<char> {
     let c = match unit {
@@ -496,8 +536,8 @@ impl Inner {
     }
 
     fn alphas(&self) -> Alphas {
-        let (from, p) = self.fade.as_ref().map_or((self.state, 1.0), |f| (f.from, f.p));
-        alphas(from, self.state, p, self.shape)
+        let (from, p, shown) = self.fade.as_ref().map_or((self.state, 1.0, 1.0), |f| (f.from, f.p, f.shown));
+        alphas(from, self.state, p, self.shape, self.idle_shape().w, shown)
     }
 
     /// Cao tối đa (px) khung nhìn của bảng `kind`: dashboard theo 60% vùng làm việc, bảng khác `PANEL_MAX_DIP`.
@@ -666,6 +706,7 @@ impl Inner {
             text_focus: self.focus,
             dragging: self.drag.is_some(),
             menu_open: self.menu_open || self.tray_menu,
+            recording: self.recording,
         };
         let on_line = self.state == PillState::Line && self.cursor.is_some_and(|(x, y)| self.hit(x, y) != Hit::Transparent);
         (a, on_line)
@@ -724,7 +765,7 @@ impl Inner {
 
     /// Giao diện mới (đã kẹp): nền, hình vạch (đang ở vạch thì chạy spring sang hình mới), tự ẩn.
     fn set_look(&mut self, a: Appearance) {
-        let fill = (a.color.rgb(), a.opacity);
+        let fill = fill_of(&a);
         // Hàng 1 / viên thuốc kéo dài cao bằng idle; không đổi giữa chừng khi bảng hoặc viên thuốc kéo dài đang mở
         // (đóng về idle sẽ đặt lại, xem `close_panel`).
         if matches!(self.state, PillState::Idle | PillState::Line) {
@@ -734,7 +775,7 @@ impl Inner {
         if self.fill != fill {
             self.fill = fill;
             if let Some(gfx) = self.gfx.as_mut() {
-                gfx.set_fill(fill.0, fill.1);
+                gfx.set_fill(fill.0, fill.1, fill.2);
             }
             self.redraw();
         }
@@ -742,7 +783,7 @@ impl Inner {
             && self.state == PillState::Line
         {
             let target = self.line_shape();
-            self.anim = Some(ShapeAnim { from: self.shape, to: target, spec: SHRINK_SPRING, start: Instant::now() });
+            self.animate_to(target, SHRINK_SPRING);
         }
         if (old.pill_width_dip, old.pill_height_dip) != (a.pill_width_dip, a.pill_height_dip)
             && self.state == PillState::Idle
@@ -750,11 +791,11 @@ impl Inner {
             let target = self.idle_shape();
             if unsafe { IsWindowVisible(self.hwnd) }.as_bool() {
                 // Đang idle (hoặc đang thu về idle): chạy tiếp từ hình đang vẽ sang cỡ idle mới; vùng nhận chuột theo.
-                self.anim = Some(ShapeAnim { from: self.shape, to: target, spec: SHRINK_SPRING, start: Instant::now() });
+                self.animate_to(target, SHRINK_SPRING);
             } else {
                 // Chưa hiện (lúc khởi động, cỡ đã lưu) hoặc đã ẩn (trả giao diện sau khi ẩn bằng phím tắt): đặt thẳng,
                 // không chạy hiệu ứng cho cửa sổ không ai thấy.
-                self.anim = None;
+                self.anim = None;                set_row_floor_dip(None);
                 self.fade = None;
                 self.shape = target;
                 self.sync_windows();
@@ -779,6 +820,10 @@ impl Inner {
         let active_sys = self.active_sys();
         let idle = self.idle_shape();
         // Dải thumbnail (nếu có): dựng khung vẽ trước khi mượn `gfx` (độc lập với bảng).
+        // Đồng hồ (và số của tool) trượt tới chỗ mới thay vì nhảy.
+        let natural = clock_offset_dip(idle, self.shape);
+        let p = if self.anim.is_some() { self.anim_p } else { 1.0 };
+        let clock_shift = (self.clock_slide.at(natural, p) - natural) * self.scale;
         let strip_frame = match (self.strip.as_ref(), self.strip_geom()) {
             (Some(strip), Some(geom)) if self.strip_live() => {
                 let (hover, close) = match self.hover {
@@ -793,6 +838,7 @@ impl Inner {
             .tile_drag
             .filter(|d| d.active)
             .map(|d| DragView { src: d.src, spot: self.drag_spot(&d), at: d.at, lift: d.lift() });
+        let tip = self.tip.shown().and_then(|text| self.tip_under_cursor().filter(|t| t.text == text));
         let Some(gfx) = self.gfx.as_mut() else { return Ok(()) };
         let panel_hover = match self.hover {
             Some(Hit::Panel(id)) => Some(id),
@@ -818,12 +864,13 @@ impl Inner {
         let slide = FLIP_SLIDE_DIP * self.scale;
         let tray = &self.tray[..];
         let panel = self.panel.as_ref().map(|p| {
-            let mut pf = panel_frame(p, tray, a.new_panel);
+            let mut pf = panel_frame(p, tray, a.new_panel, self.pulse);
             pf.hover = panel_hover;
             pf.pressed = panel_pressed;
             pf.tray_hover = tray_hover;
             pf.dots = page_dots;
             pf.dot_hover = dot_hover;
+            pf.tip = tip.map(|t| (t.text, t.rect));
             pf.drag = drag_view;
             if let Some(g) = glide {
                 pf.motion = &g.moves;
@@ -843,9 +890,9 @@ impl Inner {
             pf
         });
         let flip_old = flip.map(|(f, e, turn)| {
-            let mut pf = panel_frame(&f.old, tray, a.new_panel);
+            let mut pf = panel_frame(&f.old, tray, a.new_panel, self.pulse);
             pf.footer = false;
-            pf.page_alpha = 1.0 - e;
+            pf.page_alpha = (1.0 - e) * f.shown;
             match turn {
                 Turn::Page(dir) => pf.page_dy = -f32::from(dir) * slide * e,
                 Turn::Zoom(opening, (x, y)) => {
@@ -855,13 +902,14 @@ impl Inner {
             }
             pf
         });
-        let fading = self.fading.as_ref().filter(|_| a.old_panel > 0.0).map(|p| panel_frame(p, tray, a.old_panel));
+        let fading = self.fading.as_ref().filter(|_| a.old_panel > 0.0).map(|p| panel_frame(p, tray, a.old_panel, self.pulse));
         let frame = Frame {
             scale: self.scale,
             shape: self.shape,
             idle,
             row1_alpha: a.row1,
             clock: &self.clock,
+            clock_shift,
             date: &self.date,
             sys: &self.sys,
             hover: self.hover,
@@ -876,6 +924,7 @@ impl Inner {
             apps_scroll: self.apps_scroll,
             apps_hover: self.apps_hover,
             countdown: &self.countdown,
+            countdown_tool: self.countdown_tool,
             swipe,
         };
         gfx.draw(&frame)
@@ -888,7 +937,7 @@ impl Inner {
         let (w, h) = (self.window.width(), self.window.height());
         match Gfx::new(self.visual).and_then(|mut g| g.resize(w, h).map(|_| g)) {
             Ok(mut g) => {
-                g.set_fill(self.fill.0, self.fill.1);
+                g.set_fill(self.fill.0, self.fill.1, self.fill.2);
                 self.gfx = Some(g);
                 self.gfx_rebuilt = true;
                 log::line("gfx_rebuilt");
@@ -908,10 +957,44 @@ impl Inner {
         lost && self.rebuild_gfx()
     }
 
+    fn wants_pulse(&self) -> bool {
+        matches!(self.state, PillState::Panel(_)) && self.panel.as_ref().is_some_and(|p| p.rows.iter().any(Row::is_live))
+    }
+
+    /// Đặt / huỷ timer nhịp theo bảng đang vẽ (gọi mỗi lần vẽ nên không sót đường đóng bảng nào).
+    fn sync_pulse(&mut self) {
+        match (self.wants_pulse(), self.pulse_since) {
+            (true, None) => {
+                self.pulse_since = Some(Instant::now());
+                self.set_timer(PULSE_TIMER, PULSE_TICK_MS);
+            }
+            (false, Some(_)) => {
+                self.pulse_since = None;
+                self.pulse = 0.0;
+                self.kill_timer(PULSE_TIMER);
+            }
+            _ => {}
+        }
+    }
+
+    fn pulse_tick(&mut self) {
+        let Some(since) = self.pulse_since.filter(|_| self.wants_pulse()) else {
+            self.sync_pulse();
+            return;
+        };
+        let now = windypill_core::panel::widgets::heartbeat(since.elapsed().as_millis() as u64);
+        // Quãng nghỉ giữa hai nhịp không vẽ lại.
+        if now != self.pulse {
+            self.pulse = now;
+            self.redraw();
+        }
+    }
+
     /// Vẽ một khung; lỗi thì ghi log, mất thiết bị thì dựng lại và vẽ lại một lần.
     fn draw(&mut self) {
         // Thumbnail bám đáy dashboard của đúng khung này và bỏ cái của cửa sổ đã chết trước khi vẽ.
         self.sync_thumbs(false);
+        self.sync_pulse();
         if self.gfx.is_none() && !self.rebuild_gfx() {
             return;
         }
@@ -1027,16 +1110,26 @@ impl Inner {
         }
     }
 
+    /// Đổi hình từ chỗ đang vẽ sang `to`; đồng hồ đi tiếp từ chỗ đang thấy.
+    fn animate_to(&mut self, to: Shape, spec: SpringSpec) {
+        self.clock_slide.retarget(clock_offset_dip(self.idle_shape(), self.shape));
+        self.anim_p = 0.0;
+        self.anim = Some(ShapeAnim { from: self.shape, to, spec, start: Instant::now() });
+    }
+
     /// Bắt đầu chuyển sang `to` với hình đích `target`: spring từ hình đang vẽ, độ đậm nội dung theo tiến độ.
     fn transition(&mut self, to: PillState, target: Shape) {
         let from = self.state;
         let spec = spring_for(self.shape, target, to);
-        let now = Instant::now();
-        self.anim = Some(ShapeAnim { from: self.shape, to: target, spec, start: now });
-        self.fade = Some(Fade { from, spec, start: now, p: 0.0 });
+        // Ngắt giữa chừng: bảng đang hiện dở mờ đi từ đúng độ đậm đang thấy.
+        let shown = self.alphas().new_panel;
+        set_row_floor_dip(None);
+        self.animate_to(target, spec);
+        self.fade = Some(Fade { from, spec, start: Instant::now(), p: 0.0, shown });
         self.state = to;
         self.hover = None;
         self.pressed = None;
+        self.point_tip(None);
         self.end_drag();
         self.cancel_tile_drag(true);
         self.disarm_grace();
@@ -1095,11 +1188,15 @@ impl Inner {
             self.page = dots;
             self.hide_thumbs();
         }
-        if !matches!(self.state, PillState::Panel(_)) {
-            self.panel_entered = self.tracking;
+        let from_panel = matches!(self.state, PillState::Panel(_));
+        let was_inside = self.cursor_in_target(self.target_shape());
+        if !from_panel {
+            self.leave_guard.opened(self.tracking);
         }
         let layout = self.layout_rows(kind, &rows);
         let target = shape_for_panel(kind, layout.viewport_height as f32 / self.scale);
+        // Đổi cỡ (bấm tool trong dashboard, bấm icon trên pill) có thể bỏ chuột lại bên ngoài.
+        self.leave_guard.resized(was_inside, self.cursor_in_target(target));
         // Bảng cũ (nếu đang mở) mờ đi; bảng đang mờ dở từ lần trước bị bỏ.
         self.fading = self.panel.take();
         self.panel = Some(PanelData { kind, rows, layout, scroll: 0 });
@@ -1107,6 +1204,38 @@ impl Inner {
         if !self.tracking {
             // Mở khi chuột không ở trên island (vd. app mở bằng phím): đếm giờ rời như thường.
             self.arm_leave_if_free();
+        }
+    }
+
+    /// Phần rộng thêm của hàng 1 đổi (huy hiệu, đồng hồ đang chạy, giờ kèm ngày): bố cục lại và đổi cỡ cả khi bảng
+    /// đang mở, để icon hai bên không bị đẩy ra ngoài viên thuốc.
+    fn refit_width(&mut self) {
+        match self.state {
+            PillState::Idle => self.transition(PillState::Idle, self.idle_shape()),
+            PillState::Line => self.redraw(),
+            PillState::Expanded | PillState::Panel(_) => {
+                if let PillState::Panel(kind) = self.state {
+                    if let Some(rows) = self.panel.as_ref().map(|p| p.rows.clone()) {
+                        let layout = self.layout_rows(kind, &rows);
+                        if let Some(p) = self.panel.as_mut() {
+                            p.scroll = layout.clamp_scroll(p.scroll);
+                            p.layout = layout;
+                        }
+                    }
+                }
+                let target = self.rest_shape();
+                if target != self.target_shape() {
+                    let spec = spring_for(self.shape, target, self.state);
+                    self.leave_guard.resized(self.cursor_in_target(self.target_shape()), self.cursor_in_target(target));
+                    if self.leave_guard.stranded() {
+                        self.disarm_leave();
+                    }
+                    set_row_floor_dip(Some(self.shape.w));
+                    self.animate_to(target, spec);
+                }
+                self.refresh_hover();
+                self.redraw();
+            }
         }
     }
 
@@ -1119,8 +1248,10 @@ impl Inner {
         // Dashboard, không lật trang: mở / đóng folder thì phóng; lưới đổi chỗ thì các ô trượt.
         let dash = kind == PanelKind::Dashboard && matches!(self.state, PillState::Panel(_));
         let (mut zoom, mut moves) = (None, Vec::new());
+        let back_to = self.board_scroll.unwrap_or(0);
         if let Some(old) = self.panel.as_ref().filter(|_| dash && page_turn.is_none()) {
-            let scroll = layout.clamp_scroll(old.scroll);
+            let leaving = rows.iter().any(|r| matches!(r, Row::Board { .. })) && !old.rows.iter().any(|r| matches!(r, Row::Board { .. }));
+            let scroll = layout.clamp_scroll(if leaving { back_to } else { old.scroll });
             zoom = zoom_between((&old.rows, &old.layout, old.scroll), (&rows, &layout, scroll))
                 .map(|(opening, at)| (old.clone(), Turn::Zoom(opening, at)));
             moves = board_motion((&old.rows, &old.layout), (&rows, &layout));
@@ -1136,7 +1267,17 @@ impl Inner {
         let Some(p) = self.panel.as_mut() else { return };
         let old_h = p.layout.viewport_height;
         let old_drag = self.tile_drag.and_then(|d| p.layout.drag_of(d.src)).map(|h| h.rect);
-        p.scroll = if matches!(flip_old, Some((_, Turn::Page(_)))) { 0 } else { layout.clamp_scroll(p.scroll) };
+        p.scroll = match &flip_old {
+            Some((_, Turn::Page(_))) => 0,
+            // Vào folder: từ đầu, nhớ chỗ của lưới; ra khỏi folder: về đúng chỗ đó.
+            Some((old, Turn::Zoom(true, _))) => {
+                self.board_scroll = Some(old.scroll);
+                0
+            }
+            Some((_, Turn::Zoom(false, _))) => layout.clamp_scroll(back_to),
+            None if dash => follow_selection((&p.rows, &p.layout), (&rows, &layout), p.scroll),
+            None => layout.clamp_scroll(p.scroll),
+        };
         p.layout = layout;
         p.rows = rows;
         let new_h = p.layout.viewport_height;
@@ -1152,7 +1293,8 @@ impl Inner {
             self.cancel_tile_drag(true);
         }
         if let Some((old, turn)) = flip_old {
-            self.flip = Some(Flip { old, turn, start: Instant::now(), p: 0.0 });
+            let shown = self.flip.as_ref().map_or(1.0, |f| f.p);
+            self.flip = Some(Flip { old, turn, start: Instant::now(), p: 0.0, shown });
             // Id của ô theo hàng cũ: chuyển động dở không còn đúng.
             self.glide = None;
             self.wheel_acc = 0;
@@ -1165,7 +1307,11 @@ impl Inner {
             // Dải thumbnail (nếu còn) bám theo đáy mới ở mỗi khung của hiệu ứng (`tick` → `draw` → `sync_thumbs`).
             let target = shape_for_panel(kind, new_h as f32 / scale);
             let spec = spring_for(self.shape, target, self.state);
-            self.anim = Some(ShapeAnim { from: self.shape, to: target, spec, start: Instant::now() });
+            self.leave_guard.resized(self.cursor_in_target(self.target_shape()), self.cursor_in_target(target));
+            if self.leave_guard.stranded() {
+                self.disarm_leave();
+            }
+            self.animate_to(target, spec);
         }
         self.refresh_hover();
         self.redraw();
@@ -1184,6 +1330,7 @@ impl Inner {
             self.flip = None;
         }
         if let Some(dir) = changed {
+            self.hide_tip();
             self.hide_thumbs();
             if matches!(self.state, PillState::Panel(_)) {
                 self.flip_pending = Some(dir);
@@ -1249,10 +1396,25 @@ impl Inner {
         }
     }
 
+    /// Hình viên thuốc đang hướng tới (hết hiệu ứng thì là hình đang vẽ).
+    fn target_shape(&self) -> Shape {
+        self.anim.as_ref().map_or(self.shape, |a| a.to)
+    }
+
+    fn point_in_shape(&self, x: i32, y: i32, shape: Shape) -> bool {
+        let r = pill_rect(shape, self.scale, true).0;
+        let (x, y) = (x as f32, y as f32);
+        x >= r.left && x < r.right && y >= r.top && y < r.bottom
+    }
+
+    fn cursor_in_target(&self, shape: Shape) -> bool {
+        self.cursor_in_frame().is_some_and(|(x, y)| self.point_in_shape(x, y, shape))
+    }
+
     fn arm_leave_if_free(&mut self) {
-        // Bảng mở bằng phím (chuột chưa từng vào) mà island đang nhận phím: không thu theo "chuột rời"; chỉ thu khi
-        // bấm ra ngoài (mất kích hoạt), ESC, hoặc chuột đã vào trong rồi rời ra.
-        if self.focus && !self.panel_entered {
+        // Bảng mở bằng phím (chuột chưa từng vào) mà island đang nhận phím, hoặc bảng đổi cỡ bỏ chuột lại bên ngoài:
+        // không thu theo "chuột rời"; chỉ thu khi bấm ra ngoài (mất kích hoạt), ESC, hoặc chuột vào trong rồi rời ra.
+        if !self.leave_guard.may_close(self.focus) {
             return;
         }
         if matches!(self.state, PillState::Panel(_)) && !self.hold_open && !self.menu_open {
@@ -1348,8 +1510,10 @@ impl Inner {
         if let Some(a) = &self.anim {
             let (p, done) = spring_progress(a.spec, 0.0, 1.0, a.start.elapsed().as_secs_f64());
             self.shape = if done { a.to } else { lerp_shape(a.from, a.to, p) };
+            self.anim_p = p;
             if done {
                 self.anim = None;
+                set_row_floor_dip(None);
             } else {
                 running = true;
             }
@@ -1455,7 +1619,7 @@ impl Inner {
             };
             p.scroll = p.layout.clamp_scroll(p.scroll);
         }
-        self.anim = None;
+        self.anim = None;        set_row_floor_dip(None);
         self.fade = None;
         self.fading = None;
         self.shape = self.rest_shape();
@@ -1509,8 +1673,8 @@ impl Inner {
         self.panel.as_ref().is_some_and(|p| p.rows.iter().any(|r| matches!(r, Row::Slider { id: s, .. } if *s == id)))
     }
 
-    /// Icon huy hiệu tại toạ độ khung `x, y`. Idle: icon trên vùng phải viên thuốc; mở rộng / bảng: icon ở hàng 1,
-    /// ngay trái cụm icon hệ thống.
+    /// Icon huy hiệu tại toạ độ khung `x, y` (chỉ ở idle: vùng trái viên thuốc; mở rộng / bảng thì icon đó nằm đầu
+    /// cụm app, xem `app_index`).
     fn badge_index(&self, x: i32, y: i32) -> Option<usize> {
         if self.badges.is_empty() {
             return None;
@@ -1595,7 +1759,40 @@ impl Inner {
         self.sync_edge_timer();
     }
 
+    /// Gợi ý dưới con trỏ (khung của mục tính theo khung nhìn bảng).
+    fn tip_under_cursor(&self) -> Option<Tip> {
+        let (x, y) = self.cursor?;
+        let p = self.panel.as_ref().filter(|_| matches!(self.state, PillState::Panel(_)))?;
+        let c = panel_content_rect(self.shape, self.scale);
+        tips::at(p.kind, &p.rows, &p.layout, (x - c.left, y - c.top), p.scroll, self.scale)
+    }
+
+    fn point_tip(&mut self, text: Option<&'static str>) {
+        let was = self.tip.shown();
+        match self.tip.point(text) {
+            TipCmd::Keep => {}
+            TipCmd::Arm => self.set_timer(TIP_TIMER, TIP_MS),
+            TipCmd::Cancel => self.kill_timer(TIP_TIMER),
+        }
+        if was.is_some() && self.tip.shown().is_none() {
+            self.redraw();
+        }
+    }
+
+    /// Bấm, cuộn, lật trang: tắt gợi ý, im tới khi con trỏ sang mục khác.
+    fn hide_tip(&mut self) {
+        let was = self.tip.shown();
+        if self.tip.dismiss() == TipCmd::Cancel {
+            self.kill_timer(TIP_TIMER);
+        }
+        if was.is_some() {
+            self.redraw();
+        }
+    }
+
     fn set_hover(&mut self, hit: Hit) {
+        let tip = (hit != Hit::Transparent).then(|| self.tip_under_cursor()).flatten().map(|t| t.text);
+        self.point_tip(tip);
         if hit == Hit::Transparent && self.edge_armed {
             self.edge_armed = false;
             self.kill_timer(EDGE_TIMER);
@@ -1696,7 +1893,8 @@ impl Inner {
                 if hit != Hit::Pill {
                     self.hover_block = false;
                 }
-                if hit == Hit::Pill {
+                // Rê lên số của tool: không giãn pill, để nút đứng yên mà bấm.
+                if hit == Hit::Pill && !self.on_pill_tool_badge(x, y) {
                     if !self.hover_pending && !self.hover_block {
                         self.hover_pending = true;
                         self.set_timer(HOVER_TIMER, HOVER_MS);
@@ -1719,7 +1917,10 @@ impl Inner {
                 if hit == Hit::Transparent {
                     self.arm_leave_if_free();
                 } else {
-                    self.panel_entered = true;
+                    // Đang chạy hiệu ứng thu: chỉ tính là đã vào khi nằm trong hình đích, không phải hình đang vẽ.
+                    if self.point_in_shape(x, y, self.target_shape()) {
+                        self.leave_guard.pointer_inside();
+                    }
                     self.disarm_leave();
                 }
             }
@@ -1775,7 +1976,7 @@ impl Inner {
             }
             LEAVE_TIMER => {
                 self.leave_armed = false;
-                if self.hold_open || self.menu_open || (self.focus && !self.panel_entered) {
+                if self.hold_open || self.menu_open || !self.leave_guard.may_close(self.focus) {
                     return;
                 }
                 // Phòng thủ: WM_MOUSELEAVE có thể tới khi chuột thật ra vẫn trên bảng (vd. bảng giãn dưới con trỏ
@@ -1799,11 +2000,17 @@ impl Inner {
             }
             EDGE_TIMER => self.edge_tick(),
             DRAG_TIMER => self.drag_tick(),
+            PULSE_TIMER => self.pulse_tick(),
+            TIP_TIMER => {
+                self.tip.elapsed();
+                self.redraw();
+            }
             _ => {}
         }
     }
 
     fn on_down(&mut self, button: MouseButton, x: i32, y: i32) {
+        self.hide_tip();
         let hit = self.hit(x, y);
         if button == MouseButton::Left {
             if let Hit::Panel(id) = hit {
@@ -1837,7 +2044,7 @@ impl Inner {
                 self.tile_drag = Some(TileDrag { src: id, from: (x, y), at: (x, y), active: false, since: Instant::now() });
             }
         }
-        if button == MouseButton::Left && matches!(hit, Hit::Pill | Hit::PanelHead) && self.on_clock(x, y) {
+        if button == MouseButton::Left && matches!(hit, Hit::Pill | Hit::PanelHead) && self.on_clock(x, y) && !self.on_pill_tool_badge(x, y) {
             unsafe {
                 SetCapture(self.hwnd);
             }
@@ -1950,6 +2157,16 @@ impl Inner {
         x >= r.left - pad && x < r.right + pad && y >= r.top - pad && y < r.bottom + pad
     }
 
+    /// `x, y` (toạ độ khung) nằm trên số của tool đang chạy.
+    fn on_pill_tool_badge(&self, x: i32, y: i32) -> bool {
+        if self.countdown.is_empty() || self.state == PillState::Line {
+            return false;
+        }
+        let r = countdown_rect(self.idle_shape(), self.shape, self.scale);
+        let (x, y) = (x as f32, y as f32);
+        x >= r.left && x < r.right && y >= r.top && y < r.bottom
+    }
+
     fn on_up(&mut self, button: MouseButton, x: i32, y: i32) {
         if button == MouseButton::Left {
             if let Some(from) = self.swipe.take() {
@@ -2019,6 +2236,11 @@ impl Inner {
         if down != Some((button, hit)) {
             return;
         }
+        if button == MouseButton::Left && matches!(hit, Hit::Pill | Hit::PanelHead) && self.on_pill_tool_badge(x, y) {
+            self.disarm_hover();
+            self.outbox.push_back(Out::PillTool);
+            return;
+        }
         match hit {
             // Chấm trang: nhảy tới trang đó (chênh lệch so với trang hiện tại).
             Hit::Panel(id) if button == MouseButton::Left && is_dot(id) => {
@@ -2040,8 +2262,10 @@ impl Inner {
             Hit::PanelBody if button == MouseButton::Right && self.over_board(x, y) => {
                 self.outbox.push_back(Out::Input(PanelInput::Secondary(BOARD_BG)));
             }
-            // Thân viên thuốc (không phải icon hay widget): menu của island.
-            Hit::Pill | Hit::PanelHead | Hit::PanelBody if button == MouseButton::Right => {
+            // Thân viên thuốc (không phải icon hay widget): menu của island. Icon app rơi xuống `Out::Hit`.
+            _ if button == MouseButton::Right
+                && island_menu_on_right(hit, self.app_index(x, y).is_some() || self.badge_index(x, y).is_some()) =>
+            {
                 self.outbox.push_back(Out::ContextMenu(self.window.left + x, self.window.top + y));
             }
             _ => {
@@ -2056,6 +2280,7 @@ impl Inner {
         if self.state == PillState::Line || self.tile_drag.is_some_and(|d| d.active) {
             return;
         }
+        self.hide_tip();
         let (x, y) = self.to_frame(sx, sy);
         let hit = self.hit(x, y);
         // Hàng thanh trượt (rãnh, núm, icon bên trái): con lăn đổi giá trị, ưu tiên hơn cuộn bảng.
@@ -2248,7 +2473,7 @@ impl Inner {
         self.disarm_grace();
         self.disarm_leave();
         self.state = PillState::Idle;
-        self.anim = None;
+        self.anim = None;        set_row_floor_dip(None);
         self.fade = None;
         self.panel = None;
         self.fading = None;
@@ -2367,6 +2592,7 @@ impl Shared {
             Out::Focus(on) => invoke!(on_focus, |f| f(on)),
             Out::ContextMenu(x, y) => invoke!(on_context_menu, |f| f(x, y)),
             Out::ClockSwipe => invoke!(on_clock_swipe, |f| f()),
+            Out::PillTool => invoke!(on_pill_tool, |f| f()),
             Out::Hover(id) => invoke!(on_hover, |f| f(id)),
             Out::ThumbsGone => invoke!(on_thumbs_gone, |f| f()),
         }
@@ -2450,10 +2676,10 @@ impl Island {
             // Cửa sổ layered chỉ hiện sau lần đặt thuộc tính đầu tiên; nội dung vẫn do DComp vẽ.
             let _ = SetLayeredWindowAttributes(visual, COLORREF(0), 255, LWA_ALPHA);
             let defaults = Appearance::default();
-            let fill = (defaults.color.rgb(), defaults.opacity);
+            let fill = fill_of(&defaults);
             let gfx = match Gfx::new(visual) {
                 Ok(mut g) => {
-                    g.set_fill(fill.0, fill.1);
+                    g.set_fill(fill.0, fill.1, fill.2);
                     g
                 }
                 Err(e) => {
@@ -2480,6 +2706,9 @@ impl Island {
                     state: PillState::Idle,
                     shape: shape_idle_for(&Appearance::default()),
                     anim: None,
+                    anim_p: 1.0,
+                    clock_slide: ClockSlide::default(),
+                    board_scroll: None,
                     fade: None,
                     panel: None,
                     fading: None,
@@ -2497,9 +2726,11 @@ impl Island {
                     apps: Vec::new(),
                     apps_scroll: 0,
                     apps_hover: None,
-                    edge_armed: false,
+                    edge_armed: false, pulse_since: None, pulse: 0.0,
                     countdown: String::new(),
+                    countdown_tool: PillTool::Timer,
                     hover_sent: None,
+            tip: TipHover::default(),
                     region: None,
                     visual_h: 0,
                     tray_ids: Vec::new(),
@@ -2521,10 +2752,11 @@ impl Island {
                     tracking: false,
                     hover_pending: false,
                     hover_block: false,
-                    panel_entered: false,
+                    leave_guard: LeaveGuard::default(),
                     leave_armed: false,
                     grace_armed: false,
                     hold_open: false,
+                    recording: false,
                     focus: false,
                     prev_foreground: HWND::default(),
                     dropped_noactivate: false,
@@ -2619,6 +2851,20 @@ impl Island {
         self.run(|st| st.show_thumbs(wids));
     }
 
+    /// Cuộn bảng đang mở một nấc con lăn: dir > 0 xuống, < 0 lên. Danh sách ngắn thì không đổi.
+    pub fn scroll_panel(&mut self, dir: i8) {
+        self.run(|st| {
+            let scale = st.scale;
+            let Some(p) = st.panel.as_mut() else { return };
+            let s = wheel_scroll(&p.layout, p.scroll, -i16::from(dir.signum()) * 120, scale);
+            if s != p.scroll {
+                p.scroll = s;
+                st.refresh_hover();
+                st.redraw();
+            }
+        });
+    }
+
     /// Huỷ mọi thumbnail (idempotent).
     pub fn hide_thumbs(&mut self) {
         self.run(|st| st.hide_thumbs());
@@ -2636,11 +2882,7 @@ impl Island {
             set_badge_ext_dip(badge_ext_for(b.len()));
             st.badges = b;
             st.badge_hover = None;
-            if st.state == PillState::Idle {
-                st.transition(PillState::Idle, st.idle_shape());
-            } else {
-                st.redraw();
-            }
+            st.refit_width();
         });
     }
 
@@ -2669,12 +2911,13 @@ impl Island {
 
     /// Đếm ngược Hẹn giờ (`mm:ss`) cạnh đồng hồ ở mọi trạng thái trừ vạch; `None` = bỏ. Viên thuốc idle rộng ra / hẹp lại
     /// khi có / hết đếm ngược; chỉ đổi chữ thì chỉ vẽ lại.
-    pub fn set_countdown(&mut self, text: Option<&str>) {
+    pub fn set_countdown(&mut self, shown: Option<(PillTool, &str)>) {
         self.run(|st| {
-            let text = text.unwrap_or("");
-            if st.countdown == text {
+            let (tool, text) = shown.unwrap_or((st.countdown_tool, ""));
+            if st.countdown == text && st.countdown_tool == tool {
                 return;
             }
+            st.countdown_tool = tool;
             let was = !st.countdown.is_empty();
             st.countdown = text.to_owned();
             if was == !text.is_empty() {
@@ -2682,11 +2925,7 @@ impl Island {
                 return;
             }
             set_timer_ext_dip(!text.is_empty());
-            if st.state == PillState::Idle {
-                st.transition(PillState::Idle, st.idle_shape());
-            } else {
-                st.redraw();
-            }
+            st.refit_width();
         });
     }
 
@@ -2893,10 +3132,8 @@ impl Island {
                 let wide = clock.chars().count() > 6;
                 if wide != clock_wide() {
                     set_clock_wide(wide);
-                    if inner.state == PillState::Idle {
-                        inner.transition(PillState::Idle, inner.idle_shape());
-                        return;
-                    }
+                    inner.refit_width();
+                    return;
                 }
                 inner.redraw();
             }
@@ -2938,6 +3175,11 @@ impl Island {
         });
     }
 
+    /// Đang ghi âm thì island không tự thu về vạch.
+    pub fn set_recording(&mut self, on: bool) {
+        self.run(|inner| inner.recording = on);
+    }
+
     /// Menu chuột phải của app đang mở: coi như đang tương tác (không thu về vạch).
     pub fn set_menu_open(&mut self, open: bool) {
         self.run(|inner| inner.set_menu_open(open));
@@ -2959,6 +3201,10 @@ impl Island {
     }
 
     /// Vuốt sang phải (từ 40 DIP) bắt đầu trên đồng hồ.
+    pub fn on_pill_tool(&mut self, f: Box<dyn FnMut()>) {
+        self.shared.cbs.borrow_mut().on_pill_tool = Some(f);
+    }
+
     pub fn on_clock_swipe(&mut self, f: Box<dyn FnMut()>) {
         self.shared.cbs.borrow_mut().on_clock_swipe = Some(f);
     }
@@ -3034,9 +3280,10 @@ impl Drop for Island {
 }
 
 /// Khung vẽ của một bảng (kèm bitmap khay cho `TrayGrid`).
-fn panel_frame<'a>(p: &'a PanelData, tray: &'a [u64], alpha: f32) -> PanelFrame<'a> {
+fn panel_frame<'a>(p: &'a PanelData, tray: &'a [u64], alpha: f32, pulse: f32) -> PanelFrame<'a> {
     let mut pf = PanelFrame::new(p.kind, &p.rows, &p.layout, p.scroll, alpha);
     pf.tray = tray;
+    pf.pulse = pulse;
     pf
 }
 /// Chiều cao (px) vùng làm việc của màn hình chứa `monitor` (trừ taskbar/AppBar); lỗi thì 95% màn hình.
@@ -3106,9 +3353,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_MOUSEMOVE => WinMsg::Move(x, y),
         WM_MOUSELEAVE => WinMsg::Leave,
-        WM_TIMER if matches!(wparam.0, HOVER_TIMER | LEAVE_TIMER | GRACE_TIMER | COLLAPSE_TIMER | REVEAL_TIMER) => {
-            WinMsg::Timer(wparam.0)
-        }
+        WM_TIMER if matches!(wparam.0, HOVER_TIMER..=EDGE_TIMER | DRAG_TIMER | PULSE_TIMER | TIP_TIMER) => WinMsg::Timer(wparam.0),
         WM_LBUTTONDOWN => WinMsg::Down(MouseButton::Left, x, y),
         WM_RBUTTONDOWN => WinMsg::Down(MouseButton::Right, x, y),
         WM_LBUTTONUP => WinMsg::Up(MouseButton::Left, x, y),
@@ -3160,6 +3405,17 @@ mod tests {
     use windypill_core::panel::{EditKey, PanelKind};
 
     #[test]
+    fn right_click_on_app_icon_is_not_the_island_menu() {
+        use super::island_menu_on_right;
+        use windypill_core::geometry::Hit;
+        assert!(island_menu_on_right(Hit::Pill, false));
+        assert!(island_menu_on_right(Hit::PanelHead, false));
+        assert!(!island_menu_on_right(Hit::Pill, true));
+        assert!(!island_menu_on_right(Hit::PanelHead, true));
+        assert!(!island_menu_on_right(Hit::Transparent, false));
+    }
+
+    #[test]
     fn typed_char_filters_controls_and_joins_surrogates() {
         let mut h = None;
         assert_eq!(typed_char(&mut h, 'a' as u16), Some('a'));
@@ -3199,7 +3455,7 @@ mod tests {
     #[test]
     fn strip_ids_map_to_cells() {
         use super::{is_dot, strip_cell_of, DOT_BASE};
-        use windypill_core::panel::dashboard::{cluster_id, thumb_close_id, thumb_id};
+        use windypill_core::panel::dashboard::{thumb_close_id, thumb_id};
         use windypill_core::panel::WidgetId;
         assert_eq!(strip_cell_of(thumb_id(4)), Some((4, false)));
         assert_eq!(strip_cell_of(thumb_close_id(2)), Some((2, true)));

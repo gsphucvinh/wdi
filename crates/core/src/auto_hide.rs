@@ -21,11 +21,13 @@ pub struct Activity {
     pub dragging: bool,
     /// Menu chuột phải đang mở.
     pub menu_open: bool,
+    /// Đang ghi âm: chỉ báo trên pill phải luôn thấy được (toàn màn hình vẫn thu như thường).
+    pub recording: bool,
 }
 
 impl Activity {
     pub fn busy(&self) -> bool {
-        self.pointer || self.open || self.text_focus || self.dragging || self.menu_open
+        self.pointer || self.open || self.text_focus || self.dragging || self.menu_open || self.recording
     }
 }
 

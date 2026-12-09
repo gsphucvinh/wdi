@@ -363,31 +363,22 @@ fn dash_layout(scale: f32, tray: usize) -> (windypill_core::panel::layout::Panel
 }
 
 #[test]
-fn badge_slots_sit_right_of_clock_inside_idle_pill() {
-    use windypill_core::geometry::{badge_divider_x, badge_ext_for, badge_slot, pill_rect, shape_idle, Shape};
+fn badge_slots_sit_left_of_clock_inside_idle_pill() {
+    use windypill_core::geometry::{badge_divider_x, badge_ext_for, badge_slot, clock_dx_dip, pill_rect, shape_idle, Shape, CONTENT_PAD_DIP};
     assert_eq!(badge_ext_for(0), 0.0);
     assert!(badge_ext_for(3) > badge_ext_for(1));
-    let idle = Shape { w: shape_idle().w + badge_ext_for(2), ..shape_idle() };
+    let ext = badge_ext_for(2);
+    let idle = Shape { w: 84.0 + ext, ..shape_idle() };
     let pill = pill_rect(idle, 1.0, true).0;
     let (a, b) = (badge_slot(0, 2, idle, 1.0), badge_slot(1, 2, idle, 1.0));
-    assert!(a.right <= b.left && b.right <= pill.right as i32);
-    // Vạch ngăn nằm sau ô đồng hồ (nửa trái rộng 128 DIP) và trước icon đầu.
+    assert_eq!(a.left, pill.left as i32 + CONTENT_PAD_DIP as i32);
+    assert_eq!(b.left - a.left, 24);
     let div = badge_divider_x(2, idle, 1.0);
-    assert!(div >= pill.left as i32 + 128 - 1 && div < a.left);
-}
-
-#[test]
-fn row_badges_sit_between_clock_and_system_icons() {
-    use windypill_core::geometry::{badge_divider_x_row, badge_ext_for, badge_slot_row, clock_rect, sys_icon_slot_w, PILL_EXPANDED_DIP};
-    let w = PILL_EXPANDED_DIP.0 + badge_ext_for(3);
-    let (a, b, c) = (badge_slot_row(0, 3, 5, 1.0, w), badge_slot_row(1, 3, 5, 1.0, w), badge_slot_row(2, 3, 5, 1.0, w));
-    let sys0 = sys_icon_slot_w(0, 5, 1.0, w);
-    assert!(a.right <= b.left && b.right <= c.left && c.right < sys0.left);
-    // Vạch ngăn nằm sau chữ đồng hồ (đồng hồ lệch trái nửa phần rộng thêm) và trước icon đầu.
-    let clock = clock_rect(1.0);
-    let clock_mid = (clock.left + clock.right) / 2.0 - badge_ext_for(3) / 2.0;
-    let div = badge_divider_x_row(3, 5, 1.0, w);
-    assert!(div as f32 > clock_mid + 30.0 && div < a.left);
+    // Vạch ngăn sau icon cuối và trước chữ giờ (nửa rộng 24 DIP quanh tâm đồng hồ).
+    let clock_mid = (pill.left + pill.right) / 2.0 + clock_dx_dip(ext, 0.0);
+    assert!(div >= b.right && (div as f32) < clock_mid - 24.0, "{div} {clock_mid}");
+    assert_eq!(clock_dx_dip(0.0, 58.0), -29.0);
+    assert_eq!(clock_dx_dip(0.0, 0.0), 0.0);
 }
 
 #[test]

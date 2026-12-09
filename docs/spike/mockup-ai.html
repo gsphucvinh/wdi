@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<title>Bản vẽ trang AI</title>
+<style>
+  body{margin:0;padding:24px;background:#3a4150;font:13px "Segoe UI",sans-serif;color:#fff;display:flex;flex-direction:column;align-items:center;gap:10px}
+  .panel{width:540px;box-sizing:border-box;background:#15161a;border-radius:22px;padding:16px;display:flex;flex-direction:column;gap:10px}
+  .card{background:#1f2127;border-radius:12px;padding:12px}
+  .row{display:flex;justify-content:space-between;align-items:baseline;gap:8px}
+  .mut{color:#a3a7b0;font-size:12px}
+  h2{margin:0;font-size:15px;font-weight:600}
+  h3{margin:0 0 8px;font-size:12px;font-weight:600;color:#a3a7b0}
+  .chip{background:#2b2e36;border-radius:20px;padding:3px 10px;font-size:12px}
+  .meter{height:8px;border-radius:4px;background:#2b2e36;margin:6px 0;overflow:hidden}
+  .meter i{display:block;height:100%;border-radius:4px;background:#3987e5}
+  .meter.warn i{background:#fab219}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .bars{display:flex;align-items:flex-end;gap:2px;height:72px;border-bottom:1px solid #353942}
+  .bars i{flex:1;background:#3987e5;border-radius:4px 4px 0 0;min-height:0}
+  .bars i:hover{background:#6da7ee}
+  .axis{display:flex;justify-content:space-between;color:#a3a7b0;font-size:10px;margin-top:3px}
+  .week .axis span{flex:1;text-align:center}
+  .hb{display:grid;grid-template-columns:86px 1fr 52px;gap:8px;align-items:center;margin:5px 0;font-size:12px}
+  .hb i{height:8px;background:#3987e5;border-radius:0 4px 4px 0;display:block}
+  .hb b{font-weight:400;text-align:right;color:#a3a7b0}
+  .tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+  .tiles .card{padding:9px 10px}
+  .tiles strong{display:block;font-size:18px;font-weight:600}
+</style>
+</head>
+<body>
+<div class="panel">
+  <div class="row"><h2>AI</h2><span><span class="chip">✦ Claude Code</span> <span class="mut">đọc lúc 14:02</span></span></div>
+
+  <div class="card">
+    <div class="row"><span>Cửa sổ 5 giờ</span><span><strong style="font-size:20px">~78%</strong> <span class="mut">ước tính</span></span></div>
+    <div class="meter warn"><i style="width:78%"></i></div>
+    <div class="row mut"><span>⚠ Gần chạm hạn mức: 2,6 tr / ~3,4 tr</span><span>Reset 15:40 · còn 1g38p</span></div>
+    <div class="row" style="margin-top:12px"><span>7 ngày</span><span>9,7 tr token</span></div>
+    <div class="mut">Chưa từng chạm hạn mức tuần nên chưa có mức trần để tính %.</div>
+  </div>
+
+  <div class="two">
+    <div class="card">
+      <h3>Hôm nay theo giờ · 1,18 tr</h3>
+      <div class="bars" id="hours"></div>
+      <div class="axis"><span>0h</span><span>6h</span><span>12h</span><span>18h</span><span>23h</span></div>
+    </div>
+    <div class="card week">
+      <h3>7 ngày · đỉnh 2,34 tr</h3>
+      <div class="bars">
+        <i style="height:100%" title="03/12: 2,34 tr"></i><i style="height:95%" title="04/12: 2,22 tr"></i><i style="height:30%" title="05/12: 0,71 tr"></i><i style="height:0" title="06/12: 0"></i><i style="height:37%" title="07/12: 0,86 tr"></i><i style="height:52%" title="08/12: 1,21 tr"></i><i style="height:50%" title="09/12: 1,18 tr"></i>
+      </div>
+      <div class="axis"><span>03</span><span>04</span><span>05</span><span>06</span><span>07</span><span>08</span><span>nay</span></div>
+    </div>
+  </div>
+
+  <div class="tiles">
+    <div class="card"><strong>97%</strong><span class="mut">đọc từ cache</span></div>
+    <div class="card"><strong>62%</strong><span class="mut">context phiên mới nhất</span></div>
+    <div class="card"><strong>5</strong><span class="mut">phiên hôm nay</span></div>
+    <div class="card"><strong>0</strong><span class="mut">lần bị chặn 7 ngày</span></div>
+  </div>
+
+  <div class="card">
+    <h3>Theo model · 7 ngày</h3>
+    <div class="hb"><span>Sonnet 5.5</span><span><i style="width:100%"></i></span><b>8,8 tr</b></div>
+    <div class="hb"><span>Opus 5.5</span><span><i style="width:9%"></i></span><b>820k</b></div>
+    <div class="hb"><span>Haiku 5.5</span><span><i style="width:1.5%"></i></span><b>120k</b></div>
+  </div>
+
+  <div class="card">
+    <h3>Theo dự án · 7 ngày (bấm để xem context nạp đầu phiên)</h3>
+    <div class="hb"><span>WDI</span><span><i style="width:100%"></i></span><b>7,1 tr</b></div>
+    <div class="hb"><span>Dự án B</span><span><i style="width:26%"></i></span><b>1,8 tr</b></div>
+    <div class="hb"><span>Dự án C</span><span><i style="width:11%"></i></span><b>800k</b></div>
+  </div>
+</div>
+<div class="mut">Bản vẽ. Số thật từ máy: 7 ngày, theo model, hôm nay. Các số còn lại là minh hoạ.</div>
+<script>
+  const h=[0,0,0,0,0,0,0,0,10,35,60,20,5,45,100,0,0,0,0,0,0,0,0,0];
+  document.getElementById('hours').innerHTML=h.map((v,i)=>`<i style="height:${v}%" title="${i}h"></i>`).join('');
+</script>
+</body>
+</html>

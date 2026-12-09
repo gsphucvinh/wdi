@@ -1,4 +1,5 @@
-//! Bảng âm lượng: thanh trượt (bấm icon loa = tắt tiếng), danh sách loa ra (chọn loa mặc định), hàng Settings.
+//! Bảng âm lượng: thanh trượt (bấm icon loa = tắt tiếng), danh sách loa ra (chọn loa mặc định), thanh trượt từng
+//! app, hàng Settings.
 //! Mức/tắt tiếng đến từ lớp hệ thống (đọc lúc mở, callback khi phím âm lượng đổi); model đổi thao tác thành
 //! `SetVolume`/`SetMute`/`SetDefaultOutput` và cập nhật ngay (lạc quan) để thanh trượt theo tay.
 
@@ -15,6 +16,42 @@ pub const SETTINGS: WidgetId = WidgetId(3);
 /// Loa ra thứ `i` là `WidgetId(OUTPUT_BASE + i)`.
 pub const OUTPUT_BASE: u32 = 100;
 pub const SETTINGS_URI: &str = "ms-settings:sound";
+/// Thanh trượt và icon của app thứ `i` (trên `OUTPUT_BASE` để không đụng hàng loa).
+const APP_SLIDER_BASE: u32 = 0x1000;
+const APP_MUTE_BASE: u32 = 0x2000;
+/// Khoá của phiên âm thanh hệ thống (không thuộc exe nào).
+pub const SYSTEM_SOUNDS_KEY: &str = "";
+
+pub fn app_slider_id(i: usize) -> WidgetId {
+    WidgetId(APP_SLIDER_BASE + i as u32)
+}
+
+pub fn app_mute_id(i: usize) -> WidgetId {
+    WidgetId(APP_MUTE_BASE + i as u32)
+}
+
+/// Âm lượng của một app; `key` = đường dẫn exe chữ thường.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppVolume {
+    pub key: String,
+    pub name: String,
+    pub level: f32,
+    pub muted: bool,
+}
+
+/// Tên hiển thị: tên file exe bỏ đuôi, viết hoa chữ đầu.
+pub fn app_display_name(key: &str) -> String {
+    if key == SYSTEM_SOUNDS_KEY {
+        return "Âm thanh hệ thống".to_owned();
+    }
+    let file = key.rsplit(['\\', '/']).next().unwrap_or(key);
+    let stem = file.strip_suffix(".exe").unwrap_or(file);
+    let mut chars = stem.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
 
 /// Kết quả việc nền gửi về bảng âm lượng (`post_to`/`run_in_background`).
 /// `TAG_MASTER`: `(f32, bool)` mức và tắt tiếng mới (callback `IAudioEndpointVolumeCallback`).
@@ -63,16 +100,52 @@ pub struct VolumeModel {
     master: Option<(f32, bool)>,
     /// Loa ra đang hoạt động; rỗng = ẩn phần chọn loa (không có loa, hoặc không đổi được loa mặc định).
     outputs: Vec<OutputDevice>,
+    /// App có phiên âm thanh trên loa mặc định (đọc lúc mở bảng).
+    apps: Vec<AppVolume>,
 }
 
 impl VolumeModel {
     pub fn new(level: f32, muted: bool, outputs: Vec<OutputDevice>) -> Self {
-        Self { master: Some((sane(level), muted)), outputs }
+        Self { master: Some((sane(level), muted)), outputs, apps: Vec::new() }
     }
 
     /// Không đọc được loa mặc định: bảng hiện dòng trạng thái thay cho thanh trượt.
     pub fn without_master(outputs: Vec<OutputDevice>) -> Self {
-        Self { master: None, outputs }
+        Self { master: None, outputs, apps: Vec::new() }
+    }
+
+    pub fn with_apps(mut self, apps: Vec<AppVolume>) -> Self {
+        self.apps = apps;
+        self
+    }
+
+    /// Đặt mức app thứ `i`; `unmute`: bật tiếng trước (kéo, hoặc lăn lên khi đang tắt).
+    fn set_app(&mut self, i: usize, level: f32, unmute: bool) -> Vec<Action> {
+        let Some(a) = self.apps.get_mut(i) else { return Vec::new() };
+        if level.is_nan() {
+            return Vec::new();
+        }
+        let next = sane(level);
+        let mut out = Vec::new();
+        if a.muted && unmute {
+            a.muted = false;
+            out.push(Action::SetAppMute { app: a.key.clone(), muted: false });
+        }
+        if next != a.level {
+            a.level = next;
+            out.push(Action::SetAppVolume { app: a.key.clone(), level: next });
+        }
+        out
+    }
+
+    fn toggle_app(&mut self, i: usize) -> Vec<Action> {
+        let Some(a) = self.apps.get_mut(i) else { return Vec::new() };
+        a.muted = !a.muted;
+        vec![Action::SetAppMute { app: a.key.clone(), muted: a.muted }]
+    }
+
+    fn app_index(&self, id: u32, base: u32) -> Option<usize> {
+        id.checked_sub(base).map(|n| n as usize).filter(|n| *n < self.apps.len())
     }
 
 
@@ -163,6 +236,19 @@ impl PanelModel for VolumeModel {
                 enabled: true,
             }));
         }
+        if !self.apps.is_empty() {
+            rows.push(Row::Header { title: "Theo app".to_owned(), toggle: None });
+            for (i, a) in self.apps.iter().enumerate() {
+                let state = if a.muted { "Tắt tiếng".to_owned() } else { percent(a.level) };
+                rows.push(Row::Status { text: format!("{} · {state}", a.name), tone: Tone::Normal });
+                rows.push(Row::Slider {
+                    id: app_slider_id(i),
+                    icon: (app_mute_id(i), volume_svg(a.level, a.muted)),
+                    value: a.level,
+                    label: percent(a.level),
+                });
+            }
+        }
         rows.push(Row::Separator);
         rows.push(Row::Link { id: SETTINGS, icon: settings_svg(), title: "Cài đặt âm thanh".to_owned() });
         rows
@@ -180,6 +266,21 @@ impl PanelModel for VolumeModel {
                 None => Vec::new(),
             },
             PanelInput::Click(SETTINGS) => vec![Action::OpenSettings(SETTINGS_URI)],
+            PanelInput::Slide(WidgetId(id), t) => match self.app_index(id, APP_SLIDER_BASE) {
+                Some(n) => self.set_app(n, t, true),
+                None => Vec::new(),
+            },
+            PanelInput::Wheel(WidgetId(id), delta) => match self.app_index(id, APP_SLIDER_BASE) {
+                Some(n) => {
+                    let level = wheel_level(self.apps[n].level, delta);
+                    self.set_app(n, level, delta > 0)
+                }
+                None => Vec::new(),
+            },
+            PanelInput::Click(WidgetId(id)) if id >= APP_MUTE_BASE => match self.app_index(id, APP_MUTE_BASE) {
+                Some(n) => self.toggle_app(n),
+                None => Vec::new(),
+            },
             PanelInput::Click(WidgetId(id)) if id >= OUTPUT_BASE => self.pick((id - OUTPUT_BASE) as usize),
             _ => Vec::new(),
         }

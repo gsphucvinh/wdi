@@ -1,4 +1,5 @@
 pub mod gfx;
+pub mod image_window;
 pub mod island;
 mod panel_draw;
 mod thumbs;

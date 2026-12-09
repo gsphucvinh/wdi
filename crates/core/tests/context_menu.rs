@@ -11,11 +11,11 @@ fn items(s: MenuState) -> Vec<(MenuCmd, bool, bool)> {
 }
 
 #[test]
-fn six_items_in_spec_order_with_footer_on() {
+fn five_items_in_order_with_footer_on() {
     let got: Vec<MenuCmd> = items(MenuState { auto_hide: false, quick_customize: false, footer: true }).iter().map(|i| i.0).collect();
-    let six: Vec<MenuCmd> = MenuCmd::ALL.into_iter().filter(|c| *c != MenuCmd::Tray).collect();
-    assert_eq!(six.len(), 6);
-    assert_eq!(got, six);
+    let five: Vec<MenuCmd> = MenuCmd::ALL.into_iter().filter(|c| *c != MenuCmd::Tray).collect();
+    assert_eq!(five.len(), 5);
+    assert_eq!(got, five);
 }
 
 #[test]
@@ -25,7 +25,7 @@ fn tray_item_only_when_footer_off() {
     let off = items(MenuState { auto_hide: false, quick_customize: true, footer: false });
     let tray = off.iter().find(|i| i.0 == MenuCmd::Tray).expect("footer off: tray item present");
     assert!(tray.1 && !tray.2, "enabled, no tick");
-    // Đứng ngay sau Tuỳ chỉnh nhanh (nhóm thiết lập), trước Cài đặt.
+    // Đứng ngay sau Tuỳ chỉnh.
     let pos = |c: MenuCmd| off.iter().position(|i| i.0 == c).unwrap();
     assert_eq!(pos(MenuCmd::Tray), pos(MenuCmd::QuickCustomize) + 1);
     assert_eq!(MenuCmd::Tray.label(), "App chạy nền");
@@ -34,11 +34,10 @@ fn tray_item_only_when_footer_off() {
 #[test]
 fn labels_match_spec() {
     assert_eq!(MenuCmd::TaskManager.label(), "Mở Task Manager");
-    assert_eq!(MenuCmd::QuickCustomize.label(), "Tuỳ chỉnh nhanh…");
+    assert_eq!(MenuCmd::QuickCustomize.label(), "Tuỳ chỉnh");
     assert_eq!(MenuCmd::AutoHide.label(), "Tự động ẩn\tWin + `");
-    assert_eq!(MenuCmd::Settings.label(), "Cài đặt WindyPill (sắp có)");
     assert_eq!(MenuCmd::HideIsland.label(), "Ẩn\tAlt + `");
-    assert_eq!(MenuCmd::Quit.label(), "Thoát và trả taskbar");
+    assert_eq!(MenuCmd::Quit.label(), "Thoát");
 }
 
 #[test]
@@ -52,11 +51,10 @@ fn auto_hide_tick_follows_state() {
 }
 
 #[test]
-fn settings_greyed_quick_customize_until_available() {
+fn quick_customize_greyed_until_available() {
     for q in [false, true] {
         let it = items(MenuState { auto_hide: false, quick_customize: q, footer: true });
         let en = |c: MenuCmd| it.iter().find(|i| i.0 == c).unwrap().1;
-        assert!(!en(MenuCmd::Settings));
         assert_eq!(en(MenuCmd::QuickCustomize), q);
         assert!(en(MenuCmd::TaskManager) && en(MenuCmd::HideIsland) && en(MenuCmd::Quit));
     }

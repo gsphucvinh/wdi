@@ -13,8 +13,8 @@ fn well_formed(s: &str) {
     well_formed(&low);
     assert!(low.contains(r#"opacity="0.32""#));
     assert!(!high.contains(r#"opacity="0.32""#));
-    assert!(volume_svg(0.8, true).contains("M15.5 9.5l5 5"));
-    assert!(volume_svg(0.0, false).contains("M15.5 9.5l5 5"));
+    assert!(volume_svg(0.8, true).contains("m16.5 9.5 5 5"));
+    assert!(volume_svg(0.0, false).contains("m16.5 9.5 5 5"));
 }
 #[test] fn network_variants() {
     well_formed(&network_svg(Net::Ethernet));
@@ -23,14 +23,14 @@ fn well_formed(s: &str) {
     assert_eq!(network_svg(Net::Wifi(3)).matches(r#"opacity="0.32""#).count(), 0);
     let off = network_svg(Net::Offline);
     well_formed(&off);
-    assert!(off.contains("M4 4l16 16"));
+    assert!(off.contains("m2 2 20 20"));
     // Không có Internet: cùng quạt sóng, thêm chấm than (một nét + một chấm), không gạch chéo.
     let ok = network_svg(Net::Wifi(2));
     let bang = network_svg(Net::WifiNoInternet(2));
     well_formed(&bang);
-    assert!(bang.contains("M20.5 13.5v3.6") && !ok.contains("M20.5 13.5v3.6"));
+    assert!(bang.contains("M21 13.5v3.8") && !ok.contains("M21 13.5v3.8"));
     assert_eq!(bang.matches(r#"opacity="0.32""#).count(), ok.matches(r#"opacity="0.32""#).count());
-    assert!(!bang.contains("M4 4l16 16"));
+    assert!(!bang.contains("m2 2 20 20"));
 }
 #[test] fn leaf_well_formed() {
     well_formed(&leaf_svg());
@@ -39,10 +39,10 @@ fn well_formed(s: &str) {
     for g in [BtGlyph::Off, BtGlyph::On, BtGlyph::Connected] {
         well_formed(&bluetooth_svg(g));
     }
-    assert!(bluetooth_svg(BtGlyph::Off).contains(r#"opacity="0.32""#));
-    assert!(!bluetooth_svg(BtGlyph::On).contains(r#"opacity="0.32""#));
-    assert_eq!(bluetooth_svg(BtGlyph::Connected).matches("<circle").count(), 1);
-    assert_eq!(bluetooth_svg(BtGlyph::On).matches("<circle").count(), 0);
+    assert!(bluetooth_svg(BtGlyph::Off).contains("m2 2 20 20"));
+    assert!(!bluetooth_svg(BtGlyph::On).contains("m2 2 20 20"));
+    assert!(bluetooth_svg(BtGlyph::Connected).contains("M18 12h3"));
+    assert!(!bluetooth_svg(BtGlyph::On).contains("M18 12h3"));
     for k in [BtKind::Audio, BtKind::Input, BtKind::Phone, BtKind::Other] {
         well_formed(&bt_device_svg(k));
     }
@@ -51,6 +51,6 @@ fn well_formed(s: &str) {
     well_formed(&battery_svg(50, false));
     assert!(battery_svg(10, false).contains("#ff453a"));
     assert!(!battery_svg(10, true).contains("#ff453a"));
-    assert!(battery_svg(80, true).contains("M12.2 7.6"));
-    assert!(battery_svg(100, false).contains(r#"width="13.00""#));
+    assert!(battery_svg(80, true).contains("m11 7-3 5h4l-3 5"));
+    assert!(battery_svg(100, false).contains(r#"width="11.00""#));
 }

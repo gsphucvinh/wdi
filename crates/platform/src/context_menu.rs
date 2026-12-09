@@ -134,16 +134,26 @@ pub fn show_board_menu(owner: HWND, x: i32, y: i32) -> Option<GroupCmd> {
 /// Lệnh của menu chuột phải trên icon app.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AppMenuCmd {
+    Activate,
     NewWindow,
+    Minimize,
     CloseAll,
 }
 
-/// Menu chuột phải của icon app trên trang 1.
+/// Menu chuột phải của icon app (cụm hàng 1, huy hiệu, lưới app).
 pub fn show_app_menu(owner: HWND, x: i32, y: i32) -> Option<AppMenuCmd> {
-    let items = [item(1, "Mở cửa sổ mới", true), item(2, "Đóng tất cả cửa sổ", true)];
+    let items = [
+        item(1, "Chuyển tới", true),
+        item(2, "Mở cửa sổ mới", true),
+        item(3, "Thu nhỏ", true),
+        Item::Separator,
+        item(4, "Đóng tất cả cửa sổ", true),
+    ];
     let cmd = match popup(owner, x, y, &items) {
-        1 => Some(AppMenuCmd::NewWindow),
-        2 => Some(AppMenuCmd::CloseAll),
+        1 => Some(AppMenuCmd::Activate),
+        2 => Some(AppMenuCmd::NewWindow),
+        3 => Some(AppMenuCmd::Minimize),
+        4 => Some(AppMenuCmd::CloseAll),
         _ => None,
     };
     log::line(&format!("app_menu_closed cmd={cmd:?}"));

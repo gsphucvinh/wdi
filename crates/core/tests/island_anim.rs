@@ -7,6 +7,11 @@ use windypill_core::panel::{PanelKind, WidgetId};
 const VOL: PillState = PillState::Panel(PanelKind::Volume);
 const NET: PillState = PillState::Panel(PanelKind::Network);
 
+/// Viên thuốc idle mặc định, bảng cũ (nếu có) đã hiện hẳn lúc bắt đầu.
+fn alphas(from: PillState, to: PillState, p: f32, shape: Shape) -> Alphas {
+    windypill_core::island_anim::alphas(from, to, p, shape, PILL_IDLE_DIP.0, 1.0)
+}
+
 fn close(a: f32, b: f32) -> bool {
     (a - b).abs() < 1e-4
 }
@@ -49,7 +54,7 @@ fn idle_expanded_tray_follows_width_like_row1() {
         for (from, to) in [(PillState::Idle, PillState::Expanded), (PillState::Expanded, PillState::Idle)] {
             let a = alphas(from, to, t, s);
             assert!(close(a.tray, a.row1), "t {t}");
-            assert!(close(a.row1, content_alpha(widen(s))), "t {t}");
+            assert!(close(a.row1, content_alpha(widen(s, PILL_IDLE_DIP.0))), "t {t}");
         }
     }
     // Hẹp như idle thì không hiện gì.
@@ -266,4 +271,39 @@ fn window_plan_during_animation_holds_overshoot() {
         assert!(p.input.bottom as f32 >= pill.bottom && p.input.bottom as f32 <= pill.bottom + 3.0, "t={t}");
         assert_eq!(p.visual_h, window_height_for(from, to, scale).min(fh));
     }
+}
+
+/// Pill đóng rộng thêm vì huy hiệu + đếm ngược + ngày vẫn là pill đóng: hàng 1 không được hé ra.
+#[test]
+fn a_wide_idle_pill_shows_no_expanded_row() {
+    let wide = Shape { w: 285.0, ..shape_idle() };
+    let a = windypill_core::island_anim::alphas(PillState::Idle, PillState::Idle, 1.0, wide, wide.w, 1.0);
+    assert_eq!(a.row1, 0.0);
+}
+
+/// Đóng bảng khi nó mới hiện một phần: độ đậm đi tiếp từ chỗ đang thấy, không nháy lên 100%.
+#[test]
+fn closing_a_half_opened_panel_continues_from_what_is_visible() {
+    let full = windypill_core::island_anim::alphas;
+    for p in [0.1, 0.5, 0.7, 1.0] {
+        let shown = full(PillState::Idle, VOL, p, shape_panel(200.0), PILL_IDLE_DIP.0, 1.0).new_panel;
+        let start = full(VOL, PillState::Idle, 0.0, shape_panel(200.0), PILL_IDLE_DIP.0, shown).old_panel;
+        assert!(close(start, shown), "p {p}: {shown} -> {start}");
+        let later = full(VOL, NET, 0.2, shape_panel(200.0), PILL_IDLE_DIP.0, shown).old_panel;
+        assert!(later <= shown, "p {p}");
+    }
+}
+
+/// Đồng hồ đổi chỗ (bật tool, có thông báo): đi từ chỗ đang vẽ tới chỗ mới, kể cả khi bị ngắt giữa đường.
+#[test]
+fn clock_slides_from_where_it_was_drawn() {
+    let mut c = ClockSlide::default();
+    assert_eq!(c.at(0.0, 1.0), 0.0);
+    c.retarget(-29.0);
+    assert!(close(c.at(-29.0, 0.0), 0.0));
+    let mid = c.at(-29.0, 0.5);
+    assert!(close(mid, -14.5));
+    c.retarget(10.0);
+    assert!(close(c.at(10.0, 0.0), mid));
+    assert!(close(c.at(10.0, 1.0), 10.0));
 }

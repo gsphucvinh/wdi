@@ -1,5 +1,4 @@
-//! Text Transform: đọc `CF_UNICODETEXT`, đổi chữ bằng hàm do bên gọi đưa vào rồi ghi lại chỉ chữ, bỏ mọi
-//! định dạng khác (HTML, RTF, ảnh đi kèm). Không đọc lịch sử clipboard, không ghi ra đĩa, không log nội dung.
+//! Clipboard chữ: đọc `CF_UNICODETEXT`, ghi lại chỉ chữ, bỏ mọi định dạng khác (HTML, RTF, ảnh đi kèm). Không đọc lịch sử clipboard, không ghi ra đĩa, không log nội dung.
 
 use std::time::Duration;
 
@@ -27,12 +26,24 @@ fn open() -> bool {
     false
 }
 
-/// Đổi chữ trong clipboard bằng `f`, ghi lại chỉ còn chữ. `false` khi không có chữ hoặc clipboard bận.
-pub fn transform(f: impl Fn(&str) -> String) -> bool {
+/// Chữ đang có trong clipboard. `None` khi không có chữ (hoặc rỗng) hay clipboard bận.
+pub fn get() -> Option<String> {
     if !has_text() || !open() {
+        return None;
+    }
+    let text = unsafe { read() };
+    unsafe {
+        let _ = CloseClipboard();
+    }
+    text.filter(|t| !t.is_empty())
+}
+
+/// Ghi `text` vào clipboard (chỉ chữ). `false` khi clipboard bận.
+pub fn set(text: &str) -> bool {
+    if !open() {
         return false;
     }
-    let ok = unsafe { rewrite(&f) };
+    let ok = unsafe { put(text) };
     unsafe {
         let _ = CloseClipboard();
     }
@@ -40,20 +51,25 @@ pub fn transform(f: impl Fn(&str) -> String) -> bool {
 }
 
 /// Gọi khi clipboard đã mở.
-unsafe fn rewrite(f: &dyn Fn(&str) -> String) -> bool {
-    let Ok(h) = GetClipboardData(CF_UNICODETEXT) else { return false };
+unsafe fn read() -> Option<String> {
+    let h = GetClipboardData(CF_UNICODETEXT).ok()?;
     let src = GlobalLock(HGLOBAL(h.0));
     if src.is_null() {
-        return false;
+        return None;
     }
     let src = src as *const u16;
     let mut n = 0usize;
     while *src.add(n) != 0 {
         n += 1;
     }
-    let original = String::from_utf16_lossy(std::slice::from_raw_parts(src, n));
+    let text = String::from_utf16_lossy(std::slice::from_raw_parts(src, n));
     let _ = GlobalUnlock(HGLOBAL(h.0));
-    let mut text: Vec<u16> = f(&original).encode_utf16().collect();
+    Some(text)
+}
+
+/// Thay nội dung clipboard (đã mở) bằng `text`.
+unsafe fn put(text: &str) -> bool {
+    let mut text: Vec<u16> = text.encode_utf16().collect();
     text.push(0);
 
     let Ok(mem) = GlobalAlloc(GMEM_MOVEABLE, text.len() * 2) else { return false };

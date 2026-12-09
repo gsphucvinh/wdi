@@ -1,5 +1,5 @@
 use windypill_core::panel::bluetooth::{
-    kind_from_cod, BluetoothModel, BtDevice, BtKind, RADIO, SETTINGS, SETTINGS_URI, TAG_OP, TAG_RADIO,
+    kind_from_cod, BluetoothModel, BtDevice, BtKind, FORGET, RADIO, SETTINGS, SETTINGS_URI, TAG_OP, TAG_RADIO,
 };
 use windypill_core::panel::widgets::{Button, Row, Tone};
 use windypill_core::panel::{Action, PanelInput, PanelKind, PanelModel, WidgetId};
@@ -228,14 +228,21 @@ fn audio_connect_disconnect() {
 #[test]
 fn forget_device() {
     let mut m = ready(true);
-    assert_eq!(strip_click(&mut m, "Pixel 7", "Quên thiết bị"), vec![Action::BtForget("bt#phone".into())]);
+    // Lần một chỉ hỏi lại; bấm chỗ khác thì thôi.
+    assert!(strip_click(&mut m, "Pixel 7", "Quên thiết bị").is_empty());
+    assert!(strip_under(&m.rows(), "Pixel 7").iter().any(|b| b.0 == "Quên?"));
+    click(&mut m, WidgetId(9_999));
+    assert!(strip_under(&m.rows(), "Pixel 7").iter().any(|b| b.0 == "Quên thiết bị"));
+    assert!(click(&mut m, FORGET).is_empty());
+    assert_eq!(click(&mut m, FORGET), vec![Action::BtForget("bt#phone".into())]);
     assert!(status_texts(&m.rows()).contains(&"Đang quên thiết bị…".to_owned()));
     assert_eq!(m.posted(TAG_OP, Box::new(("bt#phone".to_owned(), true))), vec![Action::BtRefreshPaired]);
     let rows = m.rows();
     assert!(!rows.iter().any(|r| matches!(r, Row::Item { title, .. } if title == "Pixel 7")), "{rows:?}");
     assert!(action_buttons(&rows).is_empty());
-    // Tai nghe đang nối cũng quên được (không hỏi xác nhận).
-    assert_eq!(strip_click(&mut m, "WH-1000XM4", "Quên thiết bị"), vec![Action::BtForget("bt#headset".into())]);
+    // Tai nghe đang nối cũng quên được.
+    assert!(strip_click(&mut m, "WH-1000XM4", "Quên thiết bị").is_empty());
+    assert_eq!(click(&mut m, FORGET), vec![Action::BtForget("bt#headset".into())]);
     // Lỗi: dòng đỏ đếm ngược (dải ẩn), thiết bị còn; hết đếm thì dải hiện lại.
     assert_eq!(m.posted(TAG_OP, Box::new(("bt#headset".to_owned(), false))), vec![]);
     let rows = m.rows();
@@ -246,6 +253,7 @@ fn forget_device() {
     assert_eq!(strip_under(&m.rows(), "WH-1000XM4"), labels(&[("Ngắt kết nối", true), ("Quên thiết bị", true)]));
     // Lỗi mới rồi danh sách đọc lại không còn hàng đang mở: dải và lỗi bỏ, không còn hạn.
     strip_click(&mut m, "WH-1000XM4", "Quên thiết bị");
+    click(&mut m, FORGET);
     m.op_done("bt#headset", false);
     m.set_paired(vec![dev("bt#buds", "Galaxy Buds", BtKind::Audio, false)]);
     let rows = m.rows();
@@ -353,6 +361,7 @@ fn no_adapter_status() {
 fn op_worker_failure_ends_busy() {
     let mut m = ready(true);
     strip_click(&mut m, "Pixel 7", "Quên thiết bị");
+    click(&mut m, FORGET);
     assert_eq!(m.worker_failed(TAG_OP), vec![]);
     let rows = m.rows();
     assert!(rows.contains(&err("Không quên được thiết bị", 3)), "{rows:?}");
