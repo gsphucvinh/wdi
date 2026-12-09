@@ -295,6 +295,8 @@ pub fn shape_for_panel(kind: PanelKind, content_dip: f32) -> Shape {
         | PanelKind::Resize
         | PanelKind::ScreenRecorder
         | PanelKind::ClipHistory
+        | PanelKind::Shelf
+        | PanelKind::MediaDl
         | PanelKind::Customize => {
             shape_panel(content_dip)
         }

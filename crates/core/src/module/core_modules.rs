@@ -3,7 +3,7 @@
 
 use super::registry::{
     ModuleId, AUDIO_IN, AUDIO_OUT, AWAKE, BATTERY, BLUETOOTH, BRIGHTNESS, CLOCK, MEDIA, MIC, SCREENSHOT, SHUTDOWN, TEXTFX, TIMER, VOLUME,
-    WIFI, OCR, PICKCOLOR, RULER, DOWNLOADS, CLAUDE, BOOKMARKS, STOPWATCH, RECORDER, RESIZE, SCREENREC, CLIPHIST,
+    WIFI, OCR, PICKCOLOR, RULER, DOWNLOADS, CLAUDE, BOOKMARKS, STOPWATCH, RECORDER, RESIZE, SCREENREC, CLIPHIST, SHELF, MEDIADL,
 };
 use crate::glyphs::{battery_svg, bluetooth_svg, volume_svg, wifi_svg, BtGlyph};
 use crate::panel::volume::OutputDevice;
@@ -53,6 +53,10 @@ pub struct SysSnapshot {
     pub stopwatch_on: bool,
     pub recording: bool,
     pub screen_recording: bool,
+    /// Số file đang nằm trên Kệ file.
+    pub shelf_count: usize,
+    /// Đang tải media.
+    pub mediadl_on: bool,
 }
 
 /// Tool này đang chạy ngầm không.
@@ -63,6 +67,7 @@ pub fn is_running(id: ModuleId, s: &SysSnapshot) -> bool {
         STOPWATCH => s.stopwatch_on,
         RECORDER => s.recording,
         SCREENREC => s.screen_recording,
+        MEDIADL => s.mediadl_on,
         AWAKE => s.awake,
         _ => false,
     }
@@ -321,6 +326,8 @@ pub fn title(id: ModuleId) -> &'static str {
         RESIZE => "Chỉnh ảnh",
         SCREENREC => "Quay màn hình",
         CLIPHIST => "Clipboard",
+        SHELF => "Kệ file",
+        MEDIADL => "Tải media",
         ModuleId(other) => other,
     }
 }
@@ -399,6 +406,8 @@ const RESIZE_SVG: &str = lucide!(r##"<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d
 pub(crate) const SCREENREC_SVG: &str = lucide!(r##"<path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/>"##);
 
 
+const SHELF_SVG: &str = lucide!(r##"<polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>"##);
+pub(crate) const MEDIADL_SVG: &str = lucide!(r##"<circle cx="12" cy="12" r="10"/><path d="M12 8v8"/><path d="m8 12 4 4 4-4"/>"##);
 const CLIPHIST_SVG: &str = lucide!(r##"<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/>"##);
 
 /// Làm mờ icon (ô không bấm được).
@@ -508,6 +517,8 @@ pub fn tile(id: ModuleId, s: &SysSnapshot) -> Option<TileSpec> {
         RESIZE => (RESIZE_SVG.to_owned(), String::new()),
         SCREENREC => (SCREENREC_SVG.to_owned(), String::new()),
         CLIPHIST => (CLIPHIST_SVG.to_owned(), String::new()),
+        SHELF => (SHELF_SVG.to_owned(), if s.shelf_count > 0 { format!("{} file", s.shelf_count) } else { String::new() }),
+        MEDIADL => (MEDIADL_SVG.to_owned(), if s.mediadl_on { "Đang tải".to_owned() } else { String::new() }),
         SHUTDOWN => {
             let sub = match s.shutdown_at {
                 Some((h, m)) => format!("Tắt lúc {h:02}:{m:02}"),

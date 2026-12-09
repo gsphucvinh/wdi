@@ -139,6 +139,8 @@ enum Ev {
     ClockSwipe,
     /// Bấm vào số của tool đang chạy trên pill.
     PillToolClick,
+    /// Kéo một dòng của Kệ file ra khỏi island.
+    FileDrag(WidgetId),
     /// Máy thức dậy từ ngủ: hiện lại island đang bị người dùng ẩn.
     Resume,
     Rebroadcast,
@@ -363,6 +365,10 @@ struct App {
     /// Đang có một lượt trích chữ ở luồng phụ: lời gọi mới bị bỏ qua.
     ocr_busy: bool,
     ai_alert: Option<windypill_core::ai::Alert>,
+    /// Kệ file: đường dẫn đang giữ, mới nhất đầu (chỉ trong RAM).
+    shelf: Vec<String>,
+    /// Lượt tải media gần nhất.
+    media: windypill_core::panel::mediadl::DlState,
 }
 
 /// Tag của việc nền thuộc app (không gắn thế hệ bảng; bảng chỉ dùng 0x08xx–0x0Dxx).
@@ -386,6 +392,10 @@ const TAG_AI_ALERT: u32 = 0x0E0A;
 /// `RecDone`: ghi âm / quay màn hình vừa bắt đầu hoặc vừa lưu xong.
 const TAG_REC: u32 = 0x0E0B;
 const TAG_SCREEN_REC: u32 = 0x0E0C;
+/// File thả lên island (OLE): `Vec<String>`.
+const TAG_SHELF_DROP: u32 = 0x0E0D;
+/// Tiến độ và kết quả tải media: `DlEvent`.
+const TAG_MEDIADL: u32 = 0x0E0E;
 
 /// "Có Internet không" của Wi-Fi cho icon mạng (review M3). Lúc island giãn mà bảng Wi-Fi không mở, giá trị cũ bị bỏ
 /// (không vẽ chấm than cũ tới khi lượt đọc mới về). Lượt đọc lúc giãn không gắn thế hệ bảng: mỗi lượt có số thứ tự,
@@ -1069,6 +1079,23 @@ impl App {
                         self.open_dashboard_at(false, DashStart::At(at));
                     }
                 }
+                Action::OpenPanel(PanelKind::Shelf) => {
+                    let items = self.shelf_items();
+                    // File đã mất hiện mờ lần này, lần mở sau biến mất.
+                    self.shelf.retain(|p| std::path::Path::new(p).exists());
+                    self.panels.open_with_back(
+                        move || Box::new(windypill_core::panel::shelf::ShelfModel::new(items.clone())),
+                        &mut self.island,
+                    );
+                }
+                Action::ShelfRemove(path) => self.shelf.retain(|p| !p.eq_ignore_ascii_case(&path)),
+                Action::ShelfClear => self.shelf.clear(),
+                Action::OpenPanel(PanelKind::MediaDl) => {
+                    let model = self.media_model();
+                    self.panels.open_with_back(move || Box::new(model), &mut self.island);
+                }
+                Action::MediaDownload { url, audio } => self.media_start(url, audio),
+                Action::MediaCancel => windypill_platform::media_dl::cancel(),
                 Action::OpenPanel(PanelKind::Downloads) => {
                     let (folder, files) = windypill_platform::downloads::read();
                     self.panels.open_with_back(move || Box::new(DownloadsModel::new(folder.clone(), files.clone())), &mut self.island);
@@ -1360,7 +1387,7 @@ impl App {
         // Cờ thu nhỏ có thể cũ (shell hook không báo thu nhỏ): đọc lại một lượt khi mở.
         self.refresh_minimized();
         let (snapshot, layout, apps, footer) =
-            (windypill_core::module::SysSnapshot { shutdown_at: pending_shutdown_clock(), stopwatch_on: self.stopwatch.running(), recording: self.rec.since.is_some(), screen_recording: self.screen_rec.since.is_some(), ..dashboard::initial_snapshot(self.bt_present, self.user_timer) }, self.modules.clone(), self.list.apps(), self.footer);
+            (windypill_core::module::SysSnapshot { shutdown_at: pending_shutdown_clock(), stopwatch_on: self.stopwatch.running(), recording: self.rec.since.is_some(), screen_recording: self.screen_rec.since.is_some(), shelf_count: self.shelf.len(), mediadl_on: matches!(self.media, windypill_core::panel::mediadl::DlState::Running(_)), ..dashboard::initial_snapshot(self.bt_present, self.user_timer) }, self.modules.clone(), self.list.apps(), self.footer);
         let page_order = self.prefs.page_order.clone();
         self.hover_pending = None;
         self.hover_sent = None;
@@ -1624,6 +1651,76 @@ impl App {
         (left > 0).then(|| u32::try_from(left).unwrap_or(u32::MAX))
     }
 
+    /// Kệ file: bản chụp danh sách cho bảng (kèm file còn tồn tại không).
+    fn shelf_items(&self) -> Vec<windypill_core::panel::shelf::ShelfItem> {
+        self.shelf
+            .iter()
+            .map(|p| windypill_core::panel::shelf::ShelfItem { path: p.clone(), exists: std::path::Path::new(p).exists() })
+            .collect()
+    }
+
+    /// Gửi danh sách mới cho bảng Kệ file đang mở.
+    fn post_shelf(&mut self) {
+        if self.panels.open_kind() == Some(PanelKind::Shelf) {
+            let tag = self.panels.tag(windypill_core::panel::shelf::TAG_ITEMS);
+            let items = self.shelf_items();
+            self.panels.posted(tag, Box::new(items), &mut self.island);
+        }
+    }
+
+    /// Kéo một dòng của Kệ file ra app khác (chặn tới khi thả hoặc Esc).
+    fn file_drag(&mut self, id: WidgetId) {
+        let Some(paths) = self.panels.drag_paths(id) else { return };
+        let taken = windypill_platform::file_drop::drag_out(&paths);
+        log_line(&format!("shelf_drag_out files={} taken={taken}", paths.len()));
+    }
+
+    /// Bảng Tải media theo trạng thái hiện tại; link tự điền khi clipboard đang là URL.
+    fn media_model(&self) -> windypill_core::panel::mediadl::MediaDlModel {
+        let tools = windypill_platform::media_dl::tools_dir();
+        let _ = std::fs::create_dir_all(&tools);
+        let ready = windypill_platform::media_dl::ytdlp_path().is_some();
+        let url = windypill_platform::plain_text::get();
+        windypill_core::panel::mediadl::MediaDlModel::new(ready, &tools.to_string_lossy(), self.media.clone(), url)
+    }
+
+    fn post_media(&mut self) {
+        if self.panels.open_kind() == Some(PanelKind::MediaDl) {
+            let tag = self.panels.tag(windypill_core::panel::mediadl::TAG_STATE);
+            let state = self.media.clone();
+            self.panels.posted(tag, Box::new(state), &mut self.island);
+        }
+    }
+
+    fn media_start(&mut self, url: String, audio: bool) {
+        let hwnd = self.island.hwnd().0 as isize;
+        match windypill_platform::media_dl::start(hwnd, TAG_MEDIADL, &url, audio) {
+            Ok(()) => self.media = windypill_core::panel::mediadl::DlState::Running(None),
+            Err(why) => {
+                log_line(&format!("mediadl_start_failed {why}"));
+                self.media = windypill_core::panel::mediadl::DlState::Failed;
+                windypill_platform::toast::show("Tải media", why);
+            }
+        }
+        self.paint_pill_clock();
+        self.post_media();
+    }
+
+    fn media_event(&mut self, e: windypill_platform::media_dl::DlEvent) {
+        use windypill_core::panel::mediadl::DlState;
+        use windypill_platform::media_dl::DlEvent;
+        match e {
+            DlEvent::Progress(p) => self.media = DlState::Running(Some(p)),
+            DlEvent::Finished { cancelled: true, .. } => self.media = DlState::Idle,
+            DlEvent::Finished { ok, path, .. } => {
+                self.media = if ok { DlState::Done(path) } else { DlState::Failed };
+                windypill_platform::toast::show("Tải media", if ok { "Đã tải" } else { "Tải lỗi" });
+            }
+        }
+        self.paint_pill_clock();
+        self.post_media();
+    }
+
     /// Tool đang chạy được hiện trên pill.
     fn pill_tool(&self) -> Option<PillTool> {
         PillTool::pick(
@@ -1633,6 +1730,8 @@ impl App {
             self.user_deadline.is_some(),
             self.stopwatch.running(),
         )
+        // Lượt tải media đứng sau các tool đang chạy, trước chip hạn mức AI.
+        .or(matches!(self.media, windypill_core::panel::mediadl::DlState::Running(_)).then_some(PillTool::Download))
         // Chip hạn mức AI đứng sau mọi tool đang chạy.
         .or(self.ai_alert.map(|_| PillTool::Ai))
     }
@@ -1669,6 +1768,10 @@ impl App {
                 let watch = self.stopwatch.clone();
                 self.panels.open_from_pill(move || Box::new(StopwatchModel::new(watch, now)), &mut self.island);
             }
+            PillTool::Download => {
+                let model = self.media_model();
+                self.panels.open_from_pill(move || Box::new(model), &mut self.island);
+            }
             PillTool::Ai => {
                 if self.panels.open_kind() != Some(PanelKind::Dashboard) {
                     self.open_dashboard(false, false);
@@ -1692,6 +1795,10 @@ impl App {
                 PillTool::Shutdown => self.shutdown_left().map(windypill_core::pill_clock::badge_text),
                 PillTool::Timer => self.user_timer.as_ref().and_then(|t| t.remaining_secs).map(windypill_core::pill_clock::badge_text),
                 PillTool::Stopwatch => Some(since(self.stopwatch.elapsed(now_ms()))),
+                PillTool::Download => match self.media {
+                    windypill_core::panel::mediadl::DlState::Running(p) => Some(format!("{}%", p.unwrap_or(0))),
+                    _ => None,
+                },
                 PillTool::Ai => self.ai_alert.map(|a| format!("{}%", a.pct)),
             };
             text.map(|t| (tool, t))
@@ -2076,6 +2183,7 @@ impl App {
             Ev::RulerKey => self.measure_screen(),
             Ev::ClockSwipe => self.show_tools(false),
             Ev::PillToolClick => self.open_pill_tool(),
+            Ev::FileDrag(id) => self.file_drag(id),
             Ev::Resume => {
                 if !self.user_visible {
                     log_line("resume_unhide");
@@ -2292,6 +2400,18 @@ impl App {
                 };
                 self.recording_done(tag == TAG_SCREEN_REC, done);
             }
+            Ev::Posted(TAG_SHELF_DROP, payload) => {
+                if let Ok(paths) = payload.downcast::<Vec<String>>() {
+                    let n = paths.len();
+                    windypill_core::panel::shelf::add_paths(&mut self.shelf, *paths);
+                    self.post_shelf();
+                    windypill_platform::toast::show("Kệ file", &format!("Đã thêm {n} file"));
+                }
+            }
+            Ev::Posted(TAG_MEDIADL, payload) => match payload.downcast::<windypill_platform::media_dl::DlEvent>() {
+                Ok(e) => self.media_event(*e),
+                Err(_) => self.media_event(windypill_platform::media_dl::DlEvent::Finished { ok: false, cancelled: false, path: None }),
+            },
             Ev::Posted(TAG_NET_INTERNET, payload) => match payload.downcast::<(u32, Option<bool>)>() {
                 Ok(r) if self.wifi_internet.current(r.0) => self.set_wifi_internet(r.1),
                 Ok(_) => log_line("net_internet_stale"),
@@ -2415,7 +2535,7 @@ fn sys_panel_of(kind: PanelKind) -> Option<SysPanel> {
         PanelKind::Network => Some(SysPanel::Network),
         PanelKind::Bluetooth => Some(SysPanel::Bluetooth),
         PanelKind::Brightness => Some(SysPanel::Brightness),
-        PanelKind::Customize | PanelKind::Dashboard | PanelKind::Colors | PanelKind::Calendar | PanelKind::Downloads | PanelKind::Bookmarks | PanelKind::Stopwatch | PanelKind::Timer | PanelKind::Shutdown | PanelKind::Recorder | PanelKind::Resize | PanelKind::ScreenRecorder | PanelKind::ClipHistory => None,
+        PanelKind::Customize | PanelKind::Dashboard | PanelKind::Colors | PanelKind::Calendar | PanelKind::Downloads | PanelKind::Bookmarks | PanelKind::Stopwatch | PanelKind::Timer | PanelKind::Shutdown | PanelKind::Recorder | PanelKind::Resize | PanelKind::ScreenRecorder | PanelKind::ClipHistory | PanelKind::Shelf | PanelKind::MediaDl => None,
     }
 }
 
@@ -2639,6 +2759,7 @@ fn run(
     island.on_panel_input(Box::new(|i| push(Ev::Panel(i))));
     island.on_clock_swipe(Box::new(|| push(Ev::ClockSwipe)));
     island.on_pill_tool(Box::new(|| push(Ev::PillToolClick)));
+    island.on_file_drag(Box::new(|id| push(Ev::FileDrag(id))));
     island.on_panel_closed(Box::new(|| push(Ev::PanelClosed)));
     island.on_wheel(Box::new(|hit, delta| push(Ev::Wheel(hit, delta))));
     island.on_panel_hover(Box::new(|id| push(Ev::ThumbHover(id))));
@@ -2851,7 +2972,7 @@ fn run(
     let tray = tray?;
     log_line("stage=tray_started");
 
-    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, capturing: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, pill_thumbs: Vec::new(), capture_hidden: None, board: windypill_platform::load_board(), files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new(), toast_pending: false, user_timer: None, prefs: load_prefs(), user_deadline: None, shutdown_at: None, stopwatch: Stopwatch::default(), rec: RecState::default(), screen_rec: Default::default(), cluster_keys: Vec::new(), colors: ColorHistory::default(), ocr_busy: false, ai_alert: None };
+    let mut app = App { island, appbar, tray, monitor, scale, user_visible: true, fullscreen: false, text_focus: false, capturing: false, logged_icon_count: 0, reshown_count: 0, chord: None, app_icons: AppIcons::default(), sys_items: Vec::new(), sys_svgs: Vec::new(), volume: None, look, tray_menu_watch: None, panels: Panels::new(system_opener(hwnd.0 as isize)), bt_present: false, bt_state: None, bt_reading: false, bt_dirty: false, wifi_internet: WifiInternet::default(), panel_timer: None, list: AppList::new(), watch, seeding: false, seeded_once: false, reseed_again: false, last_seed: None, windows_dirty: false, hotkey_ok: false, modules: load_modules(), footer: load_footer(), dash_active: false, hover_pending: None, hover_sent: None, pill_thumbs: Vec::new(), capture_hidden: None, board: windypill_platform::load_board(), files_pending: None, icons: dashboard::IconBook::new(), notifs: Vec::new(), badge_read_at: None, badge_keys: Vec::new(), toast_pending: false, user_timer: None, prefs: load_prefs(), user_deadline: None, shutdown_at: None, stopwatch: Stopwatch::default(), rec: RecState::default(), screen_rec: Default::default(), cluster_keys: Vec::new(), colors: ColorHistory::default(), ocr_busy: false, ai_alert: None, shelf: Vec::new(), media: Default::default() };
     app.refresh_tray();
     app.refresh_system();
     // Icon Bluetooth hiện khi luồng phụ báo có adapter và đọc xong trạng thái (WinRT chặn, không làm chậm khởi động).
@@ -2967,6 +3088,8 @@ fn run(
     // Đang ghi âm / quay mà thoát: đóng file để bản ghi phát được.
     let _ = recorder::stop();
     let _ = screen_recorder::stop();
+    windypill_platform::media_dl::cancel();
+    windypill_platform::file_drop::revoke(hwnd);
 
     // Thứ tự dọn: AppBar → island → khay; taskbar do guard khôi phục ở main.
     // Kết quả việc nền chưa lấy (và bảng đang mở) bỏ trước khi huỷ cửa sổ island.

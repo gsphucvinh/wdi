@@ -11,7 +11,7 @@ use windypill_core::panel::downloads::Download;
 
 const HIDDEN_OR_SYSTEM: u32 = 0x2 | 0x4;
 
-fn folder() -> Option<PathBuf> {
+pub(crate) fn folder() -> Option<PathBuf> {
     unsafe {
         let raw = SHGetKnownFolderPath(&FOLDERID_Downloads, KF_FLAG_DEFAULT, None).ok()?;
         let path = raw.to_string().ok().map(PathBuf::from);

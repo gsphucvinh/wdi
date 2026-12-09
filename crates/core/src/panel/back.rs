@@ -71,4 +71,8 @@ impl PanelModel for WithBack {
     fn worker_failed(&mut self, tag: u32) -> Vec<Action> {
         self.inner.worker_failed(tag)
     }
+
+    fn drag_paths(&self, id: WidgetId) -> Option<Vec<String>> {
+        self.inner.drag_paths(id)
+    }
 }

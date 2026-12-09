@@ -9,7 +9,9 @@ use crate::geometry::Rect;
 /// Rê bao lâu thì hiện (ms).
 pub const TIP_MS: u32 = 500;
 
-const TILES: [(&str, &str); 12] = [
+const TILES: [(&str, &str); 14] = [
+    ("Kệ file", "Thả file vào để giữ tạm, kéo ra app khác sau"),
+    ("Tải media", "Tải link bằng yt-dlp, chỉ nội dung bạn có quyền tải"),
     ("Hẹn giờ", "Bấm để đếm 25 phút, bấm lại để huỷ"),
     ("Giữ máy thức", "Máy và màn hình không tự tắt"),
     ("Text Transform", "Đổi HOA/thường cho chữ vừa copy"),

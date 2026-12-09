@@ -268,6 +268,8 @@ impl Model {
             PanelKind::Recorder => windypill_core::panel::recorder::RecorderModel::new(Default::default(), 0).rows(),
             PanelKind::ScreenRecorder => windypill_core::panel::recorder::RecorderModel::screen(Default::default(), 0).rows(),
             PanelKind::ClipHistory => windypill_core::panel::cliphist::ClipHistoryModel::new().rows(),
+            PanelKind::Shelf => windypill_core::panel::shelf::ShelfModel::new(Vec::new()).rows(),
+            PanelKind::MediaDl => windypill_core::panel::mediadl::MediaDlModel::new(true, "", Default::default(), None).rows(),
             PanelKind::Resize => windypill_core::panel::resize::ResizeModel::default().rows(),
             // Dashboard 1b: demo chưa có (Task 8 vẽ hàng mới).
             PanelKind::Dashboard => Vec::new(),

@@ -31,10 +31,12 @@ pub const RECORDER: ModuleId = ModuleId("recorder");
 pub const RESIZE: ModuleId = ModuleId("resize");
 pub const SCREENREC: ModuleId = ModuleId("screenrec");
 pub const CLIPHIST: ModuleId = ModuleId("cliphist");
+pub const SHELF: ModuleId = ModuleId("shelf");
+pub const MEDIADL: ModuleId = ModuleId("mediadl");
 
 /// Module nhóm Lõi, theo thứ tự mặc định. Lõi chỉ có Ẩn / Ghim.
-pub const CORE: [ModuleId; 26] =
-    [WIFI, BLUETOOTH, VOLUME, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE, TEXTFX, SCREENSHOT, BRIGHTNESS, AUDIO_OUT, AUDIO_IN, OCR, PICKCOLOR, SHUTDOWN, RULER, DOWNLOADS, CLAUDE, BOOKMARKS, STOPWATCH, RECORDER, RESIZE, SCREENREC, CLIPHIST];
+pub const CORE: [ModuleId; 28] =
+    [WIFI, BLUETOOTH, VOLUME, BATTERY, CLOCK, MEDIA, TIMER, MIC, AWAKE, TEXTFX, SCREENSHOT, BRIGHTNESS, AUDIO_OUT, AUDIO_IN, OCR, PICKCOLOR, SHUTDOWN, RULER, DOWNLOADS, CLAUDE, BOOKMARKS, STOPWATCH, RECORDER, RESIZE, SCREENREC, CLIPHIST, SHELF, MEDIADL];
 
 fn is_core(id: ModuleId) -> bool {
     CORE.contains(&id)

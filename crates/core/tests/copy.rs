@@ -13,9 +13,9 @@ use windypill_core::panel::timer::TimerModel;
 use windypill_core::panel::widgets::Row;
 use windypill_core::panel::{Action, PanelInput, PanelModel};
 
-const QUIET: [ModuleId; 15] = [
+const QUIET: [ModuleId; 17] = [
     TIMER, AWAKE, TEXTFX, SCREENSHOT, PICKCOLOR, RULER, DOWNLOADS, CLAUDE, BOOKMARKS, STOPWATCH, RECORDER, RESIZE, SCREENREC,
-    CLIPHIST, SHUTDOWN,
+    CLIPHIST, SHUTDOWN, SHELF, MEDIADL,
 ];
 
 #[test]

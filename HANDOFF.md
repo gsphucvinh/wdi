@@ -1,14 +1,14 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-10 02:01
+Updated: 2026-12-10 02:30
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-1a đã merge `main`; 1b ở `feat/dashboard-modules`; đang ở `feat/1c-modules`, mọi việc tới nay đã commit (`6cb66d1`: tool đợt 12-08, trang AI, UI/UX đợt 1–2); chưa push vì repo chưa có remote.
-700 test xanh; release mới ở `target-1e`; đã xem trên app thật trang Tiện ích và gợi ý khi rê, đúng chỗ.
-Bill chưa thử bản này: 16 điểm ở `docs/spike/test-tong-the.md`.
+1a đã merge `main`; 1b ở `feat/dashboard-modules`; đang ở `feat/1c-modules`; chưa push vì repo chưa có remote. Đã commit tới `6cb66d1`.
+Kệ file và Tải media viết xong, 715 test xanh, CHƯA commit, chưa chạy thử trên app thật; release ở `target-1f` (bản Bill đang chạy vẫn là `target-1e`).
+Bill chưa thử: 16 điểm `docs/spike/test-tong-the.md` và 15 điểm `docs/spike/manual-test-ke-file-tai-media.md`.
 
 ## Decisions
 **Sản phẩm**
@@ -37,6 +37,7 @@ Bill chưa thử bản này: 16 điểm ở `docs/spike/test-tong-the.md`.
 **Module**
 - Image to text: Tesseract (vie+eng) trong tiến trình con `--ocr`, thư mục `ocr\` cạnh exe (not OCR Windows: không đọc tiếng Việt); kết quả mở cửa sổ soạn chữ, không tự ghi clipboard; lấy màu: copy HEX không `#`, lịch sử 10 màu trong RAM; phím `Win+Shift+T/C/M` bắt bằng hook, không `RegisterHotKey`
 - Hẹn tắt máy: `InitiateSystemShutdownExW` không ép đóng app, bấm lại ô để huỷ
+- Kệ file: chỉ đường dẫn trong RAM (tối đa 12); thả vào island bằng OLE `IDropTarget`, kéo ra bằng `DoDragDrop` (`platform/file_drop.rs`). Tải media: Bill tự đặt `yt-dlp.exe` vào `tools\` cạnh exe (not tự tải, not đóng gói), một lượt tải, chip % xanh dương trên pill, lưu `Downloads\WindyPill`
 - Bỏ hẳn Ghim cửa sổ và đổi tên file hàng loạt; chụp thường dùng Snip; chụp cuộn web cần spec riêng; thời tiết: icon + nhiệt độ phải đồng hồ (nguồn xem Open)
 - Trang AI vẽ từ `core::ai::AiSnapshot` (thêm AI mới = viết bộ đọc ở `platform`); % hạn mức tính bằng đơn vị quy đổi (`Tokens::units`) + "Hiệu chỉnh"; chip pill từ 80%, theo dõi log không timer (not status line: app desktop không chạy; not gọi API: cần mạng)
 - Trước khi build tính năng có UI viết hành vi cho Bill duyệt (đợt 12-08 Bill cho làm không hỏi); build release một lần, Bill thử tay ≤ 16 điểm; chỉ commit khi Bill bảo
@@ -47,15 +48,14 @@ Bill chưa thử bản này: 16 điểm ở `docs/spike/test-tong-the.md`.
 3. [~] 1b + 1c + 1d · dashboard, ô lõi, app trên pill, folder — còn Bill thử, merge
 4. [~] Module đã viết (OCR, lấy màu, hẹn tắt máy, đợt 12-08, trang AI) — đã commit, còn Bill thử tay
 5. [ ] "Chỉnh ảnh" đợt 2 (bút, mũi tên, khung, tô sáng, chữ, số, che) — spec `docs/superpowers/specs/2026-12-09-chinh-anh-design.md`
-6. [ ] Còn trong `WDI — Overall Plan.md`: kệ file, status line Claude, chụp cuộn web, tải media, thời tiết
+6. [~] Còn trong `WDI — Overall Plan.md`: kệ file, tải media viết xong (chờ Bill thử); còn chụp cuộn web (cần spec), thời tiết (xem Open); status line Claude đã bỏ
 7. [ ] Giai đoạn 2 · Thay taskbar
 8. [ ] Phát hành · plan UI/UX: đợt 1, 2 xong code, còn đợt 3 (chưa duyệt) và 8 cổng test · trang cài đặt, đóng gói (kèm `ocr\`, `VCRUNTIME140*.dll`, `MSVCP140.dll`), thử máy sạch
 
 ## Next session
-1. Chờ Bill thử 16 điểm trong `docs/spike/test-tong-the.md`, sửa lỗi Bill báo (viết test trước)
+1. Chờ Bill thử 15 điểm Kệ file/Tải media và 16 điểm `docs/spike/test-tong-the.md`, sửa lỗi Bill báo (viết test trước); rủi ro lớn nhất: thả/kéo file OLE chưa thấy chạy thật
 2. Chạy cổng test 1–4 của `docs/superpowers/plans/2026-12-09-ui-ux-truoc-dong-goi.md` (mục "Plan test")
-3. Push khi Bill cho URL remote; merge 1b, 1c khi Bill bảo
-4. Hỏi Bill có làm đợt 3 không (lần đầu mở, icon và phiên bản exe, tương phản, phím)
+3. Push khi Bill cho URL remote; merge 1b, 1c khi Bill bảo; hỏi Bill có làm đợt 3 UI/UX không (lần đầu mở, icon, phiên bản exe, tương phản, phím)
 
 ## Open
 - Repo chưa có remote (`git remote -v` trống) và máy chưa cài `gh`: cần URL repo để push. Chặn push, merge.
@@ -69,7 +69,7 @@ Bill chưa thử bản này: 16 điểm ở `docs/spike/test-tong-the.md`.
 - Transcript Claude chỉ ghi hạn mức (`quotaLimits`) khi bị chặn; hiệu chỉnh lưu ở `%LOCALAPPDATA%\WindyPill\ai-limits.txt`; số thật của gói để đối chiếu: tool `get_usage` của app Claude
 - Tự thử UI: computer-use không cấp quyền cho exe chưa cài; `PostMessage` tới cửa sổ lớp `WindyPillIsland` (`WM_HOTKEY` id 0x5750, `WM_KEYDOWN`, `WM_CHAR`) rồi chụp đúng vùng cửa sổ đó bằng `CopyFromScreen` (`PrintWindow` ra đen); hotkey giả chỉ giành được focus ở lần mở đầu sau khi khởi động app; chuột giả làm bảng tự đóng khi rời màn gõ chữ: không phải lỗi app
 - Git Bash hỏng fork: dùng PowerShell; file nguồn CRLF (file mới đợt này LF); commit message ghi file UTF-8 không BOM rồi `git commit -F`; trong chuỗi nháy kép PowerShell backtick bị ăn, chèn mã phải nhân đôi
-- Không `Stop-Process` WindyPill: set event `Local\WindyPill.Quit`; build `--target-dir target-1e` (thoát app trước); không `cargo clean`; release vào thư mục mới phải chạy `tools\ocr\fetch.ps1 -Out <thư mục exe>\ocr` (tải ~10 MB)
+- Không `Stop-Process` WindyPill: set event `Local\WindyPill.Quit`; app đang chạy khoá exe nên build release vào thư mục mới (`target-1f`, chép `ocr\` từ `target-1e\release`) thay vì bắt Bill thoát; lệnh cargo chạy qua `cmd /c "cargo ... 2>&1"` (PowerShell 5.1 báo lỗi giả vì stderr); không `cargo clean`; release vào thư mục mới phải chạy `tools\ocr\fetch.ps1 -Out <thư mục exe>\ocr` (tải ~10 MB)
 - Hook LL: PowerToys khởi động sau có thể giành phím; phím tiêm cho qua nên không tự test được phím tắt hook; Ctrl+Alt+Space bị app khác giữ
 - Không dùng `f32::clamp` với cận tính ra; callback hệ thống bọc `worker::guard_callback`; timer island mới phải khác 1–6, 8–10 và thêm vào bộ lọc `WM_TIMER` của `wndproc` (từng sót 6 và 8); `TAG_*` không trùng nhau giữa `panel/*.rs` (0x0F10–0x0F90 đã dùng); `Clipboard` WinRT phải gọi từ luồng STA (MTA trả 0x8000001D)
 - Thêm ô mới: sửa `registry.rs`, `core_modules.rs`, `dashboard.rs`, `PanelKind` + `geometry.rs` + `main.rs`, `Action` mới thêm vào danh sách chuyển tiếp ở `panels.rs`; 4 file test liệt kê ô; thêm trang: 3 file test đếm số trang (cả `panels.rs`); ô gõ trong bảng ngoài dashboard dùng `Row::Search` (bảng phải đủ ngắn để không cuộn)

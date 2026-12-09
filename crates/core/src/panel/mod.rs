@@ -14,7 +14,9 @@ pub mod colors;
 pub mod customize;
 pub mod dashboard;
 pub mod layout;
+pub mod mediadl;
 pub mod notice;
+pub mod shelf;
 pub mod stopwatch;
 pub mod recorder;
 pub mod resize;
@@ -66,6 +68,10 @@ pub enum PanelKind {
     ScreenRecorder,
     /// Lịch sử Win+V (chỉ chữ).
     ClipHistory,
+    /// Kệ file: giữ tạm file để kéo sang app khác (mở từ ô Kệ file).
+    Shelf,
+    /// Tải video / âm thanh từ link bằng yt-dlp (mở từ ô Tải media hoặc chip trên pill).
+    MediaDl,
     /// Bảng Tuỳ chỉnh nhanh (mở từ menu chuột phải).
     Customize,
     /// Dashboard nhiều trang (1b): rộng `geometry::DASHBOARD_WIDTH_DIP`, mở bằng bấm viên thuốc hoặc Alt+Space.
@@ -338,6 +344,14 @@ pub enum Action {
     ReadFill,
     /// Lưu tuỳ chọn hiện ngày và thứ tự trang (HKCU\Software\WindyPill).
     SavePrefs(dashboard::UiPrefs),
+    /// Bỏ một file khỏi Kệ file (app giữ danh sách thật).
+    ShelfRemove(String),
+    /// Xoá hết Kệ file.
+    ShelfClear,
+    /// Tải link bằng yt-dlp: `audio` = chỉ âm thanh.
+    MediaDownload { url: String, audio: bool },
+    /// Dừng lượt tải media đang chạy.
+    MediaCancel,
 }
 
 /// `Some("<redacted>")` thay cho mật khẩu thật.
@@ -442,6 +456,13 @@ impl fmt::Debug for Action {
             Self::TransformClipboard(c) => f.debug_tuple("TransformClipboard").field(c).finish(),
             Self::ReadFill => f.write_str("ReadFill"),
             Self::SavePrefs(p) => f.debug_tuple("SavePrefs").field(p).finish(),
+            // Đường dẫn file và link là riêng tư.
+            Self::ShelfRemove(_) => f.write_str("ShelfRemove(<redacted>)"),
+            Self::ShelfClear => f.write_str("ShelfClear"),
+            Self::MediaDownload { audio, .. } => {
+                f.debug_struct("MediaDownload").field("url", &"<redacted>").field("audio", audio).finish()
+            }
+            Self::MediaCancel => f.write_str("MediaCancel"),
         }
     }
 }
@@ -488,5 +509,9 @@ pub trait PanelModel {
     /// Việc nền `tag` panic hoặc không chạy được (thay cho kết quả). Mặc định bỏ qua.
     fn worker_failed(&mut self, _tag: u32) -> Vec<Action> {
         Vec::new()
+    }
+    /// Kéo widget `id` ra khỏi bảng thả vào app khác: các file mang theo (`None` = widget không kéo ra được).
+    fn drag_paths(&self, _id: WidgetId) -> Option<Vec<String>> {
+        None
     }
 }

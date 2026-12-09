@@ -1,6 +1,6 @@
 //! Tool đang chạy hiện trên pill cạnh đồng hồ: mỗi tool một icon, một màu, một bảng để bấm vào.
 
-use crate::module::{countdown_text, CLAUDE_SVG, RECORDER_SVG, SCREENREC_SVG, SHUTDOWN_SVG, STOPWATCH_SVG, TIMER_SVG};
+use crate::module::{countdown_text, MEDIADL_SVG, CLAUDE_SVG, RECORDER_SVG, SCREENREC_SVG, SHUTDOWN_SVG, STOPWATCH_SVG, TIMER_SVG};
 use crate::panel::PanelKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -10,6 +10,8 @@ pub enum PillTool {
     Shutdown,
     Timer,
     Stopwatch,
+    /// Đang tải media (chip phần trăm).
+    Download,
     /// Hạn mức AI sắp hết (chip phần trăm).
     Ai,
 }
@@ -40,6 +42,7 @@ impl PillTool {
             Self::Shutdown => PanelKind::Shutdown,
             Self::Timer => PanelKind::Timer,
             Self::Stopwatch => PanelKind::Stopwatch,
+            Self::Download => PanelKind::MediaDl,
             Self::Ai => PanelKind::Dashboard,
         }
     }
@@ -52,6 +55,7 @@ impl PillTool {
             Self::Shutdown => (0x8E, 0x3F, 0xD6),
             Self::Timer => (0xFF, 0x9F, 0x0A),
             Self::Stopwatch => (0x30, 0xD1, 0x58),
+            Self::Download => (0x0A, 0x84, 0xFF),
             Self::Ai => (0xFA, 0xB2, 0x19),
         }
     }
@@ -59,7 +63,7 @@ impl PillTool {
     /// Màu chữ và icon trên nền đó (badge đọc được trên mọi theme).
     pub fn ink(self) -> (u8, u8, u8) {
         match self {
-            Self::ScreenRecorder | Self::Shutdown => (0xFF, 0xFF, 0xFF),
+            Self::ScreenRecorder | Self::Shutdown | Self::Download => (0xFF, 0xFF, 0xFF),
             Self::Recorder | Self::Timer | Self::Stopwatch | Self::Ai => (0x1C, 0x1C, 0x1E),
         }
     }
@@ -72,6 +76,7 @@ impl PillTool {
             Self::Shutdown => SHUTDOWN_SVG,
             Self::Timer => TIMER_SVG,
             Self::Stopwatch => STOPWATCH_SVG,
+            Self::Download => MEDIADL_SVG,
             Self::Ai => CLAUDE_SVG,
         };
         let (r, g, b) = self.ink();

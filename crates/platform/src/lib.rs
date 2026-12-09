@@ -19,6 +19,8 @@ pub mod image_io;
 pub mod image_resize;
 pub mod keyhook;
 pub mod downloads;
+pub mod file_drop;
+pub mod media_dl;
 pub mod app_volume;
 pub mod bookmarks_file;
 pub mod claude_logs;

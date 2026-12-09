@@ -149,7 +149,7 @@ fn page_wheel_bounds() {
     assert_eq!(m.page(), 0);
     m.input(PanelInput::Page(1));
     assert_eq!(m.page(), 1);
-    assert!(tiles(&m).0.len() == 25);
+    assert!(tiles(&m).0.len() == 27);
     // Trang 3 = Thông báo: vào trang thì xin đọc thông báo; lăn tiếp thì về trang đầu.
     assert_eq!(m.input(PanelInput::Page(1)), vec![Action::ReadFill]);
     assert_eq!(m.page(), 2);
@@ -556,7 +556,7 @@ fn tile_click_opens_panel() {
             ("Dấu trang", ""),
             ("Bấm giờ", ""),
             ("Ghi âm", ""),
-            ("Chỉnh ảnh", ""), ("Quay màn hình", ""), ("Clipboard", ""),
+            ("Chỉnh ảnh", ""), ("Quay màn hình", ""), ("Clipboard", ""), ("Kệ file", ""), ("Tải media", ""),
         ]
     );
     assert_eq!(m.input(PanelInput::Click(tile_id(0))), vec![Action::OpenPanel(PanelKind::Network)]);
@@ -622,7 +622,7 @@ fn secondary_tile_menu_and_unpin_saves() {
     // Kéo Pin tới trước Âm lượng.
     let a = m.input(PanelInput::Drop { src: tile_id(3), to: DropSpot::Before(tile_id(2)) });
     assert!(matches!(a.as_slice(), [Action::SaveBoard(_)]));
-    assert_eq!(tiles(&m).0.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Wi-Fi", "Bluetooth", "Pin", "Âm lượng", "Đồng hồ", "Nhạc", "Hẹn giờ", "Giữ máy thức", "Text Transform", "Chụp màn hình", "Độ sáng", "Audio out", "Audio in", "Image to text", "Lấy màu", "Hẹn tắt máy", "Thước đo", "Tải xuống", "Claude", "Dấu trang", "Bấm giờ", "Ghi âm", "Chỉnh ảnh", "Quay màn hình", "Clipboard"]);
+    assert_eq!(tiles(&m).0.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), vec!["Wi-Fi", "Bluetooth", "Pin", "Âm lượng", "Đồng hồ", "Nhạc", "Hẹn giờ", "Giữ máy thức", "Text Transform", "Chụp màn hình", "Độ sáng", "Audio out", "Audio in", "Image to text", "Lấy màu", "Hẹn tắt máy", "Thước đo", "Tải xuống", "Claude", "Dấu trang", "Bấm giờ", "Ghi âm", "Chỉnh ảnh", "Quay màn hình", "Clipboard", "Kệ file", "Tải media"]);
     let mut expect = ModuleLayout::default_core();
     // Bỏ ghim Bluetooth: ô biến mất, ô `+` hiện.
     m.input(PanelInput::Secondary(tile_id(1)));
@@ -630,13 +630,13 @@ fn secondary_tile_menu_and_unpin_saves() {
     expect.unpin(BLUETOOTH);
     assert!(matches!(a.as_slice(), [Action::SaveModules(l), Action::SaveBoard(_)] if *l == expect));
     let (t, plus) = tiles(&m);
-    assert_eq!(t.len(), 24);
+    assert_eq!(t.len(), 26);
     assert_eq!(plus, Some(PLUS));
     // Thả lên chính mình: không có gì để lưu.
     assert!(m.input(PanelInput::Drop { src: tile_id(0), to: DropSpot::Onto(tile_id(0)) }).is_empty());
     // Chọn menu khi không có ô đích (menu đã dùng): bỏ qua.
     assert!(m.input(PanelInput::TileMenuPick(TileCmd::Unpin)).is_empty());
-    assert_eq!(tiles(&m).0.len(), 24);
+    assert_eq!(tiles(&m).0.len(), 26);
 }
 
 #[test]

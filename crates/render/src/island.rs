@@ -35,7 +35,7 @@ use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, Ope
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_BACK,
+    GetAsyncKeyState, GetKeyState, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_LBUTTON, VK_BACK,
     VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_RETURN, VK_RIGHT, VK_TAB, VK_UP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -288,6 +288,8 @@ enum Out {
     ClockSwipe,
     /// Bấm vào số của tool đang chạy cạnh đồng hồ.
     PillTool,
+    /// Kéo một widget của Kệ file ra khỏi island (app đưa file cho OLE kéo thả).
+    FileDrag(WidgetId),
     /// Widget của bảng dưới con trỏ đổi (`None` = không trên widget nào / rời island).
     Hover(Option<WidgetId>),
     /// Island tự bỏ dải thumbnail mà app không yêu cầu (đổi DPI / màn hình, mọi cửa sổ đích đã đóng, đăng ký thất
@@ -307,6 +309,7 @@ struct Callbacks {
     on_context_menu: Option<Box<dyn FnMut(i32, i32)>>,
     on_clock_swipe: Option<Box<dyn FnMut()>>,
     on_pill_tool: Option<Box<dyn FnMut()>>,
+    on_file_drag: Option<Box<dyn FnMut(WidgetId)>>,
     on_hover: Option<Box<dyn FnMut(Option<WidgetId>)>>,
     hook: Option<MessageHook>,
 }
@@ -407,6 +410,8 @@ struct Inner {
     swipe_played: bool,
     swipe_fx: Option<SwipeFx>,
     tile_drag: Option<TileDrag>,
+    /// Đang giữ chuột trái trên widget của Kệ file: (widget, chỗ nhấn). Kéo xa thì thành Out::FileDrag.
+    file_drag: Option<(WidgetId, (i32, i32))>,
     glide: Option<Glide>,
     /// Món vừa thả (khoá ô, con trỏ lúc thả): hàng mới tới thì nó bay từ con trỏ về chỗ.
     dropped: Option<(String, (i32, i32))>,
@@ -1866,6 +1871,17 @@ impl Inner {
             }
             return;
         }
+        if let Some((id, from)) = self.file_drag {
+            let far = ((x - from.0) as f32).hypot((y - from.1) as f32) > DRAG_DIP * self.scale;
+            if unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) } >= 0 {
+                self.file_drag = None;
+            } else if far {
+                self.file_drag = None;
+                self.pressed = None;
+                self.outbox.push_back(Out::FileDrag(id));
+                return;
+            }
+        }
         if let Some(mut d) = self.tile_drag {
             d.at = (x, y);
             let (dx, dy) = ((x - d.from.0) as f32, (y - d.from.1) as f32);
@@ -2029,6 +2045,10 @@ impl Inner {
             }
         }
         self.pressed = Some((button, hit));
+        self.file_drag = match hit {
+            Hit::Panel(id) if button == MouseButton::Left && self.state == PillState::Panel(PanelKind::Shelf) => Some((id, (x, y))),
+            _ => None,
+        };
         if matches!(hit, Hit::Panel(_)) {
             self.redraw();
         }
@@ -2168,6 +2188,7 @@ impl Inner {
     }
 
     fn on_up(&mut self, button: MouseButton, x: i32, y: i32) {
+        self.file_drag = None;
         if button == MouseButton::Left {
             if let Some(from) = self.swipe.take() {
                 unsafe {
@@ -2593,6 +2614,7 @@ impl Shared {
             Out::ContextMenu(x, y) => invoke!(on_context_menu, |f| f(x, y)),
             Out::ClockSwipe => invoke!(on_clock_swipe, |f| f()),
             Out::PillTool => invoke!(on_pill_tool, |f| f()),
+            Out::FileDrag(id) => invoke!(on_file_drag, |f| f(id)),
             Out::Hover(id) => invoke!(on_hover, |f| f(id)),
             Out::ThumbsGone => invoke!(on_thumbs_gone, |f| f()),
         }
@@ -2746,6 +2768,7 @@ impl Island {
                     swipe_played: false,
                     swipe_fx: None,
                     tile_drag: None,
+                    file_drag: None,
                     glide: None,
                     dropped: None,
                     cursor: None,
@@ -3201,6 +3224,11 @@ impl Island {
     }
 
     /// Vuốt sang phải (từ 40 DIP) bắt đầu trên đồng hồ.
+    /// Kéo một dòng của Kệ file ra ngoài (chuột trái giữ và kéo quá ngưỡng).
+    pub fn on_file_drag(&mut self, f: Box<dyn FnMut(WidgetId)>) {
+        self.shared.cbs.borrow_mut().on_file_drag = Some(f);
+    }
+
     pub fn on_pill_tool(&mut self, f: Box<dyn FnMut()>) {
         self.shared.cbs.borrow_mut().on_pill_tool = Some(f);
     }

@@ -460,6 +460,11 @@ impl Panels {
         self.return_to
     }
 
+    /// File mang theo khi kéo widget id của bảng đang mở ra ngoài (Kệ file).
+    pub fn drag_paths(&self, id: windypill_core::panel::WidgetId) -> Option<Vec<String>> {
+        self.model.as_ref()?.drag_paths(id)
+    }
+
     /// Một ô nhập của bảng đang nhận chữ.
     pub fn typing(&self) -> bool {
         self.model.as_ref().is_some_and(|m| m.focused_input().is_some())
@@ -911,6 +916,10 @@ impl Panels {
                 | Action::CopyClip(_)
                 | Action::ResizeImages { .. }
                 | Action::Stopwatch(_)
+                | Action::ShelfRemove(_)
+                | Action::ShelfClear
+                | Action::MediaDownload { .. }
+                | Action::MediaCancel
                 | Action::SetPowerMode(_)
                 // Dashboard (1b): Task 9 xử lý ở lớp app; tới lúc đó chỉ xếp hàng.
                 | Action::LoadApps

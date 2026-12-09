@@ -25,7 +25,7 @@ use crate::module::search::{
 };
 use crate::module::{
     commands, fold, is_running, tile, title, ClipState, Cmd, CommandSpec, MediaCmd, TextCase, ModuleId, ModuleLayout, SnapshotFill, SysSnapshot,
-    BoardDrop, BoardItem, BoardKey, GroupCmd, ToolBoard, ToolGroup, TileCmd, TileSpec, TimerInfo, Brightness, AUDIO_IN, AUDIO_OUT, BATTERY, BLUETOOTH, BRIGHTNESS, SCREENSHOT, OCR, PICKCOLOR, SHUTDOWN, shutdown_minutes, AWAKE, CLOCK, MEDIA, MIC, TEXTFX, TIMER, TIMER_DEFAULT_MIN, VOLUME, WIFI, RULER, DOWNLOADS, CLAUDE, BOOKMARKS, STOPWATCH, RECORDER, RESIZE, SCREENREC, CLIPHIST,
+    BoardDrop, BoardItem, BoardKey, GroupCmd, ToolBoard, ToolGroup, TileCmd, TileSpec, TimerInfo, Brightness, AUDIO_IN, AUDIO_OUT, BATTERY, BLUETOOTH, BRIGHTNESS, SCREENSHOT, OCR, PICKCOLOR, SHUTDOWN, shutdown_minutes, AWAKE, CLOCK, MEDIA, MIC, TEXTFX, TIMER, TIMER_DEFAULT_MIN, VOLUME, WIFI, RULER, DOWNLOADS, CLAUDE, BOOKMARKS, STOPWATCH, RECORDER, RESIZE, SCREENREC, CLIPHIST, SHELF, MEDIADL,
 };
 
 /// `TAG_FILL`: `SnapshotFill` đọc ở luồng phụ khi dashboard mở.
@@ -1030,6 +1030,8 @@ impl DashboardModel {
             RESIZE => vec![Action::OpenPanel(PanelKind::Resize)],
             SCREENREC => vec![Action::OpenPanel(PanelKind::ScreenRecorder)],
             CLIPHIST => vec![Action::OpenPanel(PanelKind::ClipHistory)],
+            SHELF => vec![Action::OpenPanel(PanelKind::Shelf)],
+            MEDIADL => vec![Action::OpenPanel(PanelKind::MediaDl)],
             // Đang hẹn: chạm là huỷ ngay. Chưa hẹn: mở màn chọn giờ.
             SHUTDOWN if self.snapshot.shutdown_at.is_some() => self.shutdown_cmd(None),
             SHUTDOWN => {
