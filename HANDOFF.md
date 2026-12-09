@@ -1,14 +1,14 @@
 # HANDOFF — WindyPill
-Updated: 2026-12-10 01:58
+Updated: 2026-12-10 02:01
 
 ## Goal
 WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar và PowerToys, chạy nền rất nhẹ, offline, khởi động cùng Windows.
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-1a đã merge `main`; 1b ở `feat/dashboard-modules`; đang đứng ở `feat/1c-modules` (commit f18cabe), mọi thứ sau đó chưa commit.
-Tối 12-08 thêm: ghi âm, máy tính + địa chỉ web trong ô tìm, dấu trang, đổi cỡ ảnh, quay màn hình, lịch sử clipboard, bấm giờ, Claude (token + context), thước đo, lịch, tải xuống, âm lượng từng app, ảnh bìa, ↑/↓ cuộn — Bill chưa thử.
-12-09: trang AI xong; đã sửa 17 lỗi UI/UX (đợt 1), rút gọn chữ và thêm gợi ý khi rê (đợt 2); 700 test xanh, release mới ở `target-1e`; đã xem ảnh trang Tiện ích và gợi ý khi rê trên app thật, đúng chỗ. Bill chưa thử.
+1a đã merge `main`; 1b ở `feat/dashboard-modules`; đang ở `feat/1c-modules`, mọi việc tới nay đã commit (`6cb66d1`: tool đợt 12-08, trang AI, UI/UX đợt 1–2); chưa push vì repo chưa có remote.
+700 test xanh; release mới ở `target-1e`; đã xem trên app thật trang Tiện ích và gợi ý khi rê, đúng chỗ.
+Bill chưa thử bản này: 16 điểm ở `docs/spike/test-tong-the.md`.
 
 ## Decisions
 **Sản phẩm**
@@ -45,7 +45,7 @@ Tối 12-08 thêm: ghi âm, máy tính + địa chỉ web trong ô tìm, dấu t
 1. [~] Giai đoạn 0 · Spike → Cổng A (Win10) — còn thử tay 7–15 của Task 11, báo cáo `phase0-results.md`
 2. [x] Overlay + tự ẩn; 1a · Bảng hệ thống
 3. [~] 1b + 1c + 1d · dashboard, ô lõi, app trên pill, folder — còn Bill thử, merge
-4. [~] Module đã viết (OCR, lấy màu, hẹn tắt máy, đợt 12-08, trang AI) — còn test tổng thể, commit
+4. [~] Module đã viết (OCR, lấy màu, hẹn tắt máy, đợt 12-08, trang AI) — đã commit, còn Bill thử tay
 5. [ ] "Chỉnh ảnh" đợt 2 (bút, mũi tên, khung, tô sáng, chữ, số, che) — spec `docs/superpowers/specs/2026-12-09-chinh-anh-design.md`
 6. [ ] Còn trong `WDI — Overall Plan.md`: kệ file, status line Claude, chụp cuộn web, tải media, thời tiết
 7. [ ] Giai đoạn 2 · Thay taskbar
@@ -54,10 +54,11 @@ Tối 12-08 thêm: ghi âm, máy tính + địa chỉ web trong ô tìm, dấu t
 ## Next session
 1. Chờ Bill thử 16 điểm trong `docs/spike/test-tong-the.md`, sửa lỗi Bill báo (viết test trước)
 2. Chạy cổng test 1–4 của `docs/superpowers/plans/2026-12-09-ui-ux-truoc-dong-goi.md` (mục "Plan test")
-3. Commit khi Bill bảo, rồi merge 1b, 1c
+3. Push khi Bill cho URL remote; merge 1b, 1c khi Bill bảo
 4. Hỏi Bill có làm đợt 3 không (lần đầu mở, icon và phiên bản exe, tương phản, phím)
 
 ## Open
+- Repo chưa có remote (`git remote -v` trống) và máy chưa cài `gh`: cần URL repo để push. Chặn push, merge.
 - Phát hành thương mại thì có ký số không? (quyết định đang có: cá nhân, không ký). Chặn phát hành.
 - Thời tiết cần mạng, trái "0 request mạng": nguồn nào, cập nhật bao lâu, vị trí từ đâu? Chặn thời tiết.
 - Khay thiếu app không đăng ký lại sau TaskbarCreated: đề xuất đọc toolbar khay Explorer — chờ duyệt. Chặn giai đoạn 2.
