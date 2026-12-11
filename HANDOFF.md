@@ -6,7 +6,7 @@ WindyPill: thanh "Dynamic Island" ở mép trên màn hình, thay hẳn taskbar 
 Xong khi Bill ẩn hẳn taskbar, gỡ PowerToys mà vẫn dùng máy bình thường hằng ngày.
 
 ## Status
-1a đã merge `main`; 1b ở `feat/dashboard-modules`; đang ở `feat/1c-modules`; chưa push vì repo chưa có remote. Cây làm việc đã commit hết (mới nhất: feat(1h) Chỉnh ảnh).
+1a đã merge `main`; 1b ở `feat/dashboard-modules`; đang ở `feat/1c-modules`; đã push lên `origin` = `https://github.com/gsphucvinh/wdi.git` (`main` và 3 nhánh `feat/*`). Cây làm việc đã commit hết (mới nhất: feat(1h) Chỉnh ảnh).
 Chỉnh ảnh (đợt 2, 3, hai vòng góp ý) viết xong, 752 test xanh, đã commit; đang chạy `target-1j`; Bill chưa phản hồi về thanh công cụ mới. Bill chưa thử hết: 17 điểm `manual-test-chinh-anh-dot-3.md`, 15 điểm `manual-test-ke-file-tai-media.md`, 16 điểm `test-tong-the.md` (cùng thư mục `docs/spike`).
 
 ## Decisions
@@ -53,10 +53,9 @@ Chỉnh ảnh (đợt 2, 3, hai vòng góp ý) viết xong, 752 test xanh, đã 
 1. Hỏi Bill thanh công cụ Chỉnh ảnh đã ổn chưa; sửa nếu cần (`core/image_edit.rs::tool_row`, `tween`; vẽ ở `render/image_window.rs`)
 2. Sửa lỗi thả file vào Kệ file: `platform/file_drop.rs::register` không được gọi ở đâu (`apps/windypill/src/main.rs` chỉ gọi `drag_out`, `revoke`); gọi nó trong `run()` cạnh chỗ tạo island, xử lý tag nhận được, rồi nhờ Bill thử
 3. Chạy cổng test 1–4 của `docs/superpowers/plans/2026-12-09-ui-ux-truoc-dong-goi.md` (mục "Plan test")
-4. Push khi Bill cho URL remote; merge 1b, 1c khi Bill bảo; hỏi Bill có làm đợt 3 UI/UX không (lần đầu mở, icon, phiên bản exe, tương phản, phím)
+4. Merge 1b, 1c khi Bill bảo; hỏi Bill có làm đợt 3 UI/UX không (lần đầu mở, icon, phiên bản exe, tương phản, phím)
 
 ## Open
-- Repo chưa có remote (`git remote -v` trống) và máy chưa cài `gh`: cần URL repo để push. Chặn push, merge.
 - Phát hành thương mại thì có ký số không? (quyết định đang có: cá nhân, không ký). Chặn phát hành.
 - Thời tiết cần mạng, trái "0 request mạng": nguồn nào, cập nhật bao lâu, vị trí từ đâu? Chặn thời tiết.
 - Khay thiếu app không đăng ký lại sau TaskbarCreated: đề xuất đọc toolbar khay Explorer — chờ duyệt. Chặn giai đoạn 2.
