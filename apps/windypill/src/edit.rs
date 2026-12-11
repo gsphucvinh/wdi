@@ -100,6 +100,8 @@ fn edit(source: Option<PathBuf>) -> Result<(), String> {
     let hooks = Hooks {
         copy: Box::new(image_io::copy),
         save: Box::new(move |picture| save(picture, source.as_deref())),
+        pick: Box::new(|| image_io::pick_images().first().map(|path| image_io::load_file(Path::new(path)))),
+        paste: Box::new(image_io::load_clipboard),
     };
     image_window::run(&title, picture, hooks).map_err(|e| windypill_platform::plain_error("Không mở được cửa sổ", &e))
 }

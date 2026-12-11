@@ -60,14 +60,14 @@ pub fn square_pixels(bytes: &[u8]) -> windows::core::Result<Vec<u8>> {
     }
 }
 
-/// `HICON` từ pixel `SIDE`×`SIDE` (người gọi `DestroyIcon`).
-fn icon_from_pixels(px: &[u8]) -> Option<HICON> {
+/// `HICON` từ pixel BGRA `side`×`side` (người gọi `DestroyIcon`).
+pub(crate) fn icon_from_pixels(px: &[u8], side: u32) -> Option<HICON> {
     unsafe {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: SIDE as i32,
-                biHeight: -(SIDE as i32),
+                biWidth: side as i32,
+                biHeight: -(side as i32),
                 biPlanes: 1,
                 biBitCount: 32,
                 biCompression: BI_RGB.0,
@@ -82,8 +82,8 @@ fn icon_from_pixels(px: &[u8]) -> Option<HICON> {
         let color = color.ok()?;
         std::slice::from_raw_parts_mut(bits as *mut u8, px.len()).copy_from_slice(px);
         // Mặt nạ toàn 0: độ trong suốt lấy từ kênh alpha của ảnh màu.
-        let zeros = vec![0u8; (SIDE.div_ceil(16) * 2 * SIDE) as usize];
-        let mask = CreateBitmap(SIDE as i32, SIDE as i32, 1, 1, Some(zeros.as_ptr() as *const _));
+        let zeros = vec![0u8; (side.div_ceil(16) * 2 * side) as usize];
+        let mask = CreateBitmap(side as i32, side as i32, 1, 1, Some(zeros.as_ptr() as *const _));
         let icon = CreateIconIndirect(&ICONINFO { fIcon: true.into(), xHotspot: 0, yHotspot: 0, hbmMask: mask, hbmColor: color });
         let _ = DeleteObject(color.into());
         let _ = DeleteObject(mask.into());
@@ -96,7 +96,7 @@ pub fn icon() -> Option<HICON> {
     let initialised = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok();
     let inner = || -> windows::core::Result<Option<HICON>> {
         let Some(bytes) = thumbnail_bytes()? else { return Ok(None) };
-        Ok(icon_from_pixels(&square_pixels(&bytes)?))
+        Ok(icon_from_pixels(&square_pixels(&bytes)?, SIDE))
     };
     let out = inner().unwrap_or_else(|e| {
         log::line(&format!("media_art_failed {e}"));

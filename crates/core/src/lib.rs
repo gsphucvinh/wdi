@@ -1,4 +1,5 @@
 pub mod ai;
+pub mod annotate;
 pub mod app_list;
 pub mod appearance;
 pub mod auto_hide;

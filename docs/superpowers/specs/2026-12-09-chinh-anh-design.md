@@ -67,3 +67,22 @@ Bộ lọc màu, chỉnh sáng / tương phản, lớp (layer), xoá nền, ản
 2. Danh sách công cụ: thừa hay thiếu cái nào?
 3. Ảnh từ clipboard lưu vào `Pictures\WindyPill` có được không?
 4. Làm đợt 1 cho thử trước, hay làm cả hai đợt rồi mới thử?
+
+## Đợt 2 làm khác chút so với bản trên
+
+- Công cụ nằm ở hàng dưới thanh công cụ (icon nhỏ + chữ), không phải hàng trên; thêm nút Elip riêng cạnh Khung.
+- Tô sáng là vệt thẳng từ chỗ bấm tới chỗ nhả, không vẽ tay.
+- Ghi chú chọn được khi tắt công cụ (Esc hoặc bấm lại nút); đang có công cụ thì kéo là vẽ mới.
+- Cắt, đổi cỡ, xoay, lật vẽ luôn ghi chú vào ảnh (hết kéo được, vẫn Ctrl+Z được).
+- Chữ một dòng, tối đa 200 ký tự; sửa chữ đã đặt thì xoá rồi gõ lại.
+
+## Đợt 3 — góp ý của Bill (duyệt 2026-12-11, gồm cả xoay)
+
+- Tẩy (X): "Cả hình" xoá nguyên món chạm vào; "Theo nét" tẩy từng phần, kể cả vùng che; nút "Xoá hết". Không tẩy ảnh gốc.
+- Chọn (V) là nút riêng. Kéo để dời; kéo góc để đổi cỡ; mũi tên, tô sáng kéo hai đầu; núm tròn phía trên để xoay (giữ Shift: bước 15 độ).
+- Giữ Shift: khung vuông, elip tròn, mũi tên / bút / tô sáng thẳng theo bước 45 độ.
+- Đang kéo bấm mũi tên lên / xuống: tăng giảm độ dày.
+- Cỡ tính bằng px: ô số (bấm vào gõ được), nút − +, 5 mức nhanh. Nét 1–100, chữ 8–300.
+- Che: khi kéo có khung đứt nét.
+- Icon cửa sổ: khung cắt như ô Chỉnh ảnh.
+- Chèn ảnh (nút chọn file, hoặc Ctrl+V): dời, đổi cỡ giữ tỉ lệ, xoay, chỉnh độ mờ; PNG giữ nền trong.

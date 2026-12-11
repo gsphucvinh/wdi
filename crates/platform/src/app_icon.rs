@@ -11,6 +11,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Shell::SHDefExtractIconW;
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, GetWindowThreadProcessId, HICON};
+use windypill_core::image_edit::window_icon;
 
 use crate::windows_watch::app_process_window;
 
@@ -44,6 +45,13 @@ pub fn exe_of_window(hwnd: HWND) -> Option<String> {
     }
 }
 
+/// Exe của chính mình không có icon trong file. Mọi cửa sổ của nó mà danh sách app thấy được đều thuộc
+/// Chỉnh ảnh (cửa sổ chỉnh, hộp chọn file, hộp báo lỗi) nên dùng chung icon vẽ sẵn: nếu chỉ một cửa sổ
+/// không có icon, dashboard sẽ nạp icon mặc định và nhớ nó cho cả app.
+fn is_own(path: &str) -> bool {
+    path.rsplit(['\\', '/']).next().unwrap_or(path).eq_ignore_ascii_case("windypill.exe")
+}
+
 fn is_host(path: &str) -> bool {
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path).to_ascii_lowercase();
     HOSTS.contains(&name.as_str())
@@ -74,6 +82,10 @@ impl AppIcons {
         let entry = self.cache.entry((path.clone(), px)).or_insert_with(|| {
             if is_host(&path) {
                 return None;
+            }
+            if is_own(&path) {
+                let side = px.max(16) as u32;
+                return crate::media_art::icon_from_pixels(&window_icon(side).px, side).map(|h| (fnv(&path, px as u64), h));
             }
             let wide: Vec<u16> = path.encode_utf16().chain(Some(0)).collect();
             let mut large = HICON::default();
@@ -115,5 +127,17 @@ impl Drop for AppIcons {
                 let _ = DestroyIcon(*h);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_own;
+
+    #[test]
+    fn only_our_exe_gets_the_drawn_icon() {
+        assert!(is_own(r"E:\x\target-1i\release\WindyPill.exe"));
+        assert!(!is_own(r"C:\Windows\notepad.exe"));
+        assert!(!is_own(r"C:\windypill.exe\other.exe"));
     }
 }
